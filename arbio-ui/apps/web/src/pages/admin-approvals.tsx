@@ -257,9 +257,9 @@ export function AdminApprovalsPage() {
           </div>
 
           {/* Segmented Filter Bar */}
-          <div className="max-w-full overflow-x-auto pb-0.5">
+          <div>
             <div
-              className="inline-flex flex-nowrap items-center gap-1 rounded-lg bg-panel p-1"
+              className="grid w-full grid-cols-2 gap-1 rounded-lg bg-panel p-1 sm:inline-flex sm:w-auto sm:flex-nowrap sm:items-center"
               role="tablist"
               aria-label="Filter approvals and decisions"
             >
@@ -273,16 +273,16 @@ export function AdminApprovalsPage() {
                     aria-selected={isActive}
                     onClick={() => setFilter(tab.id)}
                     className={cn(
-                      "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[calc(var(--radius-lg)-3px)] px-3 py-1.5 text-xs font-medium outline-none transition-[color,background-color,transform] duration-150 ease-out focus-visible:ring-2 focus-visible:ring-ring/25 motion-safe:active:scale-[0.97] sm:px-3.5 sm:text-sm",
+                      "inline-flex min-w-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-[calc(var(--radius-lg)-3px)] px-2.5 py-1.5 text-xs font-medium outline-none transition-[color,background-color,transform] duration-150 ease-out focus-visible:ring-2 focus-visible:ring-ring/25 motion-safe:active:scale-[0.97] sm:shrink-0 sm:px-3.5 sm:text-sm",
                       isActive
                         ? "bg-background text-title ring-1 ring-border/70 dark:bg-chip"
                         : "text-muted-foreground hover:bg-chip hover:text-title"
                     )}
                   >
-                    <span>{tab.label}</span>
+                    <span className="truncate">{tab.label}</span>
                     <span
                       className={cn(
-                        "inline-flex min-w-5 items-center justify-center rounded-md px-1.5 py-0.5 font-mono text-[11px] tabular-nums",
+                        "inline-flex min-w-5 shrink-0 items-center justify-center rounded-md px-1.5 py-0.5 font-mono text-[11px] tabular-nums",
                         isActive
                           ? "bg-panel text-title dark:bg-background"
                           : "bg-chip text-muted-foreground"

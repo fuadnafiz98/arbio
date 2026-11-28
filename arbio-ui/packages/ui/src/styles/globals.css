@@ -596,3 +596,16 @@
     }
   }
 }
+
+/* Guarantee mobile toasts stay pinned below the top header and never cover the bottom tab bar */
+@media (max-width: 1023px) {
+  [data-slot="toast-viewport"] {
+    top: calc(4rem + env(safe-area-inset-top));
+    bottom: auto;
+  }
+  [data-slot="toast"] {
+    top: 0;
+    bottom: auto;
+    transform-origin: top center;
+  }
+}

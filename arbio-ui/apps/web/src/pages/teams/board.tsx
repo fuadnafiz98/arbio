@@ -64,14 +64,14 @@ const COLUMNS: readonly {
   {
     id: "in_progress",
     label: "In Progress",
-    mobileLabel: "In Progress",
+    mobileLabel: "Active",
     dotClass: "bg-brand",
     emptyText: "No active team or guest handoffs.",
   },
   {
     id: "approval",
     label: "Needs Approval",
-    mobileLabel: "Approval",
+    mobileLabel: "Approve",
     dotClass: "bg-warning",
     emptyText: "All owner & budget approvals are clear.",
   },
@@ -586,7 +586,7 @@ export function TeamBoardPage() {
         <div
           role="tablist"
           aria-label="Task stages"
-          className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border/60 bg-panel/35 px-4 py-2"
+          className="grid shrink-0 grid-cols-4 gap-1 border-b border-border/60 bg-panel/35 px-3 py-2"
         >
           {COLUMNS.map((col) => {
             const count = casesByColumn[col.id].length
@@ -599,7 +599,7 @@ export function TeamBoardPage() {
                 aria-selected={active}
                 onClick={() => setMobileColumn(col.id)}
                 className={cn(
-                  "inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/30",
+                  "inline-flex min-h-9 min-w-0 items-center justify-center gap-1 rounded-full px-1.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/30",
                   active
                     ? "bg-title text-background"
                     : "border border-border/70 bg-background text-muted-foreground hover:text-title"
@@ -608,18 +608,18 @@ export function TeamBoardPage() {
                 <span
                   aria-hidden="true"
                   className={cn(
-                    "size-1.5 rounded-full",
+                    "size-1.5 shrink-0 rounded-full",
                     active ? "bg-background/80" : col.dotClass
                   )}
                 />
-                <span>{col.mobileLabel}</span>
+                <span className="truncate">{col.mobileLabel}</span>
                 <span
                   className={cn(
-                    "font-mono text-[11px] tabular-nums",
+                    "shrink-0 font-mono text-[10px] tabular-nums",
                     active ? "text-background/80" : "text-faint"
                   )}
                 >
-                  ({count})
+                  {count}
                 </span>
               </button>
             )

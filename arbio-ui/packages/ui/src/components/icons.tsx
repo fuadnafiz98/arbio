@@ -255,6 +255,46 @@ export function NumpadIcon({ className, size = 20, title, ...props }: IconProps)
   )
 }
 
+/** Filled play triangle icon on a 20px grid (rounded corners). */
+export function PlayIcon({ className, size = 20, title, ...props }: IconProps) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 20 20"
+      fill="none"
+      aria-hidden={title ? undefined : true}
+      className={className}
+      {...props}
+    >
+      {title ? <title>{title}</title> : null}
+      <path
+        d="M6.4 4.55c0-1.02 1.11-1.65 1.99-1.13l8.18 4.86c.86.51.86 1.75 0 2.26l-8.18 4.86c-.88.52-1.99-.11-1.99-1.13V4.55Z"
+        fill="currentColor"
+      />
+    </svg>
+  )
+}
+
+/** Filled pause bars icon on a 20px grid (rounded caps). */
+export function PauseIcon({ className, size = 20, title, ...props }: IconProps) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 20 20"
+      fill="none"
+      aria-hidden={title ? undefined : true}
+      className={className}
+      {...props}
+    >
+      {title ? <title>{title}</title> : null}
+      <rect x="5" y="4" width="3.75" height="12" rx="1.4" fill="currentColor" />
+      <rect x="11.25" y="4" width="3.75" height="12" rx="1.4" fill="currentColor" />
+    </svg>
+  )
+}
+
 /* Nucleo's free sets only have a right-hand sidebar icon; flipped for the left sidebar */
 export function PanelLeftIcon({ className, ...props }: IconProps) {
   return <IconSidebarRightFill24 className={cn("-scale-x-100", className)} {...props} />

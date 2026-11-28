@@ -9,10 +9,28 @@ from fastapi.responses import FileResponse
 from apps.api.deps import get_app_settings, get_calls, get_repo, maybe_await
 from apps.api.security import detect_path_traversal, is_safe_upload_filename
 from packages.domain.models import BootstrapPayload, utc_now_iso
+from services.inheritance.resolver import scrub_raw_credentials
 
 router = APIRouter(tags=["bootstrap"])
 
 _ALLOWED_UPLOAD_SUBDIRS = frozenset({"audio", "images", "documents", "keyframes"})
+
+
+def _scrub_bootstrap_conversations(dumped: dict[str, Any]) -> dict[str, Any]:
+    """Enforce HR3 on seeded/historical conversation messages returned in bootstrap."""
+    convs = dumped.get("conversations")
+    if not isinstance(convs, list):
+        return dumped
+    for conv in convs:
+        if not isinstance(conv, dict):
+            continue
+        msgs = conv.get("messages")
+        if not isinstance(msgs, list):
+            continue
+        for msg in msgs:
+            if isinstance(msg, dict) and isinstance(msg.get("body"), str):
+                msg["body"] = scrub_raw_credentials(msg["body"])
+    return dumped
 
 
 @router.get("/bootstrap")
@@ -28,9 +46,9 @@ async def get_bootstrap() -> dict[str, Any]:
             for lc in live_calls:
                 if lc.id not in existing_ids:
                     payload.active_calls.append(lc)
-        return payload.model_dump(by_alias=True)
+        return _scrub_bootstrap_conversations(payload.model_dump(by_alias=True))
     if isinstance(payload, dict):
-        return payload
+        return _scrub_bootstrap_conversations(payload)
 
     return BootstrapPayload(
         snapshot_at=utc_now_iso(),

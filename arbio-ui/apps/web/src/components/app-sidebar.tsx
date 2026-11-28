@@ -30,6 +30,7 @@ import {
   SidebarMenuItem,
 } from "@workspace/ui/components/sidebar"
 
+import { buildTeamNotifications } from "@/components/teams/team-helpers"
 import { useArbioStore } from "@/data/store"
 import { arbioViews, navGroups } from "@/lib/nav"
 import { Link, useIsActiveSection, useLocation } from "@/lib/router"
@@ -40,6 +41,8 @@ const VIEW_ICONS: Record<string, React.ComponentType<{ className?: string }>> = 
   "admin-tasks": LayersIcon,
   "admin-approvals": BadgeCheckIcon,
   "admin-operations": HouseIcon,
+  "vendor-technician": Settings2Icon,
+  "vendor-cleaner": ClipboardIcon,
   "teams-dashboard": FrameIcon,
   "teams-board": LayersIcon,
   "teams-calendar": CalendarIcon,
@@ -64,13 +67,29 @@ const operatorUser = {
 export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   const { pathname } = useLocation()
   const onDocs = pathname.startsWith("/docs")
-  const { conversations, cases, jobs, ownerApprovals, smartLocks } = useArbioStore()
+  const {
+    conversations,
+    cases,
+    jobs,
+    ownerApprovals,
+    smartLocks,
+    units,
+    readNotificationIds,
+  } = useArbioStore()
 
   const urgentCount = cases.filter((c) => c.priority === "urgent" && c.status !== "resolved").length
   const pendingApprovals = ownerApprovals.filter((a) => a.status === "pending").length
-  const lowBatteryCount = smartLocks.filter(
-    (l) => l.batteryLevel !== null && l.batteryLevel <= 15
-  ).length
+  const unreadAlertsCount = React.useMemo(() => {
+    const readSet = new Set(readNotificationIds)
+    return buildTeamNotifications({
+      cases,
+      jobs,
+      ownerApprovals,
+      smartLocks,
+      units,
+      conversations,
+    }).filter((n) => n.unread && !readSet.has(n.id)).length
+  }, [cases, jobs, ownerApprovals, smartLocks, units, conversations, readNotificationIds])
 
   const counts = {
     unread: conversations.filter((c) => c.hasUnreadMessages).length,
@@ -80,11 +99,27 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
     techJobs: jobs.filter((j) => j.department === "maintenance" && j.status !== "finished").length,
     cleanJobs: jobs.filter((j) => j.department === "housekeeping" && j.status !== "finished")
       .length,
-    alerts: urgentCount + pendingApprovals + lowBatteryCount,
+    vendorTech: cases.filter(
+      (c) =>
+        c.status !== "resolved" &&
+        c.priority === "urgent" &&
+        (c.ownerTeam === "Maintenance" ||
+          c.title.toLowerCase().includes("heating") ||
+          c.title.toLowerCase().includes("boiler") ||
+          c.title.toLowerCase().includes("lock"))
+    ).length,
+    vendorClean: jobs.filter(
+      (j) =>
+        j.department === "housekeeping" &&
+        j.status !== "finished" &&
+        j.scheduledDate === "2026-11-28"
+    ).length,
+    alerts: unreadAlertsCount,
   }
 
   const workspaceViews = arbioViews.filter((v) => v.group === "workspace")
   const adminViews = arbioViews.filter((v) => v.group === "admin")
+  const vendorViews = arbioViews.filter((v) => v.group === "vendor")
   const teamsViews = arbioViews.filter((v) => v.group === "teams")
   const userViews = arbioViews.filter((v) => v.group === "users")
   const systemViews = arbioViews.filter((v) => v.group === "system")
@@ -147,6 +182,36 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
                         view.badgeKey === "urgent"
                           ? "rounded-md bg-brand px-1.5 font-mono text-[11px] text-brand-foreground"
                           : "font-mono text-[11px] text-muted-foreground"
+                      }
+                    >
+                      {count}
+                    </SidebarMenuBadge>
+                  )}
+                </SidebarMenuItem>
+              )
+            })}
+          </SidebarMenu>
+        </SidebarGroup>
+
+        <SidebarGroup>
+          <SidebarGroupLabel>VENDOR UI</SidebarGroupLabel>
+          <SidebarMenu>
+            {vendorViews.map((view) => {
+              const Icon = VIEW_ICONS[view.id]
+              const active = pathname.startsWith(view.href)
+              const count = view.badgeKey ? counts[view.badgeKey] : 0
+              return (
+                <SidebarMenuItem key={view.id}>
+                  <SidebarMenuButton isActive={active} render={<Link href={view.href} />}>
+                    {Icon && <Icon className="size-4 shrink-0" />}
+                    <span>{view.title}</span>
+                  </SidebarMenuButton>
+                  {count > 0 && (
+                    <SidebarMenuBadge
+                      className={
+                        view.badgeKey === "vendorTech"
+                          ? "rounded-md bg-destructive-muted px-1.5 font-mono text-[11px] font-semibold text-destructive"
+                          : "rounded-md bg-brand px-1.5 font-mono text-[11px] text-brand-foreground"
                       }
                     >
                       {count}

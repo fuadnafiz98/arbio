@@ -133,13 +133,16 @@ export function TeamDashboardPage() {
     units,
     conversations,
     people,
+    readNotificationIds,
+    markNotificationRead,
+    markAllNotificationsRead,
     updateCaseStatus,
     respondOwnerApproval,
   } = useArbioStore()
 
   const [cityFilter, setCityFilter] = React.useState<CityFilter>("all")
   const [notifFilter, setNotifFilter] = React.useState<NotifFilter>("all")
-  const [readNotifIds, setReadNotifIds] = React.useState<Set<string>>(() => new Set())
+  const readNotifIds = React.useMemo(() => new Set(readNotificationIds), [readNotificationIds])
   const [showAllTasks, setShowAllTasks] = React.useState(false)
   const [showAllNotifs, setShowAllNotifs] = React.useState(false)
 
@@ -260,18 +263,16 @@ export function TeamDashboardPage() {
     [allNotifications, readNotifIds]
   )
 
-  const markRead = React.useCallback((id: string) => {
-    setReadNotifIds((prev) => {
-      if (prev.has(id)) return prev
-      const next = new Set(prev)
-      next.add(id)
-      return next
-    })
-  }, [])
+  const markRead = React.useCallback(
+    (id: string) => {
+      markNotificationRead(id)
+    },
+    [markNotificationRead]
+  )
 
   const markAllRead = React.useCallback(() => {
-    setReadNotifIds(new Set(allNotifications.map((n) => n.id)))
-  }, [allNotifications])
+    markAllNotificationsRead(allNotifications.map((n) => n.id))
+  }, [allNotifications, markAllNotificationsRead])
 
   // On Shift Right Now roster
   const shiftRoster = React.useMemo(() => {
@@ -409,9 +410,9 @@ export function TeamDashboardPage() {
           </section>
 
           {/* Main 2-column layout (single column on mobile) */}
-          <div className="grid items-start gap-8 lg:grid-cols-12">
+          <div className="grid min-w-0 items-start gap-8 lg:grid-cols-12">
             {/* Left column: Needs Attention Now + Quick Role Portals */}
-            <div className="space-y-8 lg:col-span-7">
+            <div className="min-w-0 space-y-8 lg:col-span-7">
               {/* Needs Attention Now */}
               <section aria-labelledby="needs-attention-heading" className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -468,8 +469,8 @@ export function TeamDashboardPage() {
                             className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-5"
                           >
                             <div className="min-w-0 flex-1 space-y-1">
-                              {/* Line 1: Case ID + Priority badge + 1-line title */}
-                              <div className="flex min-w-0 items-center gap-2">
+                              {/* Line 1: Case ID + Priority badge + title */}
+                              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 sm:flex-nowrap">
                                 <span className="shrink-0 font-mono text-xs font-medium text-faint tabular-nums">
                                   {cs.id}
                                 </span>
@@ -481,20 +482,20 @@ export function TeamDashboardPage() {
                                 </Badge>
                                 <Link
                                   href={`/teams/board#${cs.id}`}
-                                  className="min-w-0 truncate text-base font-medium text-title hover:underline sm:text-sm"
+                                  className="basis-full text-base font-medium leading-snug text-title hover:underline sm:min-w-0 sm:basis-auto sm:truncate sm:text-sm"
                                 >
                                   {cs.title}
                                 </Link>
                               </div>
 
                               {/* Line 2: Unit + City + Owner team */}
-                              <p className="truncate text-base text-muted-foreground sm:text-sm">
+                              <p className="truncate text-sm text-muted-foreground">
                                 {unitLabel} · {cs.city} · {cs.ownerTeam}
                               </p>
                             </div>
 
                             {/* Single quick 1-tap action */}
-                            <div className="flex shrink-0 items-center justify-end">
+                            <div className="flex shrink-0 items-center justify-start sm:justify-end">
                               {linkedApproval ? (
                                 <Button
                                   type="button"
@@ -602,7 +603,7 @@ export function TeamDashboardPage() {
             </div>
 
             {/* Right column: Live Notifications Feed + On Shift Right Now */}
-            <aside className="space-y-8 lg:col-span-5">
+            <aside className="min-w-0 space-y-8 lg:col-span-5">
               {/* Live Notifications Feed */}
               <section aria-labelledby="live-notifications-heading" className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">

@@ -1065,7 +1065,17 @@ interface ArbioStoreValue {
   callTranscriptsBySession: Record<string, CallTranscriptLine[]>
   callKeyframesBySession: Record<string, CallKeyframe[]>
   agentRunsByReservation: Record<string, AgentRunState>
+  readNotificationIds: string[]
+  acknowledgedCleanerAlertIds: string[]
   // Actions
+  markNotificationRead: (id: string) => void
+  markAllNotificationsRead: (ids: string[]) => void
+  toggleCleanerAlertAcknowledged: (id: string) => void
+  updateSmartLockBattery: (
+    lockId: string,
+    batteryLevel: number,
+    status?: SmartLockDevice["status"]
+  ) => void
   sendGuestMessage: (
     reservationId: string,
     body: string,
@@ -1091,7 +1101,12 @@ interface ArbioStoreValue {
   reassignCaseTeam: (caseId: string, team: TeamName) => void
   toggleCaseTask: (caseId: string, taskId: string) => void
   addCaseTask: (caseId: string, title: string, team: TeamName) => void
-  recordCaseDecision: (caseId: string, label: string, actor?: string) => void
+  recordCaseDecision: (
+    caseId: string,
+    label: string,
+    actor?: string,
+    options?: { silent?: boolean }
+  ) => void
   simulateNextEvent: (caseId: string) => void
   toggleJobChecklist: (jobId: number, index: number) => void
   completeJob: (jobId: number, note?: string) => void
@@ -1133,11 +1148,110 @@ interface ArbioStoreValue {
   ) => Promise<void>
 }
 
-const ArbioStoreContext = React.createContext<ArbioStoreValue | undefined>(undefined)
+const _globalStoreHolder = globalThis as typeof globalThis & {
+  __arbioStoreContext?: React.Context<ArbioStoreValue | undefined>
+}
+const ArbioStoreContext =
+  _globalStoreHolder.__arbioStoreContext ??
+  (_globalStoreHolder.__arbioStoreContext = React.createContext<ArbioStoreValue | undefined>(
+    undefined
+  ))
+
+const OPS_OVERLAY_STORAGE_KEY = "arbio-ops-overlay-v1"
+
+interface OpsPersistenceOverlay {
+  casesById?: Record<string, CaseRecord>
+  createdCaseIds?: string[]
+  jobsById?: Record<string, FieldJob>
+  ownerApprovalsById?: Record<string, OwnerApproval>
+  smartLocksById?: Record<string, SmartLockDevice>
+  extraOwnerMessages?: OwnerMessage[]
+  readNotificationIds?: string[]
+  acknowledgedCleanerAlertIds?: string[]
+}
+
+function loadOpsOverlay(): OpsPersistenceOverlay {
+  if (typeof window === "undefined") return {}
+  try {
+    const raw = window.localStorage.getItem(OPS_OVERLAY_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as OpsPersistenceOverlay
+    return parsed && typeof parsed === "object" ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function mutateOpsOverlay(
+  updater: (prev: OpsPersistenceOverlay) => OpsPersistenceOverlay
+): void {
+  if (typeof window === "undefined") return
+  try {
+    const current = loadOpsOverlay()
+    const next = updater(current)
+    window.localStorage.setItem(OPS_OVERLAY_STORAGE_KEY, JSON.stringify(next))
+  } catch {
+    // Ignore storage quota / private mode failures
+  }
+}
+
+function applyCasesOverlay(base: CaseRecord[], overlay: OpsPersistenceOverlay): CaseRecord[] {
+  const casesById = overlay.casesById
+  if (!casesById || Object.keys(casesById).length === 0) return base
+  const baseIds = new Set(base.map((c) => c.id))
+  const createdIds = (overlay.createdCaseIds ?? []).filter(
+    (id) => !baseIds.has(id) && Boolean(casesById[id])
+  )
+  const created = createdIds.map((id) => casesById[id]!)
+  const merged = base.map((cs) => (casesById[cs.id] ? casesById[cs.id]! : cs))
+  return [...created, ...merged]
+}
+
+function applyJobsOverlay(base: FieldJob[], overlay: OpsPersistenceOverlay): FieldJob[] {
+  const jobsById = overlay.jobsById
+  if (!jobsById || Object.keys(jobsById).length === 0) return base
+  return base.map((job) => {
+    const saved = jobsById[String(job.jobId)]
+    return saved ? { ...job, ...saved } : job
+  })
+}
+
+function applyApprovalsOverlay(
+  base: OwnerApproval[],
+  overlay: OpsPersistenceOverlay
+): OwnerApproval[] {
+  const byId = overlay.ownerApprovalsById
+  if (!byId || Object.keys(byId).length === 0) return base
+  return base.map((app) => (byId[app.id] ? { ...app, ...byId[app.id]! } : app))
+}
+
+function applyLocksOverlay(
+  base: SmartLockDevice[],
+  overlay: OpsPersistenceOverlay
+): SmartLockDevice[] {
+  const byId = overlay.smartLocksById
+  if (!byId || Object.keys(byId).length === 0) return base
+  return base.map((lock) =>
+    byId[lock.resourceId] ? { ...lock, ...byId[lock.resourceId]! } : lock
+  )
+}
+
+function applyOwnerMessagesOverlay(
+  base: OwnerMessage[],
+  overlay: OpsPersistenceOverlay
+): OwnerMessage[] {
+  const extra = overlay.extraOwnerMessages
+  if (!extra || extra.length === 0) return base
+  const existingIds = new Set(base.map((m) => m.id))
+  const appended = extra.filter((m) => !existingIds.has(m.id))
+  return appended.length > 0 ? [...base, ...appended] : base
+}
 
 function mergeMessageUnique(list: ChatMessage[], incoming: ChatMessage): ChatMessage[] {
   if (list.some((m) => m.id === incoming.id)) {
-    return list.map((m) => (m.id === incoming.id ? { ...m, ...incoming } : m))
+    return list.map((m) =>
+      m.id === incoming.id ? { ...m, ...incoming, clientKey: m.clientKey ?? incoming.clientKey } : m
+    )
   }
   // Replace optimistic temp guest message if same body & direction arrived from server
   const tempIdx = list.findIndex(
@@ -1147,7 +1261,10 @@ function mergeMessageUnique(list: ChatMessage[], incoming: ChatMessage): ChatMes
       m.body.trim() === incoming.body.trim()
   )
   if (tempIdx >= 0) {
-    return list.map((m, i) => (i === tempIdx ? incoming : m))
+    const prev = list[tempIdx]!
+    return list.map((m, i) =>
+      i === tempIdx ? { ...incoming, clientKey: prev.clientKey ?? prev.id } : m
+    )
   }
   return [...list, incoming]
 }
@@ -1156,20 +1273,34 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
   const [snapshotAt, setSnapshotAt] = React.useState<string>(snapshot.meta.snapshotAt)
   const [backendConnected, setBackendConnected] = React.useState(false)
   const [units, setUnits] = React.useState<ArbioUnit[]>(snapshot.units)
-  const [smartLocks, setSmartLocks] = React.useState<SmartLockDevice[]>(snapshot.smartLocks)
+  const [smartLocks, setSmartLocks] = React.useState<SmartLockDevice[]>(() =>
+    applyLocksOverlay(snapshot.smartLocks, loadOpsOverlay())
+  )
   const [accessCodes, setAccessCodes] = React.useState<AccessCode[]>(snapshot.accessCodes)
   const [reservations, setReservations] = React.useState<Reservation[]>(snapshot.reservations)
   const [conversations, setConversations] = React.useState<Conversation[]>(snapshot.conversations)
-  const [jobs, setJobs] = React.useState<FieldJob[]>(() => enrichJobs(snapshot.jobs))
+  const [jobs, setJobs] = React.useState<FieldJob[]>(() =>
+    applyJobsOverlay(enrichJobs(snapshot.jobs), loadOpsOverlay())
+  )
   const [knowledge, setKnowledge] = React.useState<KnowledgeEntry[]>(snapshot.knowledge)
   const [people, setPeople] = React.useState<PersonRecord[]>(snapshot.people)
   const [emails, setEmails] = React.useState<OpsEmail[]>(snapshot.emails)
   const [situations, setSituations] = React.useState<SituationRecord[]>(snapshot.situations)
-  const [cases, setCases] = React.useState<CaseRecord[]>(INITIAL_CASES)
-  const [ownerApprovals, setOwnerApprovals] =
-    React.useState<OwnerApproval[]>(INITIAL_OWNER_APPROVALS)
-  const [ownerMessages, setOwnerMessages] =
-    React.useState<OwnerMessage[]>(INITIAL_OWNER_MESSAGES)
+  const [cases, setCases] = React.useState<CaseRecord[]>(() =>
+    applyCasesOverlay(INITIAL_CASES, loadOpsOverlay())
+  )
+  const [ownerApprovals, setOwnerApprovals] = React.useState<OwnerApproval[]>(() =>
+    applyApprovalsOverlay(INITIAL_OWNER_APPROVALS, loadOpsOverlay())
+  )
+  const [ownerMessages, setOwnerMessages] = React.useState<OwnerMessage[]>(() =>
+    applyOwnerMessagesOverlay(INITIAL_OWNER_MESSAGES, loadOpsOverlay())
+  )
+  const [readNotificationIds, setReadNotificationIds] = React.useState<string[]>(
+    () => loadOpsOverlay().readNotificationIds ?? []
+  )
+  const [acknowledgedCleanerAlertIds, setAcknowledgedCleanerAlertIds] = React.useState<string[]>(
+    () => loadOpsOverlay().acknowledgedCleanerAlertIds ?? []
+  )
   const [activeCalls, setActiveCalls] = React.useState<CallSession[]>([])
   const [copilotCardsByConv, setCopilotCardsByConv] = React.useState<Record<string, CopilotCard>>(
     {}
@@ -1186,9 +1317,26 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
   >({})
 
   const backendConnectedRef = React.useRef(false)
+  const casesRef = React.useRef(cases)
+  const jobsRef = React.useRef(jobs)
+  const ownerApprovalsRef = React.useRef(ownerApprovals)
+  const smartLocksRef = React.useRef(smartLocks)
+
   React.useEffect(() => {
     backendConnectedRef.current = backendConnected
   }, [backendConnected])
+  React.useEffect(() => {
+    casesRef.current = cases
+  }, [cases])
+  React.useEffect(() => {
+    jobsRef.current = jobs
+  }, [jobs])
+  React.useEffect(() => {
+    ownerApprovalsRef.current = ownerApprovals
+  }, [ownerApprovals])
+  React.useEffect(() => {
+    smartLocksRef.current = smartLocks
+  }, [smartLocks])
 
   const upsertMessageIntoConversations = React.useCallback(
     (msg: ChatMessage, fallbackRsvId?: string) => {
@@ -1291,22 +1439,41 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
     fetchBootstrap(controller.signal)
       .then((data) => {
         if (cancelled) return
+        const overlay = loadOpsOverlay()
         if (data.snapshotAt) setSnapshotAt(data.snapshotAt)
         if (Array.isArray(data.units) && data.units.length > 0) setUnits(data.units)
-        if (Array.isArray(data.smartLocks)) setSmartLocks(data.smartLocks)
+        if (Array.isArray(data.smartLocks)) {
+          const mergedLocks = applyLocksOverlay(data.smartLocks, overlay)
+          smartLocksRef.current = mergedLocks
+          setSmartLocks(mergedLocks)
+        }
         if (Array.isArray(data.accessCodes)) setAccessCodes(data.accessCodes)
         if (Array.isArray(data.reservations) && data.reservations.length > 0) {
           setReservations(data.reservations)
         }
         if (Array.isArray(data.conversations)) setConversations(data.conversations)
-        if (Array.isArray(data.jobs)) setJobs(enrichJobs(data.jobs))
+        if (Array.isArray(data.jobs)) {
+          const mergedJobs = applyJobsOverlay(enrichJobs(data.jobs), overlay)
+          jobsRef.current = mergedJobs
+          setJobs(mergedJobs)
+        }
         if (Array.isArray(data.knowledge)) setKnowledge(data.knowledge)
         if (Array.isArray(data.people)) setPeople(data.people)
         if (Array.isArray(data.emails)) setEmails(data.emails)
         if (Array.isArray(data.situations)) setSituations(data.situations)
-        if (Array.isArray(data.cases) && data.cases.length > 0) setCases(data.cases)
-        if (Array.isArray(data.ownerApprovals)) setOwnerApprovals(data.ownerApprovals)
-        if (Array.isArray(data.ownerMessages)) setOwnerMessages(data.ownerMessages)
+        if (Array.isArray(data.cases) && data.cases.length > 0) {
+          const mergedCases = applyCasesOverlay(data.cases, overlay)
+          casesRef.current = mergedCases
+          setCases(mergedCases)
+        }
+        if (Array.isArray(data.ownerApprovals)) {
+          const mergedApprovals = applyApprovalsOverlay(data.ownerApprovals, overlay)
+          ownerApprovalsRef.current = mergedApprovals
+          setOwnerApprovals(mergedApprovals)
+        }
+        if (Array.isArray(data.ownerMessages)) {
+          setOwnerMessages(applyOwnerMessagesOverlay(data.ownerMessages, overlay))
+        }
         if (Array.isArray(data.activeCalls)) setActiveCalls(data.activeCalls)
         setBackendConnected(true)
       })
@@ -2014,10 +2181,79 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
     }
   }, [])
 
+  const markNotificationRead = React.useCallback((id: string) => {
+    setReadNotificationIds((prev) => {
+      if (prev.includes(id)) return prev
+      const next = [...prev, id]
+      mutateOpsOverlay((ov) => ({ ...ov, readNotificationIds: next }))
+      return next
+    })
+  }, [])
+
+  const markAllNotificationsRead = React.useCallback((ids: string[]) => {
+    setReadNotificationIds((prev) => {
+      const next = Array.from(new Set([...prev, ...ids]))
+      mutateOpsOverlay((ov) => ({ ...ov, readNotificationIds: next }))
+      return next
+    })
+  }, [])
+
+  const toggleCleanerAlertAcknowledged = React.useCallback((id: string) => {
+    setAcknowledgedCleanerAlertIds((prev) => {
+      const next = prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+      mutateOpsOverlay((ov) => ({ ...ov, acknowledgedCleanerAlertIds: next }))
+      return next
+    })
+  }, [])
+
+  const updateSmartLockBattery = React.useCallback(
+    (lockId: string, batteryLevel: number, status?: SmartLockDevice["status"]) => {
+      const nextLocks = smartLocksRef.current.map((l) =>
+        l.resourceId === lockId
+          ? {
+              ...l,
+              batteryLevel,
+              status: status ?? (batteryLevel > 15 ? "online" : l.status),
+            }
+          : l
+      )
+      smartLocksRef.current = nextLocks
+      setSmartLocks(nextLocks)
+      const updated = nextLocks.find((l) => l.resourceId === lockId)
+      if (updated) {
+        mutateOpsOverlay((ov) => ({
+          ...ov,
+          smartLocksById: { ...(ov.smartLocksById ?? {}), [lockId]: updated },
+        }))
+      }
+    },
+    []
+  )
+
+  const applyCaseTransform = React.useCallback(
+    (caseId: string, transform: (cs: CaseRecord) => CaseRecord) => {
+      const nextCases = casesRef.current.map((cs) => (cs.id === caseId ? transform(cs) : cs))
+      casesRef.current = nextCases
+      setCases(nextCases)
+      const updated = nextCases.find((cs) => cs.id === caseId)
+      if (updated) {
+        mutateOpsOverlay((ov) => ({
+          ...ov,
+          casesById: { ...(ov.casesById ?? {}), [updated.id]: updated },
+        }))
+      }
+    },
+    []
+  )
+
   const createCase = React.useCallback(
     (input: CreateCaseInput): CaseRecord => {
       const unit = units.find((u) => u.resourceId === input.unitResourceId)
-      const nextNum = String(cases.length + 1).padStart(2, "0")
+      const existingNums = casesRef.current
+        .map((c) => Number.parseInt(c.id.replace(/^CAS-/i, ""), 10))
+        .filter((n) => Number.isFinite(n))
+      const nextIdNum = existingNums.length > 0 ? Math.max(...existingNums) + 1 : casesRef.current.length + 1
+      const nextNum = String(nextIdNum).padStart(2, "0")
       const newCase: CaseRecord = {
         id: `CAS-${nextNum}`,
         title: input.title,
@@ -2063,7 +2299,14 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
         ],
         replayedCount: 0,
       }
-      setCases((prev) => [newCase, ...prev])
+      const nextCases = [newCase, ...casesRef.current]
+      casesRef.current = nextCases
+      setCases(nextCases)
+      mutateOpsOverlay((ov) => ({
+        ...ov,
+        casesById: { ...(ov.casesById ?? {}), [newCase.id]: newCase },
+        createdCaseIds: [newCase.id, ...(ov.createdCaseIds ?? []).filter((id) => id !== newCase.id)],
+      }))
       toast.add({
         title: `${newCase.id} created`,
         description: `${newCase.title} (${newCase.ownerTeam})`,
@@ -2071,233 +2314,212 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       })
       return newCase
     },
-    [cases.length, units]
+    [units]
   )
 
-  const updateCaseStatus = React.useCallback((caseId: string, status: CaseStatus) => {
-    setCases((prev) =>
-      prev.map((cs) =>
-        cs.id === caseId
-          ? {
-              ...cs,
-              status,
-              timeline: [
-                ...cs.timeline,
-                {
-                  id: `tl-st-${Date.now()}`,
-                  at: "Just now",
-                  actor: "Operations Desk",
-                  kind: "team",
-                  text: `Status changed to ${status.replace("_", " ")}.`,
-                },
-              ],
-            }
-          : cs
-      )
-    )
-    toast.add({
-      title: `${caseId} updated`,
-      description: `Case status is now ${status.replace("_", " ")}.`,
-    })
-  }, [])
-
-  const updateCasePriority = React.useCallback((caseId: string, priority: CasePriority) => {
-    setCases((prev) =>
-      prev.map((cs) =>
-        cs.id === caseId
-          ? {
-              ...cs,
-              priority,
-              timeline: [
-                ...cs.timeline,
-                {
-                  id: `tl-pr-${Date.now()}`,
-                  at: "Just now",
-                  actor: "Admin Ops",
-                  kind: "team",
-                  text: `Priority updated to ${priority}.`,
-                },
-              ],
-            }
-          : cs
-      )
-    )
-    toast.add({
-      title: `${caseId} priority set to ${priority}`,
-    })
-  }, [])
-
-  const recordCaseDecision = React.useCallback(
-    (caseId: string, label: string, actor = "Lena Richter (Admin)") => {
-      const trimmed = label.trim()
-      if (!trimmed) return
-      setCases((prev) =>
-        prev.map((cs) =>
-          cs.id === caseId
-            ? {
-                ...cs,
-                timeline: [
-                  ...cs.timeline,
-                  {
-                    id: `tl-dec-${Date.now()}`,
-                    at: "Just now",
-                    actor,
-                    kind: "team",
-                    text: `Decision recorded: ${trimmed}`,
-                  },
-                ],
-              }
-            : cs
-        )
-      )
+  const updateCaseStatus = React.useCallback(
+    (caseId: string, status: CaseStatus) => {
+      applyCaseTransform(caseId, (cs) => ({
+        ...cs,
+        status,
+        timeline: [
+          ...cs.timeline,
+          {
+            id: `tl-st-${Date.now()}`,
+            at: "Just now",
+            actor: "Operations Desk",
+            kind: "team",
+            text: `Status changed to ${status.replace("_", " ")}.`,
+          },
+        ],
+      }))
       toast.add({
-        title: "Decision logged",
-        description: `${caseId} · ${trimmed}`,
-        type: "success",
+        title: `${caseId} updated`,
+        description: `Case status is now ${status.replace("_", " ")}.`,
       })
     },
-    []
+    [applyCaseTransform]
   )
 
-  const reassignCaseTeam = React.useCallback((caseId: string, team: TeamName) => {
-    setCases((prev) =>
-      prev.map((cs) =>
-        cs.id === caseId
-          ? {
-              ...cs,
-              ownerTeam: team,
-              status: "waiting_team",
-              timeline: [
-                ...cs.timeline,
-                {
-                  id: `tl-team-${Date.now()}`,
-                  at: "Just now",
-                  actor: "Operations Desk",
-                  kind: "team",
-                  text: `Handed off active work to ${team} (GC retains guest ownership).`,
-                },
-              ],
-            }
-          : cs
-      )
-    )
-    toast.add({
-      title: `Handed off to ${team}`,
-      description: `${caseId} updated with new active team.`,
-    })
-  }, [])
-
-  const toggleCaseTask = React.useCallback((caseId: string, taskId: string) => {
-    setCases((prev) =>
-      prev.map((cs) => {
-        if (cs.id !== caseId) return cs
-        const tasks = cs.tasks.map((t) => (t.id === taskId ? { ...t, done: !t.done } : t))
-        return { ...cs, tasks }
+  const updateCasePriority = React.useCallback(
+    (caseId: string, priority: CasePriority) => {
+      applyCaseTransform(caseId, (cs) => ({
+        ...cs,
+        priority,
+        timeline: [
+          ...cs.timeline,
+          {
+            id: `tl-pr-${Date.now()}`,
+            at: "Just now",
+            actor: "Admin Ops",
+            kind: "team",
+            text: `Priority updated to ${priority}.`,
+          },
+        ],
+      }))
+      toast.add({
+        title: `${caseId} priority set to ${priority}`,
       })
-    )
-  }, [])
+    },
+    [applyCaseTransform]
+  )
 
-  const addCaseTask = React.useCallback((caseId: string, title: string, team: TeamName) => {
-    const trimmed = title.trim()
-    if (!trimmed) return
-    setCases((prev) =>
-      prev.map((cs) =>
-        cs.id === caseId
-          ? {
-              ...cs,
-              tasks: [
-                ...cs.tasks,
-                {
-                  id: `t-${Date.now()}`,
-                  title: trimmed,
-                  team,
-                  done: false,
-                  dueLabel: "Today",
-                },
-              ],
-            }
-          : cs
-      )
-    )
-    toast.add({ title: "Task added", description: `${trimmed} → ${team}` })
-  }, [])
+  const recordCaseDecision = React.useCallback(
+    (
+      caseId: string,
+      label: string,
+      actor = "Lena Richter (Admin)",
+      options?: { silent?: boolean }
+    ) => {
+      const trimmed = label.trim()
+      if (!trimmed) return
+      applyCaseTransform(caseId, (cs) => ({
+        ...cs,
+        timeline: [
+          ...cs.timeline,
+          {
+            id: `tl-dec-${Date.now()}`,
+            at: "Just now",
+            actor,
+            kind: "team",
+            text: `Decision recorded: ${trimmed}`,
+          },
+        ],
+      }))
+      if (!options?.silent) {
+        toast.add({
+          title: "Decision logged",
+          description: `${caseId} · ${trimmed}`,
+          type: "success",
+        })
+      }
+    },
+    [applyCaseTransform]
+  )
+
+  const reassignCaseTeam = React.useCallback(
+    (caseId: string, team: TeamName) => {
+      applyCaseTransform(caseId, (cs) => ({
+        ...cs,
+        ownerTeam: team,
+        status: "waiting_team",
+        timeline: [
+          ...cs.timeline,
+          {
+            id: `tl-team-${Date.now()}`,
+            at: "Just now",
+            actor: "Operations Desk",
+            kind: "team",
+            text: `Handed off active work to ${team} (GC retains guest ownership).`,
+          },
+        ],
+      }))
+      toast.add({
+        title: `Handed off to ${team}`,
+        description: `${caseId} updated with new active team.`,
+      })
+    },
+    [applyCaseTransform]
+  )
+
+  const toggleCaseTask = React.useCallback(
+    (caseId: string, taskId: string) => {
+      applyCaseTransform(caseId, (cs) => ({
+        ...cs,
+        tasks: cs.tasks.map((t) => (t.id === taskId ? { ...t, done: !t.done } : t)),
+      }))
+    },
+    [applyCaseTransform]
+  )
+
+  const addCaseTask = React.useCallback(
+    (caseId: string, title: string, team: TeamName) => {
+      const trimmed = title.trim()
+      if (!trimmed) return
+      applyCaseTransform(caseId, (cs) => ({
+        ...cs,
+        tasks: [
+          ...cs.tasks,
+          {
+            id: `t-${Date.now()}`,
+            title: trimmed,
+            team,
+            done: false,
+            dueLabel: "Today",
+          },
+        ],
+      }))
+      toast.add({ title: "Task added", description: `${trimmed} → ${team}` })
+    },
+    [applyCaseTransform]
+  )
 
   const updateCaseDetails = React.useCallback(
     (caseId: string, updates: { title?: string; summary?: string }) => {
       const nextTitle = updates.title?.trim()
       const nextSummary = updates.summary?.trim()
-      setCases((prev) =>
-        prev.map((cs) => {
-          if (cs.id !== caseId) return cs
-          const titleChanged = Boolean(nextTitle && nextTitle !== cs.title)
-          const summaryChanged =
-            nextSummary !== undefined && nextSummary !== cs.summary
-          if (!titleChanged && !summaryChanged) return cs
-          const changeLabel =
-            titleChanged && summaryChanged
-              ? "Updated issue title and description."
-              : titleChanged
-                ? "Updated issue title."
-                : "Updated issue description."
-          return {
-            ...cs,
-            title: nextTitle || cs.title,
-            summary: nextSummary !== undefined ? nextSummary : cs.summary,
-            timeline: [
-              ...cs.timeline,
-              {
-                id: `tl-edit-${Date.now()}`,
-                at: "Just now",
-                actor: "Lena Richter",
-                kind: "team",
-                text: changeLabel,
-              },
-            ],
-          }
-        })
-      )
+      applyCaseTransform(caseId, (cs) => {
+        const titleChanged = Boolean(nextTitle && nextTitle !== cs.title)
+        const summaryChanged = nextSummary !== undefined && nextSummary !== cs.summary
+        if (!titleChanged && !summaryChanged) return cs
+        const changeLabel =
+          titleChanged && summaryChanged
+            ? "Updated issue title and description."
+            : titleChanged
+              ? "Updated issue title."
+              : "Updated issue description."
+        return {
+          ...cs,
+          title: nextTitle || cs.title,
+          summary: nextSummary !== undefined ? nextSummary : cs.summary,
+          timeline: [
+            ...cs.timeline,
+            {
+              id: `tl-edit-${Date.now()}`,
+              at: "Just now",
+              actor: "Lena Richter",
+              kind: "team",
+              text: changeLabel,
+            },
+          ],
+        }
+      })
       toast.add({
         title: "Issue updated",
         description: `Saved changes to ${caseId}.`,
       })
     },
-    []
+    [applyCaseTransform]
   )
 
   const addCaseComment = React.useCallback(
     (caseId: string, body: string, author = "Lena Richter") => {
       const trimmed = body.trim()
       if (!trimmed) return
-      setCases((prev) =>
-        prev.map((cs) =>
-          cs.id === caseId
-            ? {
-                ...cs,
-                timeline: [
-                  ...cs.timeline,
-                  {
-                    id: `tl-cmt-${Date.now()}`,
-                    at: "Just now",
-                    actor: author,
-                    kind: "comment",
-                    text: trimmed,
-                  },
-                ],
-              }
-            : cs
-        )
-      )
+      applyCaseTransform(caseId, (cs) => ({
+        ...cs,
+        timeline: [
+          ...cs.timeline,
+          {
+            id: `tl-cmt-${Date.now()}`,
+            at: "Just now",
+            actor: author,
+            kind: "comment",
+            text: trimmed,
+          },
+        ],
+      }))
       toast.add({
         title: "Comment added",
         description: `Internal note posted on ${caseId}.`,
       })
     },
-    []
+    [applyCaseTransform]
   )
 
   const simulateNextEvent = React.useCallback(
     (caseId: string) => {
-      const target = cases.find((c) => c.id === caseId)
+      const target = casesRef.current.find((c) => c.id === caseId)
       if (!target || !target.situationId) return
       const sit = situations.find((s) => s.id === target.situationId)
       if (!sit) return
@@ -2321,49 +2543,46 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
               : "system"
 
       // Mutate case dynamically!
-      setCases((prev) =>
-        prev.map((cs) => {
-          if (cs.id !== caseId) return cs
-          const shouldEscalate =
-            nextEvt.text.toLowerCase().includes("critical") ||
-            nextEvt.text.toLowerCase().includes("hotel") ||
-            nextEvt.text.toLowerCase().includes("asthma") ||
-            nextEvt.text.toLowerCase().includes("not reachable") ||
-            nextEvt.text.toLowerCase().includes("defekt")
-          const autoTaskTitle = `React to ${timeLabel} ${nextEvt.kind.replace("_", " ")}: ${nextEvt.text.slice(0, 62)}${nextEvt.text.length > 62 ? "…" : ""}`
-          return {
-            ...cs,
-            priority: shouldEscalate ? "urgent" : cs.priority,
-            status: cs.status === "resolved" ? "open" : cs.status,
-            replayedCount: cs.replayedCount + 1,
-            tasks: [
-              ...cs.tasks,
-              {
-                id: `t-evt-${Date.now()}`,
-                title: autoTaskTitle,
-                team:
-                  nextEvt.kind === "device_event"
-                    ? "Maintenance"
-                    : nextEvt.kind === "email"
-                      ? "Property Management"
-                      : "Guest Communication",
-                done: false,
-                dueLabel: `Triggered ${timeLabel}`,
-              },
-            ],
-            timeline: [
-              ...cs.timeline,
-              {
-                id: `tl-evt-${Date.now()}`,
-                at: timeLabel,
-                actor: nextEvt.by,
-                kind: kindMapped,
-                text: nextEvt.text,
-              },
-            ],
-          }
-        })
-      )
+      applyCaseTransform(caseId, (cs) => {
+        const shouldEscalate =
+          nextEvt.text.toLowerCase().includes("critical") ||
+          nextEvt.text.toLowerCase().includes("hotel") ||
+          nextEvt.text.toLowerCase().includes("asthma") ||
+          nextEvt.text.toLowerCase().includes("not reachable") ||
+          nextEvt.text.toLowerCase().includes("defekt")
+        const autoTaskTitle = `React to ${timeLabel} ${nextEvt.kind.replace("_", " ")}: ${nextEvt.text.slice(0, 62)}${nextEvt.text.length > 62 ? "…" : ""}`
+        return {
+          ...cs,
+          priority: shouldEscalate ? "urgent" : cs.priority,
+          status: cs.status === "resolved" ? "open" : cs.status,
+          replayedCount: cs.replayedCount + 1,
+          tasks: [
+            ...cs.tasks,
+            {
+              id: `t-evt-${Date.now()}`,
+              title: autoTaskTitle,
+              team:
+                nextEvt.kind === "device_event"
+                  ? "Maintenance"
+                  : nextEvt.kind === "email"
+                    ? "Property Management"
+                    : "Guest Communication",
+              done: false,
+              dueLabel: `Triggered ${timeLabel}`,
+            },
+          ],
+          timeline: [
+            ...cs.timeline,
+            {
+              id: `tl-evt-${Date.now()}`,
+              at: timeLabel,
+              actor: nextEvt.by,
+              kind: kindMapped,
+              text: nextEvt.text,
+            },
+          ],
+        }
+      })
 
       // If it's a guest message, also append into the live conversation!
       if (nextEvt.kind === "guest_message" && target.reservationResourceIds[0]) {
@@ -2393,13 +2612,7 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
 
       // If it's a lock battery critical event, update live smart lock telemetry!
       if (nextEvt.kind === "device_event" && nextEvt.text.toLowerCase().includes("5%")) {
-        setSmartLocks((prev) =>
-          prev.map((l) =>
-            l.resourceId === "sml-a8eb8ee4c426"
-              ? { ...l, batteryLevel: 5, status: "battery_critical" }
-              : l
-          )
-        )
+        updateSmartLockBattery("sml-a8eb8ee4c426", 5, "battery_critical")
       }
 
       toast.add({
@@ -2408,36 +2621,42 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
         type: "warning",
       })
     },
-    [cases, situations]
+    [applyCaseTransform, situations, updateSmartLockBattery]
   )
 
   const toggleJobChecklist = React.useCallback((jobId: number, index: number) => {
-    setJobs((prev) =>
-      prev.map((j) => {
-        if (j.jobId !== jobId || !j.checklist) return j
-        const nextChecklist = j.checklist.map((item, i) =>
-          i === index ? { ...item, done: !item.done } : item
-        )
-        return {
-          ...j,
-          status: j.status === "not_started" ? "in_progress" : j.status,
-          statusName: j.status === "not_started" ? "In progress" : j.statusName,
-          checklist: nextChecklist,
-        }
-      })
-    )
+    const nextJobs = jobsRef.current.map((j) => {
+      if (j.jobId !== jobId || !j.checklist) return j
+      const nextChecklist = j.checklist.map((item, i) =>
+        i === index ? { ...item, done: !item.done } : item
+      )
+      return {
+        ...j,
+        status: j.status === "not_started" ? ("in_progress" as const) : j.status,
+        statusName: j.status === "not_started" ? "In progress" : j.statusName,
+        checklist: nextChecklist,
+      }
+    })
+    jobsRef.current = nextJobs
+    setJobs(nextJobs)
+    const updated = nextJobs.find((j) => j.jobId === jobId)
+    if (updated) {
+      mutateOpsOverlay((ov) => ({
+        ...ov,
+        jobsById: { ...(ov.jobsById ?? {}), [String(jobId)]: updated },
+      }))
+    }
   }, [])
 
-  const completeJob = React.useCallback((jobId: number, note?: string) => {
-    const nowIso = new Date().toISOString()
-    let completedJob: FieldJob | undefined
-    setJobs((prev) =>
-      prev.map((j) => {
+  const completeJob = React.useCallback(
+    (jobId: number, note?: string) => {
+      const nowIso = new Date().toISOString()
+      const targetJob = jobsRef.current.find((j) => j.jobId === jobId)
+      const nextJobs = jobsRef.current.map((j) => {
         if (j.jobId !== jobId) return j
-        completedJob = j
         return {
           ...j,
-          status: "finished",
+          status: "finished" as const,
           statusName: "Finished",
           finishedAt: nowIso,
           blocker: null,
@@ -2445,122 +2664,132 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
           checklist: j.checklist?.map((item) => ({ ...item, done: true })),
         }
       })
-    )
-
-    if (completedJob) {
-      const uId = completedJob.unitResourceId
-      const jobTitle = completedJob.name
-      setCases((prev) =>
-        prev.map((cs) =>
-          cs.unitResourceIds.includes(uId)
-            ? {
-                ...cs,
-                timeline: [
-                  ...cs.timeline,
-                  {
-                    id: `tl-job-${Date.now()}`,
-                    at: "Just now",
-                    actor: "Field Partner",
-                    kind: "team",
-                    text: `Job #${jobId} (${jobTitle}) marked Finished.${note?.trim() ? ` Note: ${note.trim()}` : ""}`,
-                  },
-                ],
-              }
-            : cs
-        )
-      )
-      // If battery replacement job, restore lock battery
-      if (jobTitle.toLowerCase().includes("batter") || uId === "unt-04d1cfc2733a") {
-        setSmartLocks((prev) =>
-          prev.map((l) =>
-            l.resourceId === "sml-a8eb8ee4c426" ? { ...l, batteryLevel: 100, status: "online" } : l
-          )
-        )
+      jobsRef.current = nextJobs
+      setJobs(nextJobs)
+      const updatedJob = nextJobs.find((j) => j.jobId === jobId)
+      if (updatedJob) {
+        mutateOpsOverlay((ov) => ({
+          ...ov,
+          jobsById: { ...(ov.jobsById ?? {}), [String(jobId)]: updatedJob },
+        }))
       }
-    }
 
-    toast.add({
-      title: `Job #${jobId} completed`,
-      description: "Synced with Operations Board and ready-for-guest notifications.",
-      type: "success",
-    })
-  }, [])
+      if (targetJob) {
+        const uId = targetJob.unitResourceId
+        const jobTitle = targetJob.name
+        const affectedCaseIds = casesRef.current
+          .filter((cs) => cs.unitResourceIds.includes(uId))
+          .map((cs) => cs.id)
+        for (const cid of affectedCaseIds) {
+          applyCaseTransform(cid, (cs) => ({
+            ...cs,
+            timeline: [
+              ...cs.timeline,
+              {
+                id: `tl-job-${Date.now()}-${cid}`,
+                at: "Just now",
+                actor: "Field Partner",
+                kind: "team",
+                text: `Job #${jobId} (${jobTitle}) marked Finished.${note?.trim() ? ` Note: ${note.trim()}` : ""}`,
+              },
+            ],
+          }))
+        }
+        // If battery replacement job, restore lock battery
+        if (jobTitle.toLowerCase().includes("batter") || uId === "unt-04d1cfc2733a") {
+          updateSmartLockBattery("sml-a8eb8ee4c426", 100, "online")
+        }
+      }
 
-  const flagJobBlocker = React.useCallback((jobId: number, blocker: string) => {
-    const trimmed = blocker.trim()
-    if (!trimmed) return
-    let targetUnit = ""
-    setJobs((prev) =>
-      prev.map((j) => {
-        if (j.jobId !== jobId) return j
-        targetUnit = j.unitResourceId
-        return { ...j, status: "blocked", statusName: "Blocked", blocker: trimmed }
+      toast.add({
+        title: `Job #${jobId} completed`,
+        description: "Synced with Operations Board and ready-for-guest notifications.",
+        type: "success",
       })
-    )
-    if (targetUnit) {
-      setCases((prev) =>
-        prev.map((cs) =>
-          cs.unitResourceIds.includes(targetUnit)
-            ? {
-                ...cs,
-                priority: "urgent",
-                timeline: [
-                  ...cs.timeline,
-                  {
-                    id: `tl-blk-${Date.now()}`,
-                    at: "Just now",
-                    actor: "Field Partner",
-                    kind: "team",
-                    text: `Flagged blocker on Job #${jobId}: ${trimmed}`,
-                  },
-                ],
-              }
-            : cs
-        )
+    },
+    [applyCaseTransform, updateSmartLockBattery]
+  )
+
+  const flagJobBlocker = React.useCallback(
+    (jobId: number, blocker: string) => {
+      const trimmed = blocker.trim()
+      if (!trimmed) return
+      const targetJob = jobsRef.current.find((j) => j.jobId === jobId)
+      const nextJobs = jobsRef.current.map((j) =>
+        j.jobId === jobId
+          ? { ...j, status: "blocked" as const, statusName: "Blocked", blocker: trimmed }
+          : j
       )
-    }
-    toast.add({
-      title: `Blocker reported on Job #${jobId}`,
-      description: trimmed,
-      type: "error",
-    })
-  }, [])
+      jobsRef.current = nextJobs
+      setJobs(nextJobs)
+      const updatedJob = nextJobs.find((j) => j.jobId === jobId)
+      if (updatedJob) {
+        mutateOpsOverlay((ov) => ({
+          ...ov,
+          jobsById: { ...(ov.jobsById ?? {}), [String(jobId)]: updatedJob },
+        }))
+      }
+      if (targetJob?.unitResourceId) {
+        const affectedCaseIds = casesRef.current
+          .filter((cs) => cs.unitResourceIds.includes(targetJob.unitResourceId))
+          .map((cs) => cs.id)
+        for (const cid of affectedCaseIds) {
+          applyCaseTransform(cid, (cs) => ({
+            ...cs,
+            priority: "urgent",
+            timeline: [
+              ...cs.timeline,
+              {
+                id: `tl-blk-${Date.now()}-${cid}`,
+                at: "Just now",
+                actor: "Field Partner",
+                kind: "team",
+                text: `Flagged blocker on Job #${jobId}: ${trimmed}`,
+              },
+            ],
+          }))
+        }
+      }
+      toast.add({
+        title: `Blocker reported on Job #${jobId}`,
+        description: trimmed,
+        type: "error",
+      })
+    },
+    [applyCaseTransform]
+  )
 
   const respondOwnerApproval = React.useCallback(
     (approvalId: string, decision: "approved" | "call_requested" | "declined", note?: string) => {
-      let linkedCaseId = ""
-      let ownerLabel = ""
-      let titleLabel = ""
-      setOwnerApprovals((prev) =>
-        prev.map((a) => {
-          if (a.id !== approvalId) return a
-          linkedCaseId = a.caseId
-          ownerLabel = a.ownerContact
-          titleLabel = a.title
-          return { ...a, status: decision, decisionNote: note }
-        })
+      const target = ownerApprovalsRef.current.find((a) => a.id === approvalId)
+      const nextApprovals = ownerApprovalsRef.current.map((a) =>
+        a.id === approvalId ? { ...a, status: decision, decisionNote: note } : a
       )
-      if (linkedCaseId) {
-        setCases((prev) =>
-          prev.map((cs) =>
-            cs.id === linkedCaseId
-              ? {
-                  ...cs,
-                  status: decision === "approved" ? "waiting_team" : "waiting_owner",
-                  timeline: [
-                    ...cs.timeline,
-                    {
-                      id: `tl-own-${Date.now()}`,
-                      at: "Just now",
-                      actor: ownerLabel || "Property Owner",
-                      kind: "owner",
-                      text: `Owner ${decision.replace("_", " ")} "${titleLabel}"${note ? ` — "${note}"` : ""}.`,
-                    },
-                  ],
-                }
-              : cs
-          )
-        )
+      ownerApprovalsRef.current = nextApprovals
+      setOwnerApprovals(nextApprovals)
+      const updatedApproval = nextApprovals.find((a) => a.id === approvalId)
+      if (updatedApproval) {
+        mutateOpsOverlay((ov) => ({
+          ...ov,
+          ownerApprovalsById: { ...(ov.ownerApprovalsById ?? {}), [approvalId]: updatedApproval },
+        }))
+      }
+
+      if (target?.caseId) {
+        applyCaseTransform(target.caseId, (cs) => ({
+          ...cs,
+          status: decision === "approved" ? "waiting_team" : "waiting_owner",
+          timeline: [
+            ...cs.timeline,
+            {
+              id: `tl-own-${Date.now()}`,
+              at: "Just now",
+              actor: target.ownerContact || "Property Owner",
+              kind: "owner",
+              text: `Owner ${decision.replace("_", " ")} "${target.title}"${note ? ` — "${note}"` : ""}.`,
+            },
+          ],
+        }))
       }
       toast.add({
         title:
@@ -2569,28 +2798,30 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
             : decision === "call_requested"
               ? "Call requested with Property Manager"
               : "Proposal declined",
-        description: `Synced immediately to ${linkedCaseId || "Operations"}.`,
+        description: `Synced immediately to ${target?.caseId || "Operations"}.`,
         type: decision === "approved" ? "success" : "warning",
       })
     },
-    []
+    [applyCaseTransform]
   )
 
   const sendOwnerMessage = React.useCallback(
     (ownerName: string, body: string, sender: "owner" | "pm") => {
       const trimmed = body.trim()
       if (!trimmed) return
-      setOwnerMessages((prev) => [
-        ...prev,
-        {
-          id: `om-${Date.now()}`,
-          ownerName,
-          sender,
-          senderName: sender === "owner" ? ownerName : "Property Management",
-          body: trimmed,
-          sentAt: new Date().toISOString(),
-        },
-      ])
+      const newMsg: OwnerMessage = {
+        id: `om-${Date.now()}`,
+        ownerName,
+        sender,
+        senderName: sender === "owner" ? ownerName : "Property Management",
+        body: trimmed,
+        sentAt: new Date().toISOString(),
+      }
+      setOwnerMessages((prev) => [...prev, newMsg])
+      mutateOpsOverlay((ov) => ({
+        ...ov,
+        extraOwnerMessages: [...(ov.extraOwnerMessages ?? []), newMsg],
+      }))
       toast.add({
         title: "Message sent",
         description:
@@ -2823,6 +3054,12 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       callTranscriptsBySession,
       callKeyframesBySession,
       agentRunsByReservation,
+      readNotificationIds,
+      acknowledgedCleanerAlertIds,
+      markNotificationRead,
+      markAllNotificationsRead,
+      toggleCleanerAlertAcknowledged,
+      updateSmartLockBattery,
       sendGuestMessage,
       sendGuestVoiceNote,
       sendAgentMessage,
@@ -2873,6 +3110,12 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       callTranscriptsBySession,
       callKeyframesBySession,
       agentRunsByReservation,
+      readNotificationIds,
+      acknowledgedCleanerAlertIds,
+      markNotificationRead,
+      markAllNotificationsRead,
+      toggleCleanerAlertAcknowledged,
+      updateSmartLockBattery,
       sendGuestMessage,
       sendGuestVoiceNote,
       sendAgentMessage,

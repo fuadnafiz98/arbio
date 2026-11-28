@@ -53,10 +53,20 @@ export function TeamsShell({
   children,
   fullBleed = false,
 }: TeamsShellProps) {
-  const { cases, jobs, ownerApprovals, smartLocks, units, conversations } = useArbioStore()
+  const {
+    cases,
+    jobs,
+    ownerApprovals,
+    smartLocks,
+    units,
+    conversations,
+    readNotificationIds,
+    markNotificationRead,
+    markAllNotificationsRead,
+  } = useArbioStore()
   const { open: sidebarOpen, isMobile } = useSidebar()
   const [notifOpen, setNotifOpen] = React.useState(false)
-  const [readIds, setReadIds] = React.useState<Set<string>>(() => new Set())
+  const readIds = React.useMemo(() => new Set(readNotificationIds), [readNotificationIds])
 
   const notifications = React.useMemo(
     () =>
@@ -93,17 +103,13 @@ export function TeamsShell({
   const showWordmark = !sidebarOpen || isMobile
 
   const handleNotificationSelect = (item: TeamNotification) => {
-    setReadIds((prev) => {
-      const next = new Set(prev)
-      next.add(item.id)
-      return next
-    })
+    markNotificationRead(item.id)
     setNotifOpen(false)
     navigate(item.targetHref)
   }
 
   const handleMarkAllRead = () => {
-    setReadIds(new Set(notifications.map((n) => n.id)))
+    markAllNotificationsRead(notifications.map((n) => n.id))
   }
 
   return (
@@ -276,9 +282,11 @@ export function TeamsShell({
 
       {/* Main Content */}
       {fullBleed ? (
-        <main className="flex min-h-0 flex-1 flex-col overflow-hidden">{children}</main>
+        <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">{children}</main>
       ) : (
-        <main className="min-h-0 flex-1 overflow-y-auto overscroll-contain">{children}</main>
+        <main className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
+          {children}
+        </main>
       )}
 
       {/* Mobile Native Bottom Tab Bar (< lg) */}

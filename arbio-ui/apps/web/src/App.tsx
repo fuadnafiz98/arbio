@@ -23,6 +23,8 @@ import {
   loadTeamsCleaner,
   loadTeamsDashboard,
   loadTeamsTechnician,
+  loadVendorCleaner,
+  loadVendorTechnician,
   pageComponent,
 } from "@/lib/pages"
 import { useLocation } from "@/lib/router"
@@ -32,6 +34,8 @@ const AdminDashboardPage = pageComponent(loadAdminDashboard, (m) => m.AdminDashb
 const AdminTasksPage = pageComponent(loadAdminTasks, (m) => m.AdminTasksPage)
 const AdminApprovalsPage = pageComponent(loadAdminApprovals, (m) => m.AdminApprovalsPage)
 const AdminOperationsPage = pageComponent(loadAdminOperations, (m) => m.AdminOperationsPage)
+const VendorTechnicianPage = pageComponent(loadVendorTechnician, (m) => m.VendorTechnicianPage)
+const VendorCleanerPage = pageComponent(loadVendorCleaner, (m) => m.VendorCleanerPage)
 const TeamDashboardPage = pageComponent(loadTeamsDashboard, (m) => m.TeamDashboardPage)
 const TeamBoardPage = pageComponent(loadTeamsBoard, (m) => m.TeamBoardPage)
 const TeamCalendarPage = pageComponent(loadTeamsCalendar, (m) => m.TeamCalendarPage)
@@ -53,6 +57,9 @@ function pageLabelFor(pathname: string) {
   if (pathname.startsWith("/teams/cleaner")) return "Cleaner"
   if (pathname.startsWith("/teams/approvals")) return "Approvals"
   if (pathname.startsWith("/teams")) return "Team Dashboard"
+  if (pathname.startsWith("/vendor/technician")) return "Technician"
+  if (pathname.startsWith("/vendor/cleaner")) return "Cleaner"
+  if (pathname.startsWith("/vendor")) return "Technician"
   if (pathname.startsWith("/admin/tasks")) return "Task Board"
   if (pathname.startsWith("/admin/approvals")) return "Approvals"
   if (pathname.startsWith("/admin/operations")) return "Operations"
@@ -94,6 +101,12 @@ export function App() {
               <TeamApprovalsPage />
             ) : pathname.startsWith("/teams") ? (
               <TeamDashboardPage />
+            ) : pathname.startsWith("/vendor/technician") ? (
+              <VendorTechnicianPage />
+            ) : pathname.startsWith("/vendor/cleaner") ? (
+              <VendorCleanerPage />
+            ) : pathname.startsWith("/vendor") ? (
+              <VendorTechnicianPage />
             ) : pathname.startsWith("/admin/tasks") ? (
               <AdminTasksPage />
             ) : pathname.startsWith("/admin/approvals") ? (

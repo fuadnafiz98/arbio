@@ -77,7 +77,7 @@ const START_HOUR = 7
 const END_HOUR = 23
 const MIN_MINUTES = START_HOUR * 60
 const MAX_MINUTES = END_HOUR * 60
-const HOUR_HEIGHT = 60
+const HOUR_HEIGHT = 92
 const SNAP_MINUTES = 15
 const HOURS = Array.from({ length: END_HOUR - START_HOUR }, (_, i) => START_HOUR + i)
 
@@ -120,6 +120,25 @@ function parseTimeInput(value: string, fallbackMinutes: number): number {
   return Math.max(MIN_MINUTES, Math.min(MAX_MINUTES, h * 60 + m))
 }
 
+const CALENDAR_STORAGE_KEY = "arbio-calendar-v1"
+
+interface PersistedCalendarState {
+  overrides?: Record<string, ScheduleOverride>
+  customEvents?: ScheduleEvent[]
+}
+
+function loadPersistedCalendarState(): PersistedCalendarState {
+  if (typeof window === "undefined") return {}
+  try {
+    const raw = window.localStorage.getItem(CALENDAR_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as PersistedCalendarState
+    return parsed && typeof parsed === "object" ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
 export function TeamCalendarPage() {
   const { jobs, cases, units, reservations, people, completeJob, recordCaseDecision } =
     useArbioStore()
@@ -136,10 +155,26 @@ export function TeamCalendarPage() {
     () => new Set(CALENDAR_GROUPS.map((g) => g.id))
   )
   const [selectedMember, setSelectedMember] = React.useState<string>("all")
-  const [overrides, setOverrides] = React.useState<Record<string, ScheduleOverride>>({})
-  const [customEvents, setCustomEvents] = React.useState<ScheduleEvent[]>([])
+  const [overrides, setOverrides] = React.useState<Record<string, ScheduleOverride>>(
+    () => loadPersistedCalendarState().overrides ?? {}
+  )
+  const [customEvents, setCustomEvents] = React.useState<ScheduleEvent[]>(
+    () => loadPersistedCalendarState().customEvents ?? []
+  )
   const [activeEventId, setActiveEventId] = React.useState<string | null>(null)
   const [mobileRailOpen, setMobileRailOpen] = React.useState(false)
+
+  React.useEffect(() => {
+    if (typeof window === "undefined") return
+    try {
+      window.localStorage.setItem(
+        CALENDAR_STORAGE_KEY,
+        JSON.stringify({ overrides, customEvents })
+      )
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [overrides, customEvents])
 
   // Quick-create event dialog (triggered by "+ New", clicking a slot, or drag-to-create)
   const [createOpen, setCreateOpen] = React.useState(false)
@@ -340,6 +375,18 @@ export function TeamCalendarPage() {
     const dateKeyFromClientX = (clientX: number, fallback: string) => {
       const el = dayColumnsRef.current
       if (!el || activeTimegridKeys.length === 0) return fallback
+      const children = Array.from(el.children)
+      if (children.length === activeTimegridKeys.length) {
+        for (let i = 0; i < children.length; i++) {
+          const childRect = children[i]!.getBoundingClientRect()
+          if (clientX >= childRect.left && clientX <= childRect.right) {
+            return activeTimegridKeys[i] ?? fallback
+          }
+        }
+        const firstRect = children[0]!.getBoundingClientRect()
+        if (clientX < firstRect.left) return activeTimegridKeys[0] ?? fallback
+        return activeTimegridKeys[activeTimegridKeys.length - 1] ?? fallback
+      }
       const rect = el.getBoundingClientRect()
       const relX = Math.max(0, Math.min(rect.width - 1, clientX - rect.left))
       const idx = Math.min(
@@ -652,7 +699,7 @@ export function TeamCalendarPage() {
               setMobileRailOpen(false)
             }
           }}
-          className="w-full p-0 [--cell-size:--spacing(8)]"
+          className="w-full p-0 [--cell-size:--spacing(6.5)]"
           components={{
             DayButton: (dayProps) => {
               const key = toDateKey(dayProps.day.date)
@@ -779,6 +826,39 @@ export function TeamCalendarPage() {
     (eventsByDate.get(k) ?? []).some((e) => e.allDay)
   )
 
+  const laidOutByDate = React.useMemo(() => {
+    const map = new Map<string, ReturnType<typeof layoutDayColumnEvents>>()
+    for (const key of activeTimegridKeys) {
+      const timed = (eventsByDate.get(key) ?? []).filter((e) => !e.allDay)
+      map.set(key, layoutDayColumnEvents(timed))
+    }
+    return map
+  }, [activeTimegridKeys, eventsByDate])
+
+  // Adaptive Week column widths using pure minmax(0, fr) so all 7 days stay onscreen and every lane gets maximum readable width
+  const weekGridTemplateColumns = React.useMemo(() => {
+    if (activeTimegridKeys.length !== 7) return undefined
+    const dayStats = activeTimegridKeys.map((key) => {
+      const list = laidOutByDate.get(key) ?? []
+      const cols = list.reduce((max, item) => Math.max(max, item.colCount), 0)
+      const hasShortOverlap = list.some(
+        (item) => item.colCount >= 2 && item.event.endMinutes - item.event.startMinutes <= 60
+      )
+      return { cols, hasShortOverlap }
+    })
+    const hasOverlap = dayStats.some((d) => d.cols >= 2)
+    if (!hasOverlap) return undefined
+    return dayStats
+      .map(({ cols, hasShortOverlap }) => {
+        if (cols === 0) return "minmax(0, 0.58fr)"
+        if (cols === 1) return "minmax(0, 1.1fr)"
+        const base = cols * 0.94
+        const boosted = hasShortOverlap ? base + 0.95 : base
+        return `minmax(0, ${boosted.toFixed(2)}fr)`
+      })
+      .join(" ")
+  }, [activeTimegridKeys, laidOutByDate])
+
   return (
     <TeamsShell activeTab="calendar" title="Calendar" fullBleed>
       {/* Google Calendar Top Toolbar */}
@@ -872,6 +952,7 @@ export function TeamCalendarPage() {
             type="button"
             variant="brand"
             size="sm"
+            aria-label="New scheduled task"
             onClick={() => openCreateRange(selectedDateKey, 14 * 60, 15 * 60)}
           >
             <PlusIcon className="size-3.5 shrink-0" />
@@ -882,7 +963,7 @@ export function TeamCalendarPage() {
 
       {/* Main Google Calendar Two-Pane Shell */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <aside className="flex w-64 shrink-0 flex-col overflow-y-auto overscroll-contain border-r border-border/70 bg-background p-4 max-lg:hidden">
+        <aside className="flex w-52 shrink-0 flex-col overflow-y-auto overscroll-contain border-r border-border/70 bg-background p-2.5 max-lg:hidden xl:w-56 xl:p-3">
           {renderCalendarSidebar()}
         </aside>
 
@@ -891,14 +972,20 @@ export function TeamCalendarPage() {
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
               {/* Sticky Column Headers */}
               <div className="flex shrink-0 border-b border-border/70 bg-background">
-                <div className="flex w-14 shrink-0 items-end justify-end pr-2 pb-2 font-mono text-[10px] text-faint">
+                <div className="flex w-11 shrink-0 items-end justify-end pr-1.5 pb-2 font-mono text-[10px] text-faint">
                   CET
                 </div>
 
                 <div
+                  style={
+                    weekGridTemplateColumns
+                      ? { gridTemplateColumns: weekGridTemplateColumns }
+                      : undefined
+                  }
                   className={cn(
                     "grid min-w-0 flex-1 divide-x divide-border/50",
-                    activeTimegridKeys.length === 7 ? "grid-cols-7" : "grid-cols-1"
+                    !weekGridTemplateColumns &&
+                      (activeTimegridKeys.length === 7 ? "grid-cols-7" : "grid-cols-1")
                   )}
                 >
                   {activeTimegridKeys.map((key) => {
@@ -948,13 +1035,19 @@ export function TeamCalendarPage() {
               {/* All-Day / Holds Strip */}
               {hasAnyAllDay && (
                 <div className="flex shrink-0 border-b border-border/70 bg-panel/25">
-                  <div className="flex w-14 shrink-0 items-center justify-end pr-2 font-mono text-[10px] text-faint">
+                  <div className="flex w-11 shrink-0 items-center justify-end pr-1.5 font-mono text-[10px] text-faint">
                     Hold
                   </div>
                   <div
+                    style={
+                      weekGridTemplateColumns
+                        ? { gridTemplateColumns: weekGridTemplateColumns }
+                        : undefined
+                    }
                     className={cn(
                       "grid min-w-0 flex-1 divide-x divide-border/50",
-                      activeTimegridKeys.length === 7 ? "grid-cols-7" : "grid-cols-1"
+                      !weekGridTemplateColumns &&
+                        (activeTimegridKeys.length === 7 ? "grid-cols-7" : "grid-cols-1")
                     )}
                   >
                     {activeTimegridKeys.map((key) => {
@@ -967,9 +1060,10 @@ export function TeamCalendarPage() {
                               <button
                                 key={ev.id}
                                 type="button"
+                                title={ev.title}
                                 onClick={() => setActiveEventId(ev.id)}
                                 className={cn(
-                                  "block w-full truncate rounded-md px-2 py-1 text-left text-xs font-medium",
+                                  "block w-full rounded-md px-1.5 py-1 text-left text-[11px] font-medium leading-tight [overflow-wrap:anywhere]",
                                   group?.pillClass,
                                   group?.pillHoverClass,
                                   ev.status === "done" && "line-through opacity-50"
@@ -996,7 +1090,7 @@ export function TeamCalendarPage() {
                   style={{ height: `${HOURS.length * HOUR_HEIGHT}px` }}
                 >
                   {/* Time Axis */}
-                  <div className="w-14 shrink-0">
+                  <div className="w-11 shrink-0">
                     {HOURS.map((hour, idx) => (
                       <div
                         key={hour}
@@ -1013,9 +1107,15 @@ export function TeamCalendarPage() {
                   {/* Interactive Day Columns */}
                   <div
                     ref={dayColumnsRef}
+                    style={
+                      weekGridTemplateColumns
+                        ? { gridTemplateColumns: weekGridTemplateColumns }
+                        : undefined
+                    }
                     className={cn(
                       "grid min-w-0 flex-1 divide-x divide-border/50 border-l border-border/50",
-                      activeTimegridKeys.length === 7 ? "grid-cols-7" : "grid-cols-1",
+                      !weekGridTemplateColumns &&
+                        (activeTimegridKeys.length === 7 ? "grid-cols-7" : "grid-cols-1"),
                       drag?.mode === "move" && "cursor-grabbing",
                       drag?.mode === "resize" && "cursor-ns-resize",
                       drag?.mode === "create" && "cursor-crosshair"
@@ -1023,8 +1123,7 @@ export function TeamCalendarPage() {
                   >
                     {activeTimegridKeys.map((key) => {
                       const isToday = key === SNAPSHOT_DATE_KEY
-                      const timedEvents = (eventsByDate.get(key) ?? []).filter((e) => !e.allDay)
-                      const laidOut = layoutDayColumnEvents(timedEvents)
+                      const laidOut = laidOutByDate.get(key) ?? []
 
                       const createGhost =
                         drag?.mode === "create" && drag.dateKey === key
@@ -1097,31 +1196,40 @@ export function TeamCalendarPage() {
                             )
                             const topPx = ((clampedStart - MIN_MINUTES) / 60) * HOUR_HEIGHT
                             const heightPx = Math.max(
-                              34,
-                              ((clampedEnd - clampedStart) / 60) * HOUR_HEIGHT - 3
+                              42,
+                              ((clampedEnd - clampedStart) / 60) * HOUR_HEIGHT - 2
                             )
                             const widthPct = 100 / colCount
                             const leftPct = col * widthPct
 
-                            const isNarrowWeekLane =
-                              activeTimegridKeys.length === 7 && colCount >= 2
-                            const isTightWeekLane =
-                              activeTimegridKeys.length === 7 && colCount >= 3
+                            const isWeekView = activeTimegridKeys.length === 7
+                            const isNarrowWeekLane = isWeekView && colCount >= 2
+                            const isTightWeekLane = isWeekView && colCount >= 3
 
                             return (
                               <button
                                 key={ev.id}
                                 type="button"
+                                data-slot="calendar-event"
+                                title={`${ev.title} · ${formatTimeRange(ev.startMinutes, displayEnd)}${ev.assignee ? ` · ${ev.assignee}` : ""}`}
                                 onPointerDown={(e) => startMoveDrag(ev, e)}
                                 style={{
                                   top: `${topPx + 1}px`,
                                   height: `${heightPx}px`,
-                                  left: `calc(${leftPct}% + 3px)`,
-                                  width: `calc(${widthPct}% - 6px)`,
+                                  left: isWeekView
+                                    ? `calc(${leftPct}% + 1.5px)`
+                                    : `calc(${leftPct}% + 3px)`,
+                                  width: isWeekView
+                                    ? `calc(${widthPct}% - 3px)`
+                                    : `calc(${widthPct}% - 6px)`,
                                 }}
                                 className={cn(
-                                  "group absolute z-10 flex cursor-grab flex-col justify-start overflow-hidden rounded-md py-1 text-left outline-none active:cursor-grabbing focus-visible:ring-2 focus-visible:ring-ring/40",
-                                  isTightWeekLane ? "px-1" : isNarrowWeekLane ? "px-1.5" : "px-2",
+                                  "group absolute z-10 flex cursor-grab flex-col justify-start overflow-hidden rounded-md text-left outline-none active:cursor-grabbing focus-visible:ring-2 focus-visible:ring-ring/40",
+                                  isNarrowWeekLane
+                                    ? "px-1 py-0.5"
+                                    : isWeekView
+                                      ? "px-1.5 py-1"
+                                      : "px-2 py-1",
                                   hasCol
                                     ? "bg-destructive-muted text-title ring-1 ring-destructive/50 hover:bg-destructive-muted/90"
                                     : cn(group?.pillClass, group?.pillHoverClass),
@@ -1130,27 +1238,43 @@ export function TeamCalendarPage() {
                                   isBeingResized && "z-30 ring-2 ring-title/40"
                                 )}
                               >
-                                <div className="flex min-w-0 items-center justify-between gap-1">
+                                <div className="flex min-w-0 items-start justify-between gap-0.5">
                                   <p
+                                    data-slot="calendar-event-title"
                                     className={cn(
-                                      "min-w-0 truncate font-semibold leading-4",
-                                      isTightWeekLane ? "text-[11px]" : "text-xs",
+                                      "min-w-0 font-semibold leading-[1.12] [overflow-wrap:anywhere]",
+                                      isTightWeekLane
+                                        ? "text-[9.5px]"
+                                        : isNarrowWeekLane
+                                          ? "text-[10px]"
+                                          : isWeekView
+                                            ? "text-[11px]"
+                                            : "text-xs",
                                       ev.status === "done" && "line-through"
                                     )}
                                   >
-                                    {isNarrowWeekLane && ev.unitName ? ev.unitName : ev.title}
+                                    {ev.title}
                                   </p>
-                                  {hasCol && !isTightWeekLane && (
-                                    <TriangleAlertIcon className="size-3 shrink-0 text-destructive" />
+                                  {hasCol && !isWeekView && (
+                                    <TriangleAlertIcon className="mt-0.5 size-3 shrink-0 text-destructive" />
                                   )}
                                 </div>
-                                <p className="truncate font-mono text-[10px] leading-4 opacity-75 tabular-nums sm:text-[11px]">
-                                  {isNarrowWeekLane
-                                    ? formatMinutes(ev.startMinutes)
-                                    : formatTimeRange(ev.startMinutes, displayEnd)}
+                                <p
+                                  data-slot="calendar-event-time"
+                                  className={cn(
+                                    "mt-0.5 flex flex-wrap font-sans leading-[1.1] opacity-80 tabular-nums",
+                                    isWeekView ? "text-[9.5px] tracking-tight" : "text-[11px]"
+                                  )}
+                                >
+                                  <span className="whitespace-nowrap">
+                                    {formatMinutes(ev.startMinutes)}–
+                                  </span>
+                                  <span className="whitespace-nowrap">
+                                    {formatMinutes(displayEnd)}
+                                  </span>
                                 </p>
-                                {heightPx >= 64 && !isTightWeekLane && (
-                                  <p className="truncate text-[11px] leading-4 opacity-80">
+                                {!isWeekView && heightPx >= 96 && (
+                                  <p className="mt-0.5 truncate text-[11px] leading-tight opacity-75">
                                     {ev.assignee}
                                   </p>
                                 )}

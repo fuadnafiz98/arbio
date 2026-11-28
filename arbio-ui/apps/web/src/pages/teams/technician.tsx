@@ -174,6 +174,7 @@ function buildOpsAiAnswer(
     activeCode: { code: string; lockName: string } | null
     people: PersonRecord[]
     knowledge: KnowledgeEntry[]
+    linkedCase?: CaseRecord
   }
 ): Omit<OpsAiMessage, "id" | "role"> {
   const lower = topicOrPrompt.toLowerCase()
@@ -185,6 +186,29 @@ function buildOpsAiAnswer(
   const marek = ctx.people.find((p) => p.name.includes("Marek Nowak"))
   const kowalczyk = ctx.people.find((p) => p.name.includes("Kowalczyk"))
   const wagner = ctx.people.find((p) => p.name.includes("Wagner"))
+
+  if (
+    lower.includes("team") ||
+    lower.includes("own") ||
+    lower.includes("assign") ||
+    lower.includes("responsible") ||
+    lower.includes("lead")
+  ) {
+    const ownerTeam = ctx.linkedCase?.ownerTeam ?? "Maintenance"
+    const accountableLead =
+      ctx.linkedCase?.accountableLead ?? (isVienna ? "Katharina Gruber" : "Lena Richter")
+    const fieldPartner = job?.assignee ?? (isVienna ? "Installateur Wagner" : "Sophie Wendt")
+    const escalationPhone = isVienna
+      ? getPhoneNumber(katharina) ?? "+43 000 678 5589"
+      : getPhoneNumber(sophie) ?? "+49 171 39200 53"
+    return {
+      text: `Job ownership for ${ctx.unit?.name ?? job?.title ?? "this job"}: ${ownerTeam} owns execution (assigned to ${fieldPartner}). ${accountableLead} (Guest Communication) remains accountable for guest updates until the fix is confirmed. Escalation lead on call: ${isVienna ? "Katharina Gruber (PM Vienna)" : "Sophie Wendt (Field Ops Berlin) / Jonas Albrecht (PM)"}.`,
+      phone: {
+        label: isVienna ? "Call Katharina Gruber (PM Vienna)" : "Call Sophie Wendt (Field Ops Berlin)",
+        number: escalationPhone,
+      },
+    }
+  }
 
   if (
     lower.includes("pm") ||
@@ -290,6 +314,26 @@ function buildOpsAiAnswer(
   }
 }
 
+const TECH_STATE_STORAGE_KEY = "arbio-tech-state-v1"
+
+interface PersistedTechState {
+  swappedLockIds?: string[]
+  acknowledgedCaseIds?: string[]
+  synthOverrides?: Record<string, SynthJobOverride>
+}
+
+function loadPersistedTechState(): PersistedTechState {
+  if (typeof window === "undefined") return {}
+  try {
+    const raw = window.localStorage.getItem(TECH_STATE_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as PersistedTechState
+    return parsed && typeof parsed === "object" ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
 export function TeamTechnicianPage() {
   const {
     cases,
@@ -305,19 +349,40 @@ export function TeamTechnicianPage() {
     recordCaseDecision,
     toggleCaseTask,
     updateCasePriority,
+    updateSmartLockBattery,
     triggerRemoteUnlock,
   } = useArbioStore()
 
   const [cityFilter, setCityFilter] = React.useState<CityFilter>("all")
   const [statusFilter, setStatusFilter] = React.useState<StatusFilter>("active")
-  const [swappedLockIds, setSwappedLockIds] = React.useState<Set<string>>(() => new Set())
-  const [acknowledgedCaseIds, setAcknowledgedCaseIds] = React.useState<Set<string>>(
-    () => new Set()
+  const [swappedLockIds, setSwappedLockIds] = React.useState<Set<string>>(
+    () => new Set(loadPersistedTechState().swappedLockIds ?? [])
   )
-  const [synthOverrides, setSynthOverrides] = React.useState<Record<string, SynthJobOverride>>({})
+  const [acknowledgedCaseIds, setAcknowledgedCaseIds] = React.useState<Set<string>>(
+    () => new Set(loadPersistedTechState().acknowledgedCaseIds ?? [])
+  )
+  const [synthOverrides, setSynthOverrides] = React.useState<Record<string, SynthJobOverride>>(
+    () => loadPersistedTechState().synthOverrides ?? {}
+  )
   const [unlockFeedback, setUnlockFeedback] = React.useState<
     Record<string, { ok: boolean; message: string }>
   >({})
+
+  React.useEffect(() => {
+    if (typeof window === "undefined") return
+    try {
+      window.localStorage.setItem(
+        TECH_STATE_STORAGE_KEY,
+        JSON.stringify({
+          swappedLockIds: Array.from(swappedLockIds),
+          acknowledgedCaseIds: Array.from(acknowledgedCaseIds),
+          synthOverrides,
+        })
+      )
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [swappedLockIds, acknowledgedCaseIds, synthOverrides])
 
   // Blocker Sheet state
   const [blockerTarget, setBlockerTarget] = React.useState<UnifiedTechJob | null>(null)
@@ -662,6 +727,8 @@ export function TeamTechnicianPage() {
       }
     }
 
+    updateSmartLockBattery(lock.resourceId, 100, "online")
+
     setSwappedLockIds((prev) => {
       const next = new Set(prev)
       next.add(lock.resourceId)
@@ -732,6 +799,7 @@ export function TeamTechnicianPage() {
     }
 
     if (job.linkedLockId) {
+      updateSmartLockBattery(job.linkedLockId, 100, "online")
       setSwappedLockIds((prev) => {
         const next = new Set(prev)
         next.add(job.linkedLockId!)
@@ -743,7 +811,8 @@ export function TeamTechnicianPage() {
       recordCaseDecision(
         job.linkedCaseId,
         `Marked fixed: ${job.title}${note ? ` · ${note}` : ""}`,
-        `${job.assignee} (Field Tech)`
+        `${job.assignee} (Field Tech)`,
+        { silent: true }
       )
       if (job.linkedTaskId) {
         const linkedCase = cases.find((c) => c.id === job.linkedCaseId)
@@ -838,12 +907,14 @@ export function TeamTechnicianPage() {
       const unit = units.find((u) => u.resourceId === job.unitResourceId)
       const lock = getUnitPrimaryLock(unit, smartLocks)
       const activeCode = getUnitActiveCode(unit, accessCodes, smartLocks)
+      const linkedCase = job.linkedCaseId ? cases.find((c) => c.id === job.linkedCaseId) : undefined
       const initialReply = buildOpsAiAnswer("access", job, {
         unit,
         lock,
         activeCode,
         people,
         knowledge,
+        linkedCase,
       })
       return {
         ...prev,
@@ -864,12 +935,16 @@ export function TeamTechnicianPage() {
     const unit = units.find((u) => u.resourceId === aiTarget.unitResourceId)
     const lock = getUnitPrimaryLock(unit, smartLocks)
     const activeCode = getUnitActiveCode(unit, accessCodes, smartLocks)
+    const linkedCase = aiTarget.linkedCaseId
+      ? cases.find((c) => c.id === aiTarget.linkedCaseId)
+      : undefined
     const reply = buildOpsAiAnswer(queryText, aiTarget, {
       unit,
       lock,
       activeCode,
       people,
       knowledge,
+      linkedCase,
     })
 
     setAiMessagesByJob((prev) => {

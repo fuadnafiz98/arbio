@@ -292,6 +292,7 @@ export function TaskDetailSheet({
       ownerApprovals,
       people,
       knowledge,
+      cases,
     })
 
     setChatByCase((prev) => {

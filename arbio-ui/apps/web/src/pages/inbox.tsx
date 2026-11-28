@@ -1,6 +1,7 @@
 import * as React from "react"
 import { Avatar, AvatarFallback } from "@workspace/ui/components/avatar"
 import { Badge } from "@workspace/ui/components/badge"
+import { VoiceMessagePlayer } from "@workspace/ui/components/voice-message-player"
 import { Bubble, BubbleContent } from "@workspace/ui/components/bubble"
 import { Button } from "@workspace/ui/components/button"
 import { Checkbox } from "@workspace/ui/components/checkbox"
@@ -508,12 +509,13 @@ export function InboxPage() {
                                     att.url &&
                                     (att.kind === "audio" ||
                                       att.mimeType?.startsWith("audio/")) ? (
-                                      <audio
+                                      <VoiceMessagePlayer
                                         key={att.id ?? `${msg.id}-a-${idx}`}
-                                        controls
-                                        preload="metadata"
-                                        src={resolveMediaUrl(att.url)}
-                                        className="h-8 w-56"
+                                        src={resolveMediaUrl(att.url) ?? att.url}
+                                        variant={!isGuest && !isAuto ? "primary" : "muted"}
+                                        durationHintSec={
+                                          att.durationMs ? att.durationMs / 1000 : undefined
+                                        }
                                       />
                                     ) : att.url ? (
                                       <img

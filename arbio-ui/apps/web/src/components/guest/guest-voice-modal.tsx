@@ -72,8 +72,17 @@ export function GuestVoiceModal({
   const [textDraft, setTextDraft] = React.useState("")
   const [snapFeedback, setSnapFeedback] = React.useState<string | null>(null)
   const videoPreviewRef = React.useRef<HTMLVideoElement>(null)
+  const closingRef = React.useRef(false)
+
+  // Reset closing guard whenever modal is freshly opened
+  React.useEffect(() => {
+    if (open) {
+      closingRef.current = false
+    }
+  }, [open])
 
   const handleCallEnded = React.useCallback(() => {
+    closingRef.current = true
     setSessionInfo(null)
     onOpenChange(false)
   }, [onOpenChange])
@@ -90,7 +99,7 @@ export function GuestVoiceModal({
 
   // Start real backend voice/video session when modal opens
   React.useEffect(() => {
-    if (!open || !backendConnected || !onStartSession || sessionInfo) return
+    if (!open || closingRef.current || !backendConnected || !onStartSession || sessionInfo) return
     let cancelled = false
     onStartSession({
       reservationId: reservation.resourceId,
@@ -99,7 +108,7 @@ export function GuestVoiceModal({
       cameraEnabled: initialCallKind === "ai_video",
       language: reservation.guest.preferredLanguage,
     }).then((res) => {
-      if (!cancelled && res?.sessionId) {
+      if (!cancelled && !closingRef.current && res?.sessionId) {
         setSessionInfo({ sessionId: res.sessionId, wsUrl: res.wsUrl })
       }
     })
@@ -123,18 +132,30 @@ export function GuestVoiceModal({
     }
   }, [live.videoStream])
 
-  const handleOpenChange = (nextOpen: boolean) => {
-    if (!nextOpen) {
-      if (sessionInfo) {
-        live.endCall()
+  const handleOpenChange = React.useCallback(
+    (nextOpen: boolean) => {
+      if (!nextOpen) {
+        closingRef.current = true
+        // Close dialog immediately on first click, then tear down WS cleanly
+        onOpenChange(false)
+        try {
+          if (sessionInfo) {
+            live.endCall()
+          }
+          live.resetTranscripts()
+        } catch {
+          // Ensure UI stays closed even if WS is already closing
+        }
+        setSessionInfo(null)
+        setTextDraft("")
+        setSnapFeedback(null)
+        return
       }
-      live.resetTranscripts()
-      setSessionInfo(null)
-      setTextDraft("")
-      setSnapFeedback(null)
-    }
-    onOpenChange(nextOpen)
-  }
+      closingRef.current = false
+      onOpenChange(true)
+    },
+    [live, onOpenChange, sessionInfo]
+  )
 
   const handleSendText = (e?: React.FormEvent) => {
     e?.preventDefault()
@@ -213,10 +234,10 @@ export function GuestVoiceModal({
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent
         showCloseButton={false}
-        className="flex max-h-[calc(100dvh-1.5rem)] flex-col gap-0 overflow-y-auto overscroll-contain rounded-2xl p-0 sm:max-w-md dark:ring-white/10"
+        className="flex max-h-[calc(100dvh-1.5rem)] flex-col gap-0 overflow-hidden rounded-2xl p-0 sm:max-w-md dark:ring-white/10"
       >
         {/* Minimal header with Arbio A mark + live status badge */}
-        <div className="flex items-center justify-between gap-2 border-b border-border/70 px-4 py-3.5 sm:px-5">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 px-4 py-3.5 sm:px-5">
           <div className="flex min-w-0 items-center gap-2.5">
             <div className="flex size-7 shrink-0 items-center justify-center rounded-full bg-brand text-brand-foreground">
               <Logo className="size-3.5" />
@@ -273,7 +294,7 @@ export function GuestVoiceModal({
         </div>
 
         {/* Centerpiece: Camera preview (when active) or Borderless OrbKit Shdr-21 */}
-        <div className="flex flex-col items-center gap-3 px-4 pt-4 pb-4 sm:gap-3.5 sm:px-6 sm:pt-5 sm:pb-5">
+        <div className="flex min-h-0 flex-1 flex-col items-center gap-3 overflow-y-auto overscroll-contain px-4 pt-4 pb-4 sm:gap-3.5 sm:px-6 sm:pt-5 sm:pb-5">
           {live.cameraEnabled ? (
             <div className="relative flex aspect-video w-full items-center justify-center overflow-hidden rounded-2xl bg-neutral-950 ring-1 ring-border/70">
               {live.videoStream ? (
@@ -383,7 +404,7 @@ export function GuestVoiceModal({
             </div>
 
             {/* Fixed-height live caption card — zero layout shift */}
-            <div className="flex h-[76px] items-center rounded-xl bg-panel/70 px-4 py-2.5 text-left dark:inset-ring dark:inset-ring-white/5">
+            <div className="flex min-h-[76px] w-full items-center overflow-hidden rounded-xl bg-panel/70 px-4 py-2.5 text-left dark:inset-ring dark:inset-ring-white/5">
               {latestTurn ? (
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <p className="font-mono text-[0.6875rem] uppercase tracking-wide text-faint">
@@ -393,7 +414,7 @@ export function GuestVoiceModal({
                         ? (live.operatorName ?? "Concierge")
                         : "Arbio AI"}
                   </p>
-                  <p className="line-clamp-2 text-sm text-pretty text-foreground">
+                  <p className="line-clamp-3 text-sm text-pretty break-words text-foreground">
                     {latestTurn.text}
                   </p>
                 </div>
@@ -454,8 +475,8 @@ export function GuestVoiceModal({
           </div>
         </div>
 
-        {/* Bottom controls: Camera, Mute, Transfer to Human, End */}
-        <div className="flex items-center justify-center gap-2.5 border-t border-border/70 bg-panel/50 px-4 pt-3.5 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-6">
+        {/* Bottom controls: Camera, Mute, Transfer to Human, End (always pinned visible) */}
+        <div className="flex shrink-0 items-center justify-center gap-2.5 border-t border-border/70 bg-panel/50 px-4 pt-3.5 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-6">
           <Button
             type="button"
             variant={live.cameraEnabled ? "secondary" : "tactile-soft"}

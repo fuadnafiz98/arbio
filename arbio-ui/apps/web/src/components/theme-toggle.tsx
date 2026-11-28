@@ -1,12 +1,12 @@
+import { Button } from "@workspace/ui/components/button"
 import { SunMoonIcon } from "@workspace/ui/components/icons"
 import { Kbd } from "@workspace/ui/components/kbd"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@workspace/ui/components/tooltip"
-import { cn } from "@workspace/ui/lib/utils"
 
 import { useTheme } from "@/components/theme-provider"
 
 /**
- * Arbio-inspired Day/Night switch using the brand pill indicator.
+ * Icon-only theme toggle button.
  */
 export function ThemeToggle() {
   const { theme, setTheme } = useTheme()
@@ -17,24 +17,25 @@ export function ThemeToggle() {
   return (
     <Tooltip>
       <TooltipTrigger
-        aria-label="Toggle day and night theme"
-        onClick={() => setTheme(dark ? "light" : "dark")}
-        className="flex h-7 shrink-0 items-center gap-1.5 rounded-full bg-panel px-1.5 text-xs text-muted-foreground ring-1 ring-border/70 outline-none hover:bg-chip hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/25"
+        render={
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label={dark ? "Switch to light mode" : "Switch to dark mode"}
+            onClick={() => setTheme(dark ? "light" : "dark")}
+            className="relative shrink-0 rounded-full"
+          />
+        }
       >
         <span
-          className={cn(
-            "flex size-5 shrink-0 items-center justify-center rounded-full bg-brand text-brand-foreground transition-transform duration-200 ease-out",
-            dark && "translate-x-0.5"
-          )}
-        >
-          <SunMoonIcon className="size-3.5" />
-        </span>
-        <span className="hidden pr-1 font-mono text-[11px] uppercase tracking-wide text-foreground sm:inline">
-          {dark ? "Night" : "Day"}
-        </span>
+          className="pointer-fine:hidden absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2"
+          aria-hidden="true"
+        />
+        <SunMoonIcon className="size-4 shrink-0" />
       </TooltipTrigger>
       <TooltipContent>
-        Switch {dark ? "Day" : "Night"} mode <Kbd>D</Kbd>
+        {dark ? "Light mode" : "Dark mode"} <Kbd>D</Kbd>
       </TooltipContent>
     </Tooltip>
   )

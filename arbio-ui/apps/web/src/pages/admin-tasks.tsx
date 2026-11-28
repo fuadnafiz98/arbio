@@ -341,23 +341,25 @@ export function AdminTasksPage() {
             </div>
           </div>
 
-          {/* City + Scope filters — single horizontally scrollable row on mobile, inline on lg+ */}
-          <div className="flex w-full items-center gap-2 overflow-x-auto pb-0.5 lg:w-auto lg:overflow-visible lg:pb-0">
-            <div className="shrink-0">
+          {/* City + Scope filters — wrap cleanly on narrow mobile, inline on lg+ */}
+          <div className="flex w-full flex-wrap items-center gap-2 lg:w-auto">
+            <div className="max-w-full shrink-0">
               <SegmentedFilter
                 ariaLabel="Filter by city"
                 value={cityFilter}
                 onChange={setCityFilter}
                 options={CITY_OPTIONS}
+                compact
               />
             </div>
 
-            <div className="shrink-0">
+            <div className="max-w-full shrink-0">
               <SegmentedFilter
                 ariaLabel="Filter by scope"
                 value={scopeFilter}
                 onChange={setScopeFilter}
                 options={SCOPE_OPTIONS}
+                compact
               />
             </div>
           </div>
@@ -365,10 +367,10 @@ export function AdminTasksPage() {
       </div>
 
       {/* Main Content Area — solid bg-background canvas */}
-      <main className="min-h-0 flex-1 overflow-hidden bg-background px-4 py-4 md:px-6 md:py-5">
+      <main className="min-h-0 flex-1 overflow-y-auto bg-background px-4 py-4 md:overflow-hidden md:px-6 md:py-5">
         {viewMode === "board" ? (
-          /* BOARD VIEW — Real Drag & Drop across 5 solid bg-panel squircle columns */
-          <div className="flex h-full snap-x snap-mandatory gap-3 overflow-x-auto overscroll-x-contain pb-2">
+          /* BOARD VIEW — Vertical stack on phone (zero sideways scroll), 5-column DnD on md+ */
+          <div className="flex flex-col gap-3 pb-2 md:h-full md:flex-row md:snap-x md:snap-mandatory md:overflow-x-auto md:overscroll-x-contain">
             {CASE_STATUS_COLUMNS.map((column) => {
               const colCases = casesByStatus[column.value]
               const isDropTarget = dragOverColumn === column.value && draggedCaseId !== null
@@ -380,7 +382,7 @@ export function AdminTasksPage() {
                   onDragLeave={(e) => handleColumnDragLeave(e, column.value)}
                   onDrop={(e) => handleColumnDrop(e, column.value)}
                   className={cn(
-                    "flex h-full w-[82vw] max-w-[310px] shrink-0 snap-center flex-col rounded-xl bg-panel p-2.5 sm:w-[280px] xl:min-w-[205px] xl:max-w-none xl:flex-1",
+                    "flex w-full shrink-0 flex-col rounded-xl bg-panel p-2.5 md:h-full md:w-[280px] md:snap-center xl:min-w-[205px] xl:max-w-none xl:flex-1",
                     isDropTarget && "bg-brand-muted ring-2 ring-brand"
                   )}
                 >

@@ -238,6 +238,7 @@ export function generateTaskAiReply(
     ownerApprovals: OwnerApproval[]
     people: PersonRecord[]
     knowledge: KnowledgeEntry[]
+    cases?: CaseRecord[]
   }
 ): Omit<TaskAiMessage, "id" | "role" | "at"> {
   const lower = prompt.toLowerCase()
@@ -290,26 +291,72 @@ export function generateTaskAiReply(
   }
 
   if (lower.includes("backup") || lower.includes("move") || lower.includes("relocat") || lower.includes("unit")) {
-    const sameCityAlternatives = ctx.units
-      .filter((u) => u.city === cs.city && !cs.unitResourceIds.includes(u.resourceId))
+    const requiredGuests = linkedReservations.reduce(
+      (max, r) => Math.max(max, r.guest.composition.numberOfGuests),
+      1
+    )
+    const activeBlockedUnitIds = new Set<string>()
+    for (const otherCase of ctx.cases ?? []) {
+      if (otherCase.status === "resolved") continue
+      const text = `${otherCase.title} ${otherCase.summary}`.toLowerCase()
+      if (
+        otherCase.priority === "urgent" &&
+        (text.includes("bed bug") ||
+          text.includes("pest") ||
+          text.includes("mould") ||
+          text.includes("mold") ||
+          text.includes("no heating") ||
+          text.includes("central heating"))
+      ) {
+        for (const uid of otherCase.unitResourceIds) activeBlockedUnitIds.add(uid)
+      }
+    }
+
+    const sameCityCandidates = ctx.units
+      .filter(
+        (u) =>
+          u.city === cs.city &&
+          !cs.unitResourceIds.includes(u.resourceId) &&
+          u.maxOccupancy >= requiredGuests
+      )
+      .sort((a, b) => {
+        const aBlocked = activeBlockedUnitIds.has(a.resourceId) ? 1 : 0
+        const bBlocked = activeBlockedUnitIds.has(b.resourceId) ? 1 : 0
+        if (aBlocked !== bBlocked) return aBlocked - bBlocked
+        const targetBeds = primaryUnit?.bedrooms ?? 1
+        const aBedMatch = a.bedrooms >= targetBeds ? 0 : 1
+        const bBedMatch = b.bedrooms >= targetBeds ? 0 : 1
+        if (aBedMatch !== bBedMatch) return aBedMatch - bBedMatch
+        return a.maxOccupancy - b.maxOccupancy
+      })
       .slice(0, 3)
-    const unitLines = sameCityAlternatives
-      .map((u) => `• ${u.name} (${u.bedrooms} BR, up to ${u.maxOccupancy} guests, ${u.propertyName})`)
+
+    const unitLines = sameCityCandidates
+      .map((u) => {
+        const flag = activeBlockedUnitIds.has(u.resourceId) ? " · verify active alert first" : ""
+        return `• ${u.name} (${u.bedrooms} BR, fits up to ${u.maxOccupancy} guests, ${u.propertyName}${flag})`
+      })
       .join("\n")
+
+    const topUnit = sameCityCandidates[0]
     return {
-      body: `Relocation check for ${cs.city} (always hold BEFORE telling the guest):\n\n${unitLines || "• No spare units in same building — check city-wide availability with Central Ops."}\n\nReminder: Manual moves stop automatic check-in messages, so schedule check-in details manually once confirmed.`,
+      body: `Relocation check for ${cs.city} (party of ${requiredGuests} ${requiredGuests === 1 ? "guest" : "guests"} — always hold BEFORE telling the guest):\n\n${unitLines || `• No spare ${cs.city} units currently fit ${requiredGuests} guests — check Central Ops for external partner or hotel fallback.`}\n\nReminder: Manual moves stop automatic check-in messages, so schedule check-in details manually once confirmed.`,
       actions: [
-        {
-          id: `act-hold-${Date.now()}`,
-          label: `Hold ${sameCityAlternatives[0]?.name ?? "backup unit"}`,
-          kind: "record_decision",
-          payload: `Placed temporary hold on ${sameCityAlternatives[0]?.name ?? "backup unit"} via Central Ops`,
-        },
+        ...(topUnit
+          ? [
+              {
+                id: `act-hold-${Date.now()}`,
+                label: `Hold ${topUnit.name} (up to ${topUnit.maxOccupancy} guests)`,
+                kind: "record_decision" as const,
+                payload: `Placed temporary hold on ${topUnit.name} (fits ${requiredGuests} guests) via Central Ops`,
+              },
+            ]
+          : []),
         {
           id: `act-task-move-${Date.now() + 1}`,
           label: "Assign move check to Central Ops",
           kind: "add_task",
-          payload: `Verify & hold replacement unit for ${primaryGuest}`,
+          payload: `Verify & hold replacement unit (${requiredGuests}+ guests) for ${primaryGuest}`,
           team: "Central Ops",
         },
       ],

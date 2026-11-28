@@ -15,6 +15,7 @@ import {
   CircleCheckIcon,
   CopyIcon,
   MailIcon,
+  PenIcon,
   PhoneIcon,
   PlusIcon,
   RefreshIcon,
@@ -25,7 +26,6 @@ import {
 } from "@workspace/ui/components/icons"
 import { Input } from "@workspace/ui/components/input"
 import { NativeSelect, NativeSelectOption } from "@workspace/ui/components/native-select"
-import { Textarea } from "@workspace/ui/components/textarea"
 import { toast } from "@workspace/ui/components/toast"
 import { cn } from "@workspace/ui/lib/utils"
 
@@ -76,6 +76,8 @@ export function TaskDetailSheet({ activeCase, onOpenChange }: TaskDetailSheetPro
     situations,
     updateCaseStatus,
     updateCasePriority,
+    updateCaseDetails,
+    addCaseComment,
     reassignCaseTeam,
     toggleCaseTask,
     addCaseTask,
@@ -108,6 +110,16 @@ export function TaskDetailSheet({ activeCase, onOpenChange }: TaskDetailSheetPro
     team: TeamName | null
   }>({ caseId: "", title: "", team: null })
   const [replyState, setReplyState] = React.useState<{ caseId: string; draft: string }>({
+    caseId: "",
+    draft: "",
+  })
+  const [editState, setEditState] = React.useState<{
+    caseId: string
+    active: boolean
+    title: string
+    summary: string
+  }>({ caseId: "", active: false, title: "", summary: "" })
+  const [commentState, setCommentState] = React.useState<{ caseId: string; draft: string }>({
     caseId: "",
     draft: "",
   })
@@ -190,6 +202,51 @@ export function TaskDetailSheet({ activeCase, onOpenChange }: TaskDetailSheetPro
     (draft: string) => setReplyState({ caseId: activeCaseId, draft }),
     [activeCaseId]
   )
+
+  const isEditingDetails = editState.caseId === activeCaseId && editState.active
+  const editTitleDraft =
+    editState.caseId === activeCaseId ? editState.title : (activeCase?.title ?? "")
+  const editSummaryDraft =
+    editState.caseId === activeCaseId ? editState.summary : (activeCase?.summary ?? "")
+
+  const startEditingDetails = () => {
+    if (!activeCase) return
+    setEditState({
+      caseId: activeCase.id,
+      active: true,
+      title: activeCase.title,
+      summary: activeCase.summary,
+    })
+  }
+
+  const cancelEditingDetails = () => {
+    setEditState({ caseId: activeCaseId, active: false, title: "", summary: "" })
+  }
+
+  const saveEditingDetails = (event?: React.FormEvent) => {
+    event?.preventDefault()
+    if (!activeCase) return
+    const nextTitle = editTitleDraft.trim()
+    if (!nextTitle) return
+    updateCaseDetails(activeCase.id, {
+      title: nextTitle,
+      summary: editSummaryDraft.trim(),
+    })
+    setEditState({ caseId: activeCase.id, active: false, title: "", summary: "" })
+  }
+
+  const commentDraft = commentState.caseId === activeCaseId ? commentState.draft : ""
+  const setCommentDraft = React.useCallback(
+    (draft: string) => setCommentState({ caseId: activeCaseId, draft }),
+    [activeCaseId]
+  )
+
+  const handlePostComment = (event?: React.FormEvent) => {
+    event?.preventDefault()
+    if (!activeCase || !commentDraft.trim()) return
+    addCaseComment(activeCase.id, commentDraft)
+    setCommentDraft("")
+  }
 
   const handleUpdateMessages = React.useCallback(
     (caseId: string, updater: (prev: AdminAgentMessage[]) => AdminAgentMessage[]) => {
@@ -365,6 +422,7 @@ export function TaskDetailSheet({ activeCase, onOpenChange }: TaskDetailSheetPro
   const pendingApprovals = linkedApprovals.filter((a) => a.status === "pending")
   const pendingOps = linkedDecisions.filter((d) => !decidedOpsMap[d.id])
   const hasDecisions = linkedApprovals.length > 0 || linkedDecisions.length > 0
+  const internalComments = activeCase.timeline.filter((evt) => evt.kind === "comment")
 
   return (
     <Dialog open={Boolean(activeCase)} onOpenChange={onOpenChange}>
@@ -481,30 +539,116 @@ export function TaskDetailSheet({ activeCase, onOpenChange }: TaskDetailSheetPro
             )}
           >
             <div className="mx-auto w-full max-w-2xl space-y-6">
-              {/* 1. HERO: Title + Summary (Unmistakable #1 visual focal point) */}
+              {/* 1. HERO: Title + Description with Linear/Jira-style inline Edit */}
               <div className="space-y-2.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant={priorityMeta.badgeVariant} className="rounded-md">
-                    {priorityMeta.label}
-                  </Badge>
-                  <Badge variant="secondary" className="rounded-md">
-                    {scopeMeta.label} · {activeCase.city}
-                  </Badge>
-                  {primaryGuest && (
-                    <span className="text-xs text-muted-foreground">
-                      {primaryGuest.guest.fullName} ·{" "}
-                      {formatDateRange(primaryGuest.arrivalDate, primaryGuest.departureDate)}
-                    </span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge variant={priorityMeta.badgeVariant} className="rounded-md">
+                      {priorityMeta.label}
+                    </Badge>
+                    <Badge variant="secondary" className="rounded-md">
+                      {scopeMeta.label} · {activeCase.city}
+                    </Badge>
+                    {primaryGuest && (
+                      <span className="text-xs text-muted-foreground">
+                        {primaryGuest.guest.fullName} ·{" "}
+                        {formatDateRange(primaryGuest.arrivalDate, primaryGuest.departureDate)}
+                      </span>
+                    )}
+                  </div>
+
+                  {!isEditingDetails && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={startEditingDetails}
+                      className="shrink-0 text-muted-foreground hover:text-title"
+                    >
+                      <PenIcon className="size-3 shrink-0" />
+                      <span>Edit</span>
+                    </Button>
                   )}
                 </div>
 
-                <h1 className="text-2xl font-semibold tracking-tight text-balance text-title">
-                  {activeCase.title}
-                </h1>
+                {isEditingDetails ? (
+                  <form
+                    onSubmit={saveEditingDetails}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") {
+                        e.stopPropagation()
+                        cancelEditingDetails()
+                      } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                        e.preventDefault()
+                        saveEditingDetails()
+                      }
+                    }}
+                    className="overflow-hidden rounded-xl bg-background ring-1 ring-border focus-within:ring-foreground/25"
+                  >
+                    <input
+                      id="edit-case-title"
+                      name="caseTitle"
+                      aria-label="Issue title"
+                      value={editTitleDraft}
+                      onChange={(e) =>
+                        setEditState((prev) => ({ ...prev, title: e.target.value }))
+                      }
+                      required
+                      placeholder="Issue title…"
+                      className="w-full border-0 border-b border-border/60 bg-transparent px-4 py-3 text-lg font-semibold tracking-tight text-title outline-none placeholder:text-faint"
+                    />
+                    <textarea
+                      id="edit-case-summary"
+                      name="caseDescription"
+                      aria-label="Issue description"
+                      value={editSummaryDraft}
+                      onChange={(e) =>
+                        setEditState((prev) => ({ ...prev, summary: e.target.value }))
+                      }
+                      rows={3}
+                      placeholder="Add issue context, symptoms, constraints, or handoff notes…"
+                      className="field-sizing-content min-h-20 w-full resize-none border-0 bg-transparent px-4 pt-3 pb-2 text-base leading-relaxed text-foreground outline-none placeholder:text-faint sm:text-sm"
+                    />
+                    <div className="flex items-center justify-between gap-2 border-t border-border/50 bg-panel/60 px-3 py-2">
+                      <span className="hidden font-mono text-[11px] text-faint sm:inline">
+                        ⌘↵ save · Esc cancel
+                      </span>
+                      <div className="ml-auto flex items-center gap-1.5">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={cancelEditingDetails}
+                        >
+                          Cancel
+                        </Button>
+                        <Button
+                          type="submit"
+                          variant="brand"
+                          size="sm"
+                          disabled={!editTitleDraft.trim()}
+                        >
+                          <CheckIcon className="size-3.5 shrink-0" />
+                          <span>Save</span>
+                        </Button>
+                      </div>
+                    </div>
+                  </form>
+                ) : (
+                  <>
+                    <h1 className="text-2xl font-semibold tracking-tight text-balance text-title">
+                      {activeCase.title}
+                    </h1>
 
-                <p className="max-w-[62ch] text-base leading-relaxed text-pretty text-muted-foreground sm:text-sm">
-                  {activeCase.summary}
-                </p>
+                    <p
+                      onClick={startEditingDetails}
+                      title="Click to edit description"
+                      className="max-w-[62ch] cursor-text rounded-lg py-0.5 text-base leading-relaxed text-pretty text-muted-foreground hover:text-foreground sm:text-sm"
+                    >
+                      {activeCase.summary || "No description yet — click Edit to add details."}
+                    </p>
+                  </>
+                )}
               </div>
 
               {/* 2. COMPACT INLINE CONTROLS ROW (No giant grey properties card!) */}
@@ -1102,15 +1246,25 @@ export function TaskDetailSheet({ activeCase, onOpenChange }: TaskDetailSheetPro
                         <li key={evt.id} className="relative space-y-0.5">
                           <span
                             aria-hidden="true"
-                            className="absolute top-1.5 -left-[20.5px] size-2 rounded-full bg-foreground/30 ring-2 ring-background"
+                            className={cn(
+                              "absolute top-1.5 -left-[20.5px] size-2 rounded-full ring-2 ring-background",
+                              evt.kind === "comment" ? "bg-title" : "bg-foreground/30"
+                            )}
                           />
                           <div className="flex items-baseline justify-between gap-2">
-                            <span className="text-xs font-semibold text-title">{evt.actor}</span>
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-xs font-semibold text-title">{evt.actor}</span>
+                              {evt.kind === "comment" && (
+                                <Badge variant="secondary" className="h-4 rounded-md px-1.5 text-[10px]">
+                                  Comment
+                                </Badge>
+                              )}
+                            </div>
                             <span className="font-mono text-[11px] text-faint tabular-nums">
                               {evt.at}
                             </span>
                           </div>
-                          <p className="text-xs leading-relaxed text-muted-foreground">
+                          <p className="whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
                             {evt.text}
                           </p>
                         </li>
@@ -1119,6 +1273,97 @@ export function TaskDetailSheet({ activeCase, onOpenChange }: TaskDetailSheetPro
                   </div>
                 )}
               </div>
+
+              {/* 6. INTERNAL COMMENTS — Single-surface Linear composer (zero box-inside-box!) */}
+              <section
+                aria-labelledby="issue-comments-heading"
+                className="space-y-3 border-t border-border/60 pt-5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <h2
+                      id="issue-comments-heading"
+                      className="text-sm font-semibold text-title"
+                    >
+                      Comments
+                    </h2>
+                    {internalComments.length > 0 && (
+                      <span className="rounded-md bg-panel px-1.5 py-0.5 font-mono text-[11px] font-medium text-muted-foreground tabular-nums">
+                        {internalComments.length}
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-xs text-faint">Internal only</span>
+                </div>
+
+                {internalComments.length > 0 && (
+                  <ul role="list" className="divide-y divide-border/50">
+                    {internalComments.map((cmt) => {
+                      const initials = cmt.actor
+                        .split(" ")
+                        .map((part) => part[0])
+                        .join("")
+                        .slice(0, 2)
+                        .toUpperCase()
+                      return (
+                        <li key={cmt.id} className="flex items-start gap-3 py-3 first:pt-1">
+                          <span className="mt-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded-md bg-panel font-mono text-[10px] font-semibold text-title">
+                            {initials}
+                          </span>
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex items-baseline gap-2">
+                              <span className="text-xs font-semibold text-title">{cmt.actor}</span>
+                              <span className="font-mono text-[11px] text-faint tabular-nums">
+                                {cmt.at}
+                              </span>
+                            </div>
+                            <p className="whitespace-pre-wrap text-sm leading-relaxed text-pretty text-foreground">
+                              {cmt.text}
+                            </p>
+                          </div>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                )}
+
+                <form
+                  onSubmit={handlePostComment}
+                  className="overflow-hidden rounded-xl bg-panel ring-1 ring-border/70 focus-within:bg-background focus-within:ring-foreground/25"
+                >
+                  <textarea
+                    name="caseComment"
+                    value={commentDraft}
+                    onChange={(e) => setCommentDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                        e.preventDefault()
+                        handlePostComment()
+                      }
+                    }}
+                    rows={2}
+                    placeholder="Leave an internal comment…"
+                    aria-label="Add internal comment"
+                    enterKeyHint="send"
+                    className="field-sizing-content min-h-14 w-full resize-none border-0 bg-transparent px-3.5 pt-3 pb-1.5 text-base leading-relaxed text-foreground outline-none placeholder:text-faint sm:text-sm"
+                  />
+                  <div className="flex items-center justify-between gap-2 px-3 pb-2.5 pt-1">
+                    <span className="hidden font-mono text-[11px] text-faint sm:inline">
+                      ⌘↵ to post
+                    </span>
+                    <Button
+                      type="submit"
+                      variant={commentDraft.trim() ? "brand" : "tactile-soft"}
+                      size="sm"
+                      disabled={!commentDraft.trim()}
+                      className="ml-auto"
+                    >
+                      <SendIcon className="size-3.5 shrink-0" />
+                      <span>Comment</span>
+                    </Button>
+                  </div>
+                </form>
+              </section>
             </div>
           </main>
 
@@ -1243,43 +1488,55 @@ export function TaskDetailSheet({ activeCase, onOpenChange }: TaskDetailSheetPro
                     })}
                   </div>
 
-                  {/* Clean Guest Composer */}
-                  <form
-                    onSubmit={handleSendGuestReply}
-                    className="shrink-0 space-y-2.5 border-t border-border/70 bg-panel px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-5"
-                  >
-                    <Textarea
-                      value={guestReplyDraft}
-                      onChange={(e) => setGuestReplyDraft(e.target.value)}
-                      rows={3}
-                      placeholder={`Reply to ${linkedConversation.recipientName}…`}
-                      aria-label="Reply to guest"
-                      enterKeyHint="send"
-                      className="min-h-16 resize-none rounded-lg bg-background text-base sm:text-sm"
-                    />
-                    <div className="flex items-center justify-between gap-2">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => setGuestReplyDraft(activeCase.aiDraftReply)}
-                        className="text-muted-foreground hover:text-title"
-                      >
-                        <SparklesIcon className="size-3.5 shrink-0" />
-                        <span>Insert AI Draft</span>
-                      </Button>
+                  {/* Single-surface Guest Composer */}
+                  <div className="shrink-0 border-t border-border/70 bg-panel px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-5">
+                    <form
+                      onSubmit={handleSendGuestReply}
+                      className="overflow-hidden rounded-xl bg-background ring-1 ring-border/70 focus-within:ring-foreground/25"
+                    >
+                      <textarea
+                        name="guestReply"
+                        value={guestReplyDraft}
+                        onChange={(e) => setGuestReplyDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                            e.preventDefault()
+                            if (guestReplyDraft.trim()) {
+                              sendAgentMessage(linkedConversation.id, guestReplyDraft)
+                              setGuestReplyDraft("")
+                            }
+                          }
+                        }}
+                        rows={2}
+                        placeholder={`Reply to ${linkedConversation.recipientName}…`}
+                        aria-label="Reply to guest"
+                        enterKeyHint="send"
+                        className="field-sizing-content min-h-14 w-full resize-none border-0 bg-transparent px-3.5 pt-3 pb-1.5 text-base leading-relaxed text-foreground outline-none placeholder:text-faint sm:text-sm"
+                      />
+                      <div className="flex items-center justify-between gap-2 px-2.5 pb-2 pt-1">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setGuestReplyDraft(activeCase.aiDraftReply)}
+                          className="text-muted-foreground hover:text-title"
+                        >
+                          <SparklesIcon className="size-3.5 shrink-0" />
+                          <span>Insert AI Draft</span>
+                        </Button>
 
-                      <Button
-                        type="submit"
-                        variant={guestReplyDraft.trim() ? "brand" : "tactile-soft"}
-                        size="sm"
-                        disabled={!guestReplyDraft.trim()}
-                      >
-                        <SendIcon className="size-3.5 shrink-0" />
-                        <span>Send</span>
-                      </Button>
-                    </div>
-                  </form>
+                        <Button
+                          type="submit"
+                          variant={guestReplyDraft.trim() ? "brand" : "tactile-soft"}
+                          size="sm"
+                          disabled={!guestReplyDraft.trim()}
+                        >
+                          <SendIcon className="size-3.5 shrink-0" />
+                          <span>Send</span>
+                        </Button>
+                      </div>
+                    </form>
+                  </div>
                 </>
               ) : (
                 <div className="flex flex-1 flex-col items-center justify-center gap-2.5 p-8 text-center">

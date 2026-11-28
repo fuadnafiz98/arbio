@@ -236,6 +236,8 @@ export function TeamCleanerPage() {
     jobs,
     units,
     reservations,
+    acknowledgedCleanerAlertIds,
+    toggleCleanerAlertAcknowledged,
     toggleJobChecklist,
     completeJob,
     flagJobBlocker,
@@ -248,9 +250,10 @@ export function TeamCleanerPage() {
     React.useState<PartnerFilter>("all")
   const [statusFilter, setStatusFilter] =
     React.useState<StatusFilter>("to_clean")
-  const [acknowledgedAlertIds, setAcknowledgedAlertIds] = React.useState<
-    Set<string>
-  >(() => new Set())
+  const acknowledgedAlertIds = React.useMemo(
+    () => new Set(acknowledgedCleanerAlertIds),
+    [acknowledgedCleanerAlertIds]
+  )
   const [showAllUpcoming, setShowAllUpcoming] = React.useState(false)
 
   // Report Problem sheet state
@@ -375,15 +378,7 @@ export function TeamCleanerPage() {
   }, [visibleAlerts, acknowledgedAlertIds, openJobs])
 
   const handleToggleAcknowledge = (alertId: string) => {
-    setAcknowledgedAlertIds((prev) => {
-      const next = new Set(prev)
-      if (next.has(alertId)) {
-        next.delete(alertId)
-      } else {
-        next.add(alertId)
-      }
-      return next
-    })
+    toggleCleanerAlertAcknowledged(alertId)
   }
 
   const handleOpenReportSheet = (job: FieldJob) => {
@@ -419,15 +414,15 @@ export function TeamCleanerPage() {
 
   return (
     <TeamsShell activeTab="cleaner" title="Cleaner">
-      <div className="mx-auto w-full max-w-5xl space-y-6 px-4 pt-5 pb-[max(2rem,env(safe-area-inset-bottom))] sm:px-6 md:py-7">
+      <div className="mx-auto w-full max-w-5xl space-y-4 px-4 pt-3.5 pb-[max(2rem,env(safe-area-inset-bottom))] sm:space-y-6 sm:px-6 md:py-7">
         {/* Simple Top Bar */}
-        <section aria-label="Cleaner overview and filters" className="space-y-4">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-            <div className="min-w-0 space-y-1">
-              <h1 className="text-2xl font-semibold tracking-tight text-title sm:text-3xl">
+        <section aria-label="Cleaner overview and filters" className="space-y-3 sm:space-y-4">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+            <div className="min-w-0 space-y-0.5 sm:space-y-1">
+              <h1 className="text-xl font-semibold tracking-tight text-title sm:text-3xl">
                 Today&apos;s Turnovers
               </h1>
-              <p className="text-base text-muted-foreground sm:text-sm">
+              <p className="text-sm text-muted-foreground">
                 <span className="font-medium text-title tabular-nums">
                   {readyNowCount} ready to clean
                 </span>
@@ -454,7 +449,7 @@ export function TeamCleanerPage() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             <SegmentedFilter
               ariaLabel="Switch city and cleaning partner"
               value={partnerFilter}
@@ -463,23 +458,25 @@ export function TeamCleanerPage() {
                 setShowAllUpcoming(false)
               }}
               options={PARTNER_OPTIONS}
+              compact
             />
             <SegmentedFilter
               ariaLabel="Filter turnovers by status"
               value={statusFilter}
               onChange={setStatusFilter}
               options={STATUS_OPTIONS}
+              compact
             />
           </div>
         </section>
 
         {/* LIVE SCHEDULE ALERTS — Impossible-to-miss top stack */}
         {visibleAlerts.length > 0 && (
-          <section aria-label="Live schedule alerts" className="space-y-3">
+          <section aria-label="Live schedule alerts" className="space-y-2.5 sm:space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
                 <BellIcon className="size-4 shrink-0 text-title" />
-                <h2 className="truncate text-base font-semibold text-title">
+                <h2 className="truncate text-sm font-semibold text-title sm:text-base">
                   Live Schedule Alerts
                 </h2>
               </div>
@@ -501,7 +498,7 @@ export function TeamCleanerPage() {
               )}
             </div>
 
-            <div className="space-y-2.5">
+            <div className="space-y-2 sm:space-y-2.5">
               {visibleAlerts.map((alert) => {
                 const acknowledged = acknowledgedAlertIds.has(alert.id)
                 const isPestHold = alert.severity === "pest_hold"
@@ -522,24 +519,24 @@ export function TeamCleanerPage() {
                     key={alert.id}
                     role={isPestHold ? "alert" : "status"}
                     className={cn(
-                      "rounded-2xl p-4 transition-colors",
+                      "rounded-2xl p-3 transition-colors sm:p-4",
                       surfaceClass
                     )}
                   >
-                    <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                      <div className="flex min-w-0 flex-1 items-start gap-3">
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
+                      <div className="flex min-w-0 flex-1 items-start gap-2.5 sm:gap-3">
                         <span className="mt-0.5 shrink-0">
                           {isPestHold ? (
-                            <TriangleAlertIcon className="size-5 text-destructive" />
+                            <TriangleAlertIcon className="size-4 text-destructive sm:size-5" />
                           ) : isWait ? (
-                            <CircleAlertIcon className="size-5 text-warning" />
+                            <CircleAlertIcon className="size-4 text-warning sm:size-5" />
                           ) : (
-                            <BoltIcon className="size-5 text-title" />
+                            <BoltIcon className="size-4 text-title sm:size-5" />
                           )}
                         </span>
 
-                        <div className="min-w-0 flex-1 space-y-1.5">
-                          <div className="flex flex-wrap items-center gap-2">
+                        <div className="min-w-0 flex-1 space-y-1 sm:space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                             <Badge
                               variant={
                                 isPestHold
@@ -548,21 +545,21 @@ export function TeamCleanerPage() {
                                     ? "warning"
                                     : "brand"
                               }
-                              className="h-6 rounded-full px-2.5 text-xs font-semibold"
+                              className="h-5 rounded-full px-2 text-[11px] font-semibold sm:h-6 sm:px-2.5 sm:text-xs"
                             >
                               {alert.badge}
                             </Badge>
-                            <span className="text-base font-semibold text-title sm:text-sm">
+                            <span className="text-sm font-semibold text-title">
                               {alert.unitName}
                             </span>
-                            <span className="text-sm text-muted-foreground sm:text-xs">
+                            <span className="text-xs text-muted-foreground">
                               {alert.city} · {alert.partnerLabel}
                             </span>
                           </div>
 
                           <p
                             className={cn(
-                              "text-base leading-snug text-pretty sm:text-sm",
+                              "text-sm leading-snug text-pretty",
                               acknowledged && !isPestHold
                                 ? "text-muted-foreground"
                                 : isPestHold
@@ -583,7 +580,7 @@ export function TeamCleanerPage() {
                             size="default"
                             onClick={() => handleToggleAcknowledge(alert.id)}
                             aria-label={`Seen alert for ${alert.unitName}. Tap to mark unread.`}
-                            className="min-h-11 w-full rounded-xl bg-background/80 px-3.5 text-base font-medium text-success hover:bg-background sm:min-h-9 sm:w-auto sm:text-sm"
+                            className="min-h-9 w-full rounded-xl bg-background/80 px-3 text-sm font-medium text-success hover:bg-background sm:w-auto"
                           >
                             <CircleCheckIcon className="size-4 shrink-0" />
                             Got it · Seen
@@ -594,7 +591,7 @@ export function TeamCleanerPage() {
                             variant={isPestHold ? "destructive" : "tactile-soft"}
                             size="default"
                             onClick={() => handleToggleAcknowledge(alert.id)}
-                            className="min-h-11 w-full rounded-xl px-4 text-base font-semibold sm:min-h-9 sm:w-auto sm:text-sm"
+                            className="min-h-9 w-full rounded-xl px-3.5 text-sm font-semibold sm:w-auto"
                           >
                             <CheckIcon className="size-4 shrink-0" />
                             Got it

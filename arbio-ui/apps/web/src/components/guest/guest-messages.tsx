@@ -51,9 +51,11 @@ import {
   MessageScrollerItem,
   MessageScrollerProvider,
   MessageScrollerViewport,
+  useMessageScroller,
 } from "@workspace/ui/components/message-scroller"
 import { Shdr21 } from "@workspace/ui/components/shdr-21"
 import { Spinner } from "@workspace/ui/components/spinner"
+import { VoiceMessagePlayer } from "@workspace/ui/components/voice-message-player"
 import {
   Trace,
   TraceCollapsible,
@@ -158,6 +160,171 @@ interface PendingPhoto {
   file?: File
 }
 
+/** Triggers MessageScroller.scrollToEnd() whenever the user explicitly sends a new turn. */
+function ScrollToEndOnSend({ sendNonce }: { sendNonce: number }) {
+  const { scrollToEnd } = useMessageScroller()
+  React.useEffect(() => {
+    if (sendNonce <= 0) return
+    const raf = window.requestAnimationFrame(() => {
+      scrollToEnd({ behavior: "smooth" })
+    })
+    return () => window.cancelAnimationFrame(raf)
+  }, [sendNonce, scrollToEnd])
+  return null
+}
+
+/** Pure-React inline Markdown renderer (**bold**, *italic*, `code`, [label](https://...)). */
+function renderInlineMarkdown(text: string, keyPrefix: string): React.ReactNode[] {
+  const nodes: React.ReactNode[] = []
+  const tokenRe =
+    /(\*\*[^*\n]+\*\*|\*[^*\n]+\*|`[^`\n]+`|\[[^\]]+\]\(https?:\/\/[^)\s]+\))/g
+  let lastIndex = 0
+  let match: RegExpExecArray | null
+  let idx = 0
+
+  while ((match = tokenRe.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      nodes.push(text.slice(lastIndex, match.index))
+    }
+    const token = match[0]
+    if (token.startsWith("**") && token.endsWith("**")) {
+      nodes.push(
+        <strong key={`${keyPrefix}-b-${idx++}`} className="font-semibold">
+          {token.slice(2, -2)}
+        </strong>
+      )
+    } else if (token.startsWith("*") && token.endsWith("*")) {
+      nodes.push(
+        <em key={`${keyPrefix}-i-${idx++}`} className="italic">
+          {token.slice(1, -1)}
+        </em>
+      )
+    } else if (token.startsWith("`") && token.endsWith("`")) {
+      nodes.push(
+        <code
+          key={`${keyPrefix}-c-${idx++}`}
+          className="rounded bg-foreground/10 px-1 py-0.5 font-mono text-[0.85em]"
+        >
+          {token.slice(1, -1)}
+        </code>
+      )
+    } else if (token.startsWith("[")) {
+      const linkMatch = /^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/.exec(token)
+      if (linkMatch) {
+        nodes.push(
+          <a
+            key={`${keyPrefix}-a-${idx++}`}
+            href={linkMatch[2]}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="underline underline-offset-2 hover:opacity-80"
+          >
+            {linkMatch[1]}
+          </a>
+        )
+      } else {
+        nodes.push(token)
+      }
+    }
+    lastIndex = match.index + token.length
+  }
+
+  if (lastIndex < text.length) {
+    nodes.push(text.slice(lastIndex))
+  }
+  return nodes
+}
+
+/** Renders AI & guest chat messages cleanly without literal Markdown syntax (** / * bullets). */
+function FormattedMessageBody({ text }: { text: string }) {
+  const lines = text.split("\n")
+  const blocks: React.ReactNode[] = []
+  let i = 0
+
+  while (i < lines.length) {
+    const line = lines[i] ?? ""
+    if (!line.trim()) {
+      i += 1
+      continue
+    }
+
+    // Unordered list block (- item, * item, • item)
+    if (/^\s*[-*•]\s+/.test(line)) {
+      const items: string[] = []
+      while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i] ?? "")) {
+        items.push((lines[i] ?? "").replace(/^\s*[-*•]\s+/, ""))
+        i += 1
+      }
+      blocks.push(
+        <ul key={`ul-${i}`} className="flex list-disc flex-col gap-1 pl-4">
+          {items.map((item, idx) => (
+            <li key={idx} className="leading-relaxed">
+              {renderInlineMarkdown(item, `ul-${i}-${idx}`)}
+            </li>
+          ))}
+        </ul>
+      )
+      continue
+    }
+
+    // Ordered list block (1. item)
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const items: string[] = []
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i] ?? "")) {
+        items.push((lines[i] ?? "").replace(/^\s*\d+\.\s+/, ""))
+        i += 1
+      }
+      blocks.push(
+        <ol key={`ol-${i}`} className="flex list-decimal flex-col gap-1 pl-4">
+          {items.map((item, idx) => (
+            <li key={idx} className="leading-relaxed">
+              {renderInlineMarkdown(item, `ol-${i}-${idx}`)}
+            </li>
+          ))}
+        </ol>
+      )
+      continue
+    }
+
+    // Heading line (### Title) -> bold paragraph
+    if (/^\s*#{1,3}\s+/.test(line)) {
+      const heading = line.replace(/^\s*#{1,3}\s+/, "")
+      blocks.push(
+        <p key={`h-${i}`} className="font-semibold">
+          {renderInlineMarkdown(heading, `h-${i}`)}
+        </p>
+      )
+      i += 1
+      continue
+    }
+
+    // Regular paragraph (merge consecutive plain lines)
+    const paraLines: string[] = []
+    while (
+      i < lines.length &&
+      (lines[i] ?? "").trim() !== "" &&
+      !/^\s*[-*•]\s+/.test(lines[i] ?? "") &&
+      !/^\s*\d+\.\s+/.test(lines[i] ?? "") &&
+      !/^\s*#{1,3}\s+/.test(lines[i] ?? "")
+    ) {
+      paraLines.push(lines[i] ?? "")
+      i += 1
+    }
+    blocks.push(
+      <p key={`p-${i}`} className="leading-relaxed">
+        {paraLines.map((pl, idx) => (
+          <React.Fragment key={idx}>
+            {idx > 0 && <br />}
+            {renderInlineMarkdown(pl, `p-${i}-${idx}`)}
+          </React.Fragment>
+        ))}
+      </p>
+    )
+  }
+
+  return <div className="flex flex-col gap-2">{blocks}</div>
+}
+
 export function GuestMessages({
   threads,
   selectedReservationId,
@@ -199,6 +366,7 @@ export function GuestMessages({
   const [isDraggingFiles, setIsDraggingFiles] = React.useState(false)
   const [lightboxPhoto, setLightboxPhoto] = React.useState<PendingPhoto | null>(null)
   const [sending, setSending] = React.useState(false)
+  const [sendNonce, setSendNonce] = React.useState(0)
   const [recordingVoice, setRecordingVoice] = React.useState(false)
   const [recordSeconds, setRecordSeconds] = React.useState(0)
   const [consentSubmitted, setConsentSubmitted] = React.useState(false)
@@ -242,10 +410,10 @@ export function GuestMessages({
           c.unitResourceIds.includes(activeUnit.resourceId)))
   )
 
-  const isAgentWorking = Boolean(agentRun?.active) || sending
+  const isAgentWorking = backendConnected ? Boolean(agentRun?.active) : sending
   const liveSteps: AgentActivityStep[] = React.useMemo(() => {
     if (agentRun?.steps && agentRun.steps.length > 0) return agentRun.steps
-    if (sending) {
+    if (isAgentWorking) {
       return [
         {
           stepId: "intake_score",
@@ -256,7 +424,7 @@ export function GuestMessages({
       ]
     }
     return []
-  }, [agentRun?.steps, sending])
+  }, [agentRun?.steps, isAgentWorking])
 
   const filteredActiveThreads = React.useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
@@ -347,6 +515,7 @@ export function GuestMessages({
     setPendingPhotos([])
     onDraftChange("")
     setSending(true)
+    setSendNonce((n) => n + 1)
     try {
       await onSendMessage(
         activeReservation.resourceId,
@@ -368,6 +537,7 @@ export function GuestMessages({
     async (blob: Blob, filename?: string) => {
       if (!activeReservation || !onSendVoiceNote) return
       setSending(true)
+      setSendNonce((n) => n + 1)
       try {
         const res = await onSendVoiceNote(activeReservation.resourceId, blob, {
           filename,
@@ -1212,14 +1382,14 @@ export function GuestMessages({
         <MessageScrollerProvider
           key={activeReservation.resourceId}
           autoScroll
-          defaultScrollPosition="last-anchor"
-          scrollPreviousItemPeek={64}
+          defaultScrollPosition="end"
         >
+          <ScrollToEndOnSend sendNonce={sendNonce} />
           <MessageScroller className="min-h-0 flex-1">
             <MessageScrollerViewport className="px-4 py-5 sm:px-6">
               <MessageScrollerContent
                 aria-busy={isAgentWorking}
-                className="mx-auto w-full max-w-2xl gap-4"
+                className="mx-auto w-full max-w-2xl gap-4 pb-2"
               >
                 {groupedMessages.length === 0 && !isAgentWorking ? (
                   <MessageScrollerItem messageId="empty-welcome">
@@ -1245,15 +1415,19 @@ export function GuestMessages({
                       {group.messages.map((msg) => {
                         const isGuest = msg.isIncoming
                         const rawSender = msg.sentBy ?? host.shortHost
+                        const isSafetyDesk = rawSender === "Arbio Safety Desk"
                         const isAutomated =
-                          rawSender.includes("AI") ||
-                          rawSender.includes("Auto") ||
-                          rawSender.includes("Arbio")
+                          !isSafetyDesk &&
+                          (rawSender.includes("AI") ||
+                            rawSender.includes("Auto") ||
+                            rawSender.includes("Arbio"))
                         const senderLabel = isGuest
                           ? "You"
-                          : isAutomated
-                            ? "Arbio"
-                            : rawSender
+                          : isSafetyDesk
+                            ? "Arbio Safety Desk"
+                            : isAutomated
+                              ? "Arbio"
+                              : rawSender
                         const completedSteps = agentRun?.completedStepsByMessageId[msg.id]
 
                         const serverAtts = msg.attachments ?? []
@@ -1294,20 +1468,21 @@ export function GuestMessages({
 
                         return (
                           <MessageScrollerItem
-                            key={msg.id}
+                            key={msg.clientKey ?? msg.id}
                             messageId={msg.id}
-                            scrollAnchor={isGuest}
                           >
                             <Message align={isGuest ? "end" : "start"}>
                               {!isGuest && (
                                 <MessageAvatar
                                   className={cn(
                                     "size-8",
-                                    isAutomated &&
-                                      "bg-brand text-brand-foreground outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10"
+                                    isSafetyDesk
+                                      ? "bg-destructive/15 text-destructive outline-1 -outline-offset-1 outline-destructive/30"
+                                      : isAutomated &&
+                                          "bg-brand text-brand-foreground outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10"
                                   )}
                                 >
-                                  {isAutomated ? (
+                                  {isAutomated || isSafetyDesk ? (
                                     <Logo className="size-3.5" />
                                   ) : (
                                     <Avatar className="size-8">
@@ -1331,7 +1506,16 @@ export function GuestMessages({
                                     isGuest && "justify-end"
                                   )}
                                 >
-                                  {!isGuest && <span>{senderLabel}</span>}
+                                  {!isGuest && (
+                                    <span className={cn(isSafetyDesk && "font-semibold text-destructive")}>
+                                      {senderLabel}
+                                    </span>
+                                  )}
+                                  {isSafetyDesk && (
+                                    <Badge variant="destructive" className="rounded-full px-1.5 py-0 text-[0.625rem]">
+                                      Urgent
+                                    </Badge>
+                                  )}
                                   <span className="font-mono text-[0.6875rem] text-faint tabular-nums">
                                     {formatMessageTime(msg.sentAt)}
                                   </span>
@@ -1412,40 +1596,35 @@ export function GuestMessages({
                                   </AttachmentGroup>
                                 )}
 
-                                {/* Audio voice note attachments */}
-                                {serverAudio.map((att, idx) => (
-                                  <Attachment
-                                    key={att.id ?? `${msg.id}-aud-${idx}`}
-                                    state="done"
-                                    size="sm"
-                                    className="w-full max-w-xs"
-                                  >
-                                    <AttachmentMedia variant="icon">
-                                      <AudioWaveIcon />
-                                    </AttachmentMedia>
-                                    <AttachmentContent className="flex flex-col gap-1">
-                                      <AttachmentTitle>Voice message</AttachmentTitle>
-                                      <audio
-                                        controls
-                                        preload="metadata"
-                                        src={resolveMediaUrl(att.url)}
-                                        className="h-8 w-full"
-                                      />
-                                    </AttachmentContent>
-                                  </Attachment>
-                                ))}
+                                {/* Audio voice note attachments (ElevenLabs-style waveform player) */}
+                                {serverAudio.map((att, idx) => {
+                                  const audioSrc = resolveMediaUrl(att.url)
+                                  if (!audioSrc) return null
+                                  return (
+                                    <VoiceMessagePlayer
+                                      key={att.id ?? `${msg.id}-aud-${idx}`}
+                                      src={audioSrc}
+                                      variant={isGuest ? "primary" : "muted"}
+                                      durationHintSec={
+                                        att.durationMs ? att.durationMs / 1000 : undefined
+                                      }
+                                    />
+                                  )
+                                })}
 
                                 {/* Message surface using shadcn Bubble */}
                                 {!hidePhotoOnlyPlaceholder && (
                                   <Bubble
-                                    variant={isGuest ? "default" : "muted"}
+                                    variant={
+                                      isGuest ? "default" : isSafetyDesk ? "destructive" : "muted"
+                                    }
                                     align={isGuest ? "end" : "start"}
                                   >
                                     <BubbleContent
                                       dir="auto"
-                                      className="rounded-2xl px-4 py-2.5 text-base whitespace-pre-wrap text-pretty [overflow-wrap:anywhere] sm:text-sm"
+                                      className="rounded-2xl px-4 py-2.5 text-base text-pretty [overflow-wrap:anywhere] sm:text-sm"
                                     >
-                                      {msg.body}
+                                      <FormattedMessageBody text={msg.body} />
                                     </BubbleContent>
                                   </Bubble>
                                 )}
@@ -1525,13 +1704,9 @@ export function GuestMessages({
                           <Bubble variant="muted" align="start">
                             <BubbleContent
                               dir="auto"
-                              className="rounded-2xl px-4 py-2.5 text-base whitespace-pre-wrap text-pretty [overflow-wrap:anywhere] sm:text-sm"
+                              className="rounded-2xl px-4 py-2.5 text-base text-pretty [overflow-wrap:anywhere] sm:text-sm"
                             >
-                              {agentRun.streamingText}
-                              <span
-                                className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse rounded-xs bg-foreground/60 align-middle motion-reduce:animate-none"
-                                aria-hidden="true"
-                              />
+                              <FormattedMessageBody text={agentRun.streamingText} />
                             </BubbleContent>
                           </Bubble>
                         ) : (
@@ -1570,7 +1745,10 @@ export function GuestMessages({
                 <button
                   key={item.label}
                   type="button"
-                  onClick={() => onSendMessage(activeReservation.resourceId, item.prompt)}
+                  onClick={() => {
+                    setSendNonce((n) => n + 1)
+                    void onSendMessage(activeReservation.resourceId, item.prompt)
+                  }}
                   className="shrink-0 snap-start rounded-full bg-panel px-3.5 py-1.5 text-sm font-medium text-muted-foreground transition-[transform,background-color] duration-100 ease-out hover:bg-secondary hover:text-title active:scale-[0.97] sm:px-3 sm:py-1 sm:text-xs"
                 >
                   {item.label}

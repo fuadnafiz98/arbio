@@ -560,9 +560,8 @@ class IntakePipeline:
                 urgent=is_health_danger or is_human_req,
             )
 
-            # Generate Layer-2 CopilotCard (DO NOT auto-send medical/unsafe advice)
-            copilot_card = await self.generate_copilot_draft(conversation.id)
-
+            # HR1: Persist & broadcast deterministic safety holding notice IMMEDIATELY
+            # BEFORE generating the LLM CopilotCard so guests see emergency numbers (<200ms).
             safety_msg: ChatMessage | None = None
             safety_claim_check = ClaimCheckResult(passed=True)
             if is_health_danger:
@@ -613,19 +612,34 @@ class IntakePipeline:
                         "message": safety_msg.model_dump(by_alias=True),
                     },
                 )
+                await bus.publish(
+                    "agent.activity",
+                    {
+                        "reservationId": reservation_id,
+                        "conversationId": conversation.id,
+                        "stepId": "complete",
+                        "phase": "complete",
+                        "label": f"Safety notice sent · Escalated to {assigned_human}",
+                        "status": "done",
+                    },
+                )
+
+            # Generate Layer-2 CopilotCard for human ops (DO NOT auto-send medical/unsafe advice)
+            copilot_card = await self.generate_copilot_draft(conversation.id)
 
             conversation = await repo.get_conversation(conversation.id) or conversation
-            await bus.publish(
-                "agent.activity",
-                {
-                    "reservationId": reservation_id,
-                    "conversationId": conversation.id,
-                    "stepId": "complete",
-                    "phase": "complete",
-                    "label": f"Handed over to {assigned_human}",
-                    "status": "done",
-                },
-            )
+            if not is_health_danger:
+                await bus.publish(
+                    "agent.activity",
+                    {
+                        "reservationId": reservation_id,
+                        "conversationId": conversation.id,
+                        "stepId": "complete",
+                        "phase": "complete",
+                        "label": f"Handed over to {assigned_human}",
+                        "status": "done",
+                    },
+                )
             await bus.publish("conversation.updated", conversation.model_dump(by_alias=True))
             await bus.publish("case.updated", case.model_dump(by_alias=True))
             return {

@@ -74,6 +74,20 @@ export function SearchCommand() {
                   </CommandItem>
                 ))}
             </CommandGroup>
+            <CommandGroup heading="VENDOR UI">
+              {arbioViews
+                .filter((view) => view.group === "vendor")
+                .map((view) => (
+                  <CommandItem
+                    key={view.id}
+                    value={`vendor ${view.title} ${view.subtitle}`}
+                    onSelect={() => go(view.href)}
+                  >
+                    <span className="flex-1">{view.title}</span>
+                    <span className="text-xs text-faint">{view.subtitle}</span>
+                  </CommandItem>
+                ))}
+            </CommandGroup>
             <CommandGroup heading="Teams UI">
               {arbioViews
                 .filter((view) => view.group === "teams")
@@ -90,7 +104,10 @@ export function SearchCommand() {
             </CommandGroup>
             <CommandGroup heading="User Interfaces">
               {arbioViews
-                .filter((view) => view.group !== "admin" && view.group !== "teams")
+                .filter(
+                  (view) =>
+                    view.group !== "admin" && view.group !== "vendor" && view.group !== "teams"
+                )
                 .map((view) => (
                   <CommandItem
                     key={view.id}

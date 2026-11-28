@@ -189,6 +189,7 @@ export interface CallKeyframe {
 
 export interface ChatMessage {
   id: string
+  clientKey?: string
   conversationId?: string
   reservationResourceId?: string
   body: string

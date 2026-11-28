@@ -9,8 +9,17 @@ export type ArbioViewItem = {
   title: string
   subtitle: string
   href: string
-  group: "workspace" | "admin" | "teams" | "users" | "system"
-  badgeKey?: "unread" | "urgent" | "jobs" | "approvals" | "techJobs" | "cleanJobs" | "alerts"
+  group: "workspace" | "admin" | "vendor" | "teams" | "users" | "system"
+  badgeKey?:
+    | "unread"
+    | "urgent"
+    | "jobs"
+    | "approvals"
+    | "techJobs"
+    | "cleanJobs"
+    | "vendorTech"
+    | "vendorClean"
+    | "alerts"
 }
 
 export const arbioViews: ArbioViewItem[] = [
@@ -51,6 +60,22 @@ export const arbioViews: ArbioViewItem[] = [
     href: "/admin/operations",
     group: "admin",
     badgeKey: "jobs",
+  },
+  {
+    id: "vendor-technician",
+    title: "Technician",
+    subtitle: "Urgent repairs, smart locks & 1-tap dispatch",
+    href: "/vendor/technician",
+    group: "vendor",
+    badgeKey: "vendorTech",
+  },
+  {
+    id: "vendor-cleaner",
+    title: "Cleaner",
+    subtitle: "Today's turnovers, swipe checklists & room info",
+    href: "/vendor/cleaner",
+    group: "vendor",
+    badgeKey: "vendorClean",
   },
   {
     id: "teams-dashboard",

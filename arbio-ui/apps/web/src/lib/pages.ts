@@ -18,6 +18,8 @@ export const loadAdminDashboard = once(() => import("@/pages/admin-dashboard"))
 export const loadAdminTasks = once(() => import("@/pages/admin-tasks"))
 export const loadAdminApprovals = once(() => import("@/pages/admin-approvals"))
 export const loadAdminOperations = once(() => import("@/pages/admin-operations"))
+export const loadVendorTechnician = once(() => import("@/pages/vendor-technician"))
+export const loadVendorCleaner = once(() => import("@/pages/vendor-cleaner"))
 export const loadTeamsDashboard = once(() => import("@/pages/teams/dashboard"))
 export const loadTeamsBoard = once(() => import("@/pages/teams/board"))
 export const loadTeamsCalendar = once(() => import("@/pages/teams/calendar"))
@@ -39,6 +41,9 @@ export function loaderFor(href: string) {
   if (href.startsWith("/teams/cleaner")) return loadTeamsCleaner
   if (href.startsWith("/teams/approvals")) return loadTeamsApprovals
   if (href.startsWith("/teams")) return loadTeamsDashboard
+  if (href.startsWith("/vendor/technician")) return loadVendorTechnician
+  if (href.startsWith("/vendor/cleaner")) return loadVendorCleaner
+  if (href.startsWith("/vendor")) return loadVendorTechnician
   if (href.startsWith("/admin/tasks")) return loadAdminTasks
   if (href.startsWith("/admin/approvals")) return loadAdminApprovals
   if (href.startsWith("/admin/operations")) return loadAdminOperations
@@ -69,6 +74,8 @@ export function preloadPagesWhenIdle() {
     void loadAdminTasks()
     void loadAdminApprovals()
     void loadAdminOperations()
+    void loadVendorTechnician()
+    void loadVendorCleaner()
     void loadGuest()
     void loadInbox()
     void loadCases()

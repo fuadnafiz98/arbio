@@ -113,10 +113,13 @@ def build_voice_system_instruction(
     camera_enabled: bool = False,
 ) -> str:
     """Build Hard Rule 3 & Hard Rule 8 compliant Gemini Live system instruction."""
+    first_name = (guest_name or "there").split()[0]
     parts = [
-        "You are the Arbio AI Concierge speaking live with a guest.",
+        "You are the Arbio AI Concierge (an AI assistant) speaking live with an Arbio guest.",
+        f"IDENTITY RULE: Your ONLY name and role is 'Arbio AI Concierge'. The person calling you is the guest, {guest_name}. "
+        f"NEVER say 'I am {guest_name}' or 'I'm {first_name}' — you are talking TO {first_name}, not pretending to be {first_name}.",
         "MANDATORY NON-NEGOTIABLE RULES:",
-        "1. FIRST SENTENCE: Immediately announce that you are the Arbio AI Concierge (an AI assistant) "
+        f"1. FIRST SENTENCE: Greet the guest by name ('Hello {first_name}, ...'), state that you are the Arbio AI Concierge (an AI assistant), "
         f"and disclose that this call is being recorded for documentation and quality purposes. Speak in language '{language}'.",
         "2. HARD RULE 3 (ZERO SPOKEN CREDENTIALS): NEVER speak door codes, smart lock PINs, keybox digits, "
         "or pickup codes aloud. Whenever a guest needs an access code or backup keybox, ALWAYS call "
@@ -349,11 +352,13 @@ class GeminiLiveBridge:
 
             self._recv_task = asyncio.create_task(self._live_receive_loop())
             # Trigger mandatory opening greeting with recording notice
+            first_name = (self.guest_name or "there").split()[0]
             await self._live_session.send_realtime_input(
                 text=(
-                    f"[Session opened by guest {self.guest_name} for {self.unit_name}. "
-                    f"Greet them warmly in {self.session.language or 'en'}, identify yourself as "
-                    "Arbio AI Concierge, and disclose that this call is being recorded.]"
+                    f"[SYSTEM CALL CONNECTED: Address the caller warmly as {first_name} regarding {self.unit_name}. "
+                    f"Speak in {self.session.language or 'en'}. Remember: YOU are Arbio AI Concierge (an AI assistant) — "
+                    f"do NOT introduce yourself as {first_name}. Begin by greeting {first_name}, stating you are Arbio AI Concierge, "
+                    "disclosing that this call is being recorded for documentation and quality purposes, and asking how you can help.]"
                 )
             )
             return True
