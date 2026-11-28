@@ -19,26 +19,22 @@ import { GuestMessages, type ThreadEntry } from "@/components/guest/guest-messag
 import { GuestVoiceModal } from "@/components/guest/guest-voice-modal"
 import { useArbioStore } from "@/data/store"
 import type { CallKind, ChatMessage } from "@/data/types"
-import { navigate, useLocation } from "@/lib/router"
+import { useLocation, useNavigate, useSearchParams } from "@/lib/router"
 
-function readInitialBreakMode(): { mode: BreakUiDataset; showToggle: boolean } {
-  if (!import.meta.env.DEV || typeof window === "undefined") {
+function parseBreakMode(param: string | null): { mode: BreakUiDataset; showToggle: boolean } {
+  if (!import.meta.env.DEV) {
     return { mode: "demo", showToggle: false }
   }
-  const param = new URLSearchParams(window.location.search).get("data")
   if (param === "worst" || param === "empty" || param === "one" || param === "demo") {
     return { mode: param, showToggle: true }
   }
   return { mode: "demo", showToggle: false }
 }
 
-function readRsvFromUrl(): string | null {
-  if (typeof window === "undefined") return null
-  return new URLSearchParams(window.location.search).get("rsv")
-}
-
 export function GuestPortalPage() {
   const { pathname } = useLocation()
+  const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
   const {
     backendConnected,
     reservations,
@@ -62,18 +58,20 @@ export function GuestPortalPage() {
     ? "messages"
     : "trips"
 
-  const initialBreak = React.useMemo(() => readInitialBreakMode(), [])
-  const [breakMode, setBreakMode] = React.useState<BreakUiDataset>(initialBreak.mode)
-  const [showBreakToggle, setShowBreakToggle] = React.useState(initialBreak.showToggle)
+  const urlBreak = parseBreakMode(searchParams.get("data"))
+  const [breakModeOverride, setBreakModeOverride] = React.useState<BreakUiDataset | null>(null)
+  const [showBreakToggle, setShowBreakToggle] = React.useState(urlBreak.showToggle)
+  const breakMode: BreakUiDataset = breakModeOverride ?? urlBreak.mode
 
-  const requestedRsvId = readRsvFromUrl() || PRIMARY_GUEST_RESERVATION_ID
+  const urlRsvParam = searchParams.get("rsv")
+  const requestedRsvId = urlRsvParam || PRIMARY_GUEST_RESERVATION_ID
 
   const handleSetBreakMode = (next: BreakUiDataset) => {
-    setBreakMode(next)
-    if (import.meta.env.DEV && typeof window !== "undefined") {
-      const url = new URL(window.location.href)
-      url.searchParams.set("data", next)
-      window.history.replaceState(null, "", url.toString())
+    setBreakModeOverride(next)
+    if (import.meta.env.DEV) {
+      const nextParams = new URLSearchParams(searchParams)
+      nextParams.set("data", next)
+      setSearchParams(nextParams, { replace: true })
     }
   }
 
@@ -252,8 +250,7 @@ export function GuestPortalPage() {
 
   const preserveQuery = () => {
     const params = new URLSearchParams()
-    const rsv = readRsvFromUrl()
-    if (rsv) params.set("rsv", rsv)
+    if (urlRsvParam) params.set("rsv", urlRsvParam)
     if (import.meta.env.DEV && showBreakToggle) params.set("data", breakMode)
     const str = params.toString()
     return str ? `?${str}` : ""
