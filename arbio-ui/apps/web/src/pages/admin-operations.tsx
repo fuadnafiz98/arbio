@@ -966,10 +966,10 @@ export function AdminOperationsPage() {
                       <article
                         key={lock.resourceId}
                         className={cn(
-                          "flex flex-col justify-between overflow-hidden rounded-xl",
+                          "flex flex-col justify-between overflow-hidden rounded-xl bg-panel",
                           isCritical
-                            ? "bg-destructive-muted ring-1 ring-destructive/20"
-                            : "bg-panel"
+                            ? "ring-1 ring-destructive/30 dark:ring-destructive/35"
+                            : "dark:ring-1 dark:ring-white/6"
                         )}
                       >
                         <div>
@@ -991,7 +991,7 @@ export function AdminOperationsPage() {
                                   }
                                   className={cn(
                                     "shrink-0 rounded-md",
-                                    isCritical && "bg-background ring-1 ring-destructive/25"
+                                    isCritical && "ring-1 ring-destructive/25"
                                   )}
                                 >
                                   {isCritical

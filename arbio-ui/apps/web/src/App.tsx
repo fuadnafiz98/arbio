@@ -32,7 +32,9 @@ import {
   loadTeamsDashboard,
   loadTeamsTechnician,
   loadVendorCleaner,
+  loadVendorCleanerPager,
   loadVendorTechnician,
+  loadVendorTechnicianPager,
   pageComponent,
 } from "@/lib/pages"
 import { registerAppRouter, useLocation } from "@/lib/router"
@@ -43,7 +45,15 @@ const AdminTasksPage = pageComponent(loadAdminTasks, (m) => m.AdminTasksPage)
 const AdminApprovalsPage = pageComponent(loadAdminApprovals, (m) => m.AdminApprovalsPage)
 const AdminOperationsPage = pageComponent(loadAdminOperations, (m) => m.AdminOperationsPage)
 const VendorTechnicianPage = pageComponent(loadVendorTechnician, (m) => m.VendorTechnicianPage)
+const VendorTechnicianPagerPage = pageComponent(
+  loadVendorTechnicianPager,
+  (m) => m.VendorTechnicianPagerPage
+)
 const VendorCleanerPage = pageComponent(loadVendorCleaner, (m) => m.VendorCleanerPage)
+const VendorCleanerPagerPage = pageComponent(
+  loadVendorCleanerPager,
+  (m) => m.VendorCleanerPagerPage
+)
 const TeamDashboardPage = pageComponent(loadTeamsDashboard, (m) => m.TeamDashboardPage)
 const TeamBoardPage = pageComponent(loadTeamsBoard, (m) => m.TeamBoardPage)
 const TeamCalendarPage = pageComponent(loadTeamsCalendar, (m) => m.TeamCalendarPage)
@@ -65,7 +75,9 @@ function pageLabelFor(pathname: string) {
   if (pathname.startsWith("/teams/cleaner")) return "Cleaner"
   if (pathname.startsWith("/teams/approvals")) return "Approvals"
   if (pathname.startsWith("/teams")) return "Team Dashboard"
+  if (pathname.startsWith("/vendor/technician/pager")) return "Technician Pager"
   if (pathname.startsWith("/vendor/technician")) return "Technician"
+  if (pathname.startsWith("/vendor/cleaner/pager")) return "Cleaner Pager"
   if (pathname.startsWith("/vendor/cleaner")) return "Cleaner"
   if (pathname.startsWith("/vendor")) return "Technician"
   if (pathname.startsWith("/admin/tasks")) return "Task Board"
@@ -148,7 +160,9 @@ const router = createBrowserRouter([
         children: [
           { index: true, Component: VendorTechnicianPage },
           { path: "technician", Component: VendorTechnicianPage },
+          { path: "technician/pager", Component: VendorTechnicianPagerPage },
           { path: "cleaner", Component: VendorCleanerPage },
+          { path: "cleaner/pager", Component: VendorCleanerPagerPage },
           { path: "*", Component: VendorTechnicianPage },
         ],
       },

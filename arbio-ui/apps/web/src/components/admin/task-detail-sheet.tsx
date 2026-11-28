@@ -15,6 +15,7 @@ import {
   CircleCheckIcon,
   CopyIcon,
   MailIcon,
+  MicIcon,
   PenIcon,
   PhoneIcon,
   PlusIcon,
@@ -1310,9 +1311,19 @@ export function TaskDetailSheet({ activeCase, onOpenChange }: TaskDetailSheetPro
                           <span className="mt-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded-md bg-panel font-mono text-[10px] font-semibold text-title">
                             {initials}
                           </span>
-                          <div className="min-w-0 flex-1 space-y-1">
-                            <div className="flex items-baseline gap-2">
+                          <div className="min-w-0 flex-1 space-y-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <span className="text-xs font-semibold text-title">{cmt.actor}</span>
+                              {cmt.role && (
+                                <Badge variant="secondary" className="h-4 rounded-md px-1.5 text-[10px] capitalize">
+                                  {cmt.role}
+                                </Badge>
+                              )}
+                              {cmt.attachments && cmt.attachments.length > 0 && (
+                                <Badge variant="success" className="h-4 rounded-md px-1.5 text-[10px]">
+                                  Verified proof · {cmt.attachments.length}
+                                </Badge>
+                              )}
                               <span className="font-mono text-[11px] text-faint tabular-nums">
                                 {cmt.at}
                               </span>
@@ -1320,6 +1331,69 @@ export function TaskDetailSheet({ activeCase, onOpenChange }: TaskDetailSheetPro
                             <p className="whitespace-pre-wrap text-sm leading-relaxed text-pretty text-foreground">
                               {cmt.text}
                             </p>
+                            {cmt.attachments && cmt.attachments.length > 0 && (
+                              <div className="space-y-2 pt-1">
+                                {cmt.attachments.some((a) => a.kind === "image") && (
+                                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                                    {cmt.attachments
+                                      .filter((a) => a.kind === "image")
+                                      .map((img) => (
+                                        <a
+                                          key={img.id}
+                                          href={img.url}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          className="overflow-hidden rounded-lg bg-panel ring-1 ring-border/60"
+                                        >
+                                          <img
+                                            src={img.url}
+                                            alt={img.filename}
+                                            className="aspect-4/3 w-full object-cover"
+                                          />
+                                        </a>
+                                      ))}
+                                  </div>
+                                )}
+                                {cmt.attachments
+                                  .filter((a) => a.kind === "audio")
+                                  .map((aud) => (
+                                    <div
+                                      key={aud.id}
+                                      className="space-y-1.5 rounded-lg bg-panel p-2.5 ring-1 ring-border/60"
+                                    >
+                                      <div className="flex items-center gap-1.5 text-[11px] font-medium text-title">
+                                        <MicIcon className="size-3.5 text-muted-foreground" />
+                                        <span>{aud.filename}</span>
+                                      </div>
+                                      <audio controls src={aud.url} className="h-8 w-full" />
+                                      {aud.transcript && (
+                                        <p className="rounded-md bg-background px-2.5 py-1.5 text-xs text-muted-foreground">
+                                          <span className="font-semibold text-title">Transcript: </span>
+                                          {aud.transcript}
+                                        </p>
+                                      )}
+                                    </div>
+                                  ))}
+                                {cmt.attachments
+                                  .filter((a) => a.kind === "video")
+                                  .map((vid) => (
+                                    <div
+                                      key={vid.id}
+                                      className="space-y-1 overflow-hidden rounded-lg bg-panel p-2 ring-1 ring-border/60"
+                                    >
+                                      <video
+                                        controls
+                                        playsInline
+                                        src={vid.url}
+                                        className="aspect-video w-full rounded-md bg-foreground/90 object-cover"
+                                      />
+                                      <p className="px-1 font-mono text-[11px] text-faint">
+                                        {vid.filename}
+                                      </p>
+                                    </div>
+                                  ))}
+                              </div>
+                            )}
                           </div>
                         </li>
                       )

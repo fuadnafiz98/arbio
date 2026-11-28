@@ -70,12 +70,26 @@ export const arbioViews: ArbioViewItem[] = [
     badgeKey: "vendorTech",
   },
   {
+    id: "vendor-technician-pager",
+    title: "Technician Pager",
+    subtitle: "Uber-style live urgent pings: accept, divert, or skip",
+    href: "/vendor/technician/pager",
+    group: "vendor",
+  },
+  {
     id: "vendor-cleaner",
     title: "Cleaner",
     subtitle: "Today's turnovers, swipe checklists & room info",
     href: "/vendor/cleaner",
     group: "vendor",
     badgeKey: "vendorClean",
+  },
+  {
+    id: "vendor-cleaner-pager",
+    title: "Cleaner Pager",
+    subtitle: "Uber-style rush turnover pings: accept, divert, or skip",
+    href: "/vendor/cleaner/pager",
+    group: "vendor",
   },
   {
     id: "teams-dashboard",

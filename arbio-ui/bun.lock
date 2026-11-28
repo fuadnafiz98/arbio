@@ -17,6 +17,7 @@
       "dependencies": {
         "@pierre/diffs": "^1.7.2",
         "@workspace/ui": "workspace:*",
+        "loading-dev": "^0.3.8",
         "react": "^19.3.1",
         "react-dom": "^19.3.1",
         "react-router": "^8.5.3",
@@ -859,6 +860,8 @@
     "lightningcss-win32-arm64-msvc": ["lightningcss-win32-arm64-msvc@1.33.0", "", { "os": "win32", "cpu": "arm64" }, "sha512-1K+MPfLSFVpphzpdbfkhlWk6wBrTObBzS2T6db10PNOZgR9GoVsAWzwNyuhUYYbTp23j+4RrncfujZ4uAzXvwA=="],
 
     "lightningcss-win32-x64-msvc": ["lightningcss-win32-x64-msvc@1.33.0", "", { "os": "win32", "cpu": "x64" }, "sha512-OlEICDx/Xl0FqSp4bry8zFnCvGpig3Gl4gCquvYwHuqJKEC1+n9NgDniFvqHGmMv1ZkqDJrDqKKSykTDX+ehuA=="],
+
+    "loading-dev": ["loading-dev@0.3.8", "", { "peerDependencies": { "react": ">=19.0.0", "react-dom": ">=19.0.0" } }, "sha512-E4ZUsEnX0NXSFwtNO/I6K7JeZp6p7T6/zgOHVy/rX32hBsK/q4Ys4++HQWfxhCdPbBiMt7NJeC0hrS9qPStxgw=="],
 
     "locate-path": ["locate-path@6.0.0", "", { "dependencies": { "p-locate": "^5.0.0" } }, "sha512-iPZK6eYjbxRu3uB4/WZ3EsEIMJFMqAoopl3R+zuq0UjcAm/MO6KCweDgPfP3elTztoKP3KtnVHxTn2NHBSDVUw=="],
 

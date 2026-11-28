@@ -4,6 +4,7 @@ import { NavUser } from "@/components/nav-user"
 import { SearchCommand } from "@/components/search-command"
 import {
   BadgeCheckIcon,
+  BellIcon,
   BookOpenIcon,
   BotIcon,
   CalendarIcon,
@@ -42,7 +43,9 @@ const VIEW_ICONS: Record<string, React.ComponentType<{ className?: string }>> = 
   "admin-approvals": BadgeCheckIcon,
   "admin-operations": HouseIcon,
   "vendor-technician": Settings2Icon,
+  "vendor-technician-pager": BellIcon,
   "vendor-cleaner": ClipboardIcon,
+  "vendor-cleaner-pager": BellIcon,
   "teams-dashboard": FrameIcon,
   "teams-board": LayersIcon,
   "teams-calendar": CalendarIcon,
@@ -198,7 +201,9 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
           <SidebarMenu>
             {vendorViews.map((view) => {
               const Icon = VIEW_ICONS[view.id]
-              const active = pathname.startsWith(view.href)
+              const active =
+                pathname === view.href ||
+                (view.href.endsWith("/pager") && pathname.startsWith(view.href))
               const count = view.badgeKey ? counts[view.badgeKey] : 0
               return (
                 <SidebarMenuItem key={view.id}>

@@ -235,6 +235,7 @@ export interface FieldJob {
   checklist?: { label: string; done: boolean }[]
   alreadyChecked?: string[]
   blocker?: string | null
+  proofLogs?: CaseTimelineItem[]
 }
 
 export interface KnowledgeEntry {
@@ -299,12 +300,25 @@ export interface CaseTask {
   dueLabel: string
 }
 
+export interface CaseProofAttachment {
+  id: string
+  kind: "image" | "audio" | "video"
+  filename: string
+  url: string
+  durationSec?: number
+  transcript?: string
+  capturedAt?: string
+  verifiedProof?: boolean
+}
+
 export interface CaseTimelineItem {
   id: string
   at: string
   actor: string
   kind: "system" | "guest" | "team" | "device" | "owner" | "comment"
   text: string
+  role?: "technician" | "cleaner" | "admin"
+  attachments?: CaseProofAttachment[]
 }
 
 export interface CaseRecord {

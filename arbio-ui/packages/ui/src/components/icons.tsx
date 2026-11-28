@@ -70,6 +70,7 @@ import {
 import {
   IconBellFill18,
   IconCalendarDaysFill18,
+  IconCameraFill18,
   IconChevronDownFill18,
   IconChevronLeftFill18,
   IconChevronRightFill18,
@@ -86,6 +87,7 @@ import {
   IconPlusFill18,
   IconTimer2Fill18,
   IconUnorderedListFill18,
+  IconVideoFill18,
   IconVolumeFill18,
   IconVolumeUpFill18,
   IconXmarkFill18,
@@ -155,6 +157,7 @@ export const UsersIcon = IconUsers
 /* fallbacks from other free Nucleo sets */
 export const BellIcon = IconBellFill18
 export const CalendarIcon = IconCalendarDaysFill18
+export const CameraIcon = IconCameraFill18
 export const ClockIcon = IconTimer2Fill18
 export const ChevronDownIcon = IconChevronDownFill18
 export const ChevronLeftIcon = IconChevronLeftFill18
@@ -171,6 +174,7 @@ export const MoreHorizontalIcon = IconUnorderedListFill18
 export const PhoneIcon = IconPhoneFill18
 export const PlusIcon = IconPlusFill18
 export const SearchIcon = IconMagnifierFill18
+export const VideoIcon = IconVideoFill18
 export const VolumeIcon = IconVolumeFill18
 export const VolumeUpIcon = IconVolumeUpFill18
 export const XIcon = IconXmarkFill18
@@ -291,6 +295,44 @@ export function PauseIcon({ className, size = 20, title, ...props }: IconProps) 
       {title ? <title>{title}</title> : null}
       <rect x="5" y="4" width="3.75" height="12" rx="1.4" fill="currentColor" />
       <rect x="11.25" y="4" width="3.75" height="12" rx="1.4" fill="currentColor" />
+    </svg>
+  )
+}
+
+/** Single check icon for sent message receipts. */
+export function CheckSentIcon({ className, size = 16, title, ...props }: IconProps) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      width={size}
+      height={size}
+      viewBox="0 0 256 256"
+      fill="currentColor"
+      aria-hidden={title ? undefined : true}
+      className={className}
+      {...props}
+    >
+      {title ? <title>{title}</title> : null}
+      <path d="M232.49,80.49l-128,128a12,12,0,0,1-17,0l-56-56a12,12,0,1,1,17-17L96,183,215.51,63.51a12,12,0,0,1,17,17Z" />
+    </svg>
+  )
+}
+
+/** Double check icon for seen/read message receipts. */
+export function CheckSeenIcon({ className, size = 16, title, ...props }: IconProps) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      width={size}
+      height={size}
+      viewBox="0 0 256 256"
+      fill="currentColor"
+      aria-hidden={title ? undefined : true}
+      className={className}
+      {...props}
+    >
+      {title ? <title>{title}</title> : null}
+      <path d="M152.41,88.56l-89.6,88a12,12,0,0,1-16.82,0L7.59,138.85a12,12,0,0,1,16.82-17.13l30,29.46,81.19-79.74a12,12,0,0,1,16.82,17.12Zm96.15-17a12,12,0,0,0-17-.15L150.4,151.18l-7.88-7.74a12,12,0,0,0-16.82,17.12l16.29,16a12,12,0,0,0,16.82,0l89.6-88A12,12,0,0,0,248.56,71.59Z" />
     </svg>
   )
 }

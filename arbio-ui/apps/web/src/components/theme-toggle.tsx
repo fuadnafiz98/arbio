@@ -1,3 +1,4 @@
+import { cn } from "@workspace/ui/lib/utils"
 import { Button } from "@workspace/ui/components/button"
 import { SunMoonIcon } from "@workspace/ui/components/icons"
 import { Kbd } from "@workspace/ui/components/kbd"
@@ -8,7 +9,7 @@ import { useTheme } from "@/components/theme-provider"
 /**
  * Icon-only theme toggle button.
  */
-export function ThemeToggle() {
+export function ThemeToggle({ className }: { className?: string } = {}) {
   const { theme, setTheme } = useTheme()
   const dark =
     theme === "dark" ||
@@ -24,7 +25,7 @@ export function ThemeToggle() {
             size="icon"
             aria-label={dark ? "Switch to light mode" : "Switch to dark mode"}
             onClick={() => setTheme(dark ? "light" : "dark")}
-            className="relative shrink-0 rounded-full"
+            className={cn("relative shrink-0 rounded-full", className)}
           />
         }
       >

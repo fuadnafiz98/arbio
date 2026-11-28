@@ -251,10 +251,10 @@ export function VoiceMessagePlayer({
     <div
       data-slot="voice-message-player"
       className={cn(
-        "flex w-full max-w-[310px] min-w-[240px] items-center gap-2.5 rounded-2xl p-2 pr-3 select-none sm:w-[300px]",
+        "flex w-full max-w-[80%] min-w-[min(100%,220px)] items-center gap-2.5 rounded-2xl p-2 pr-3 select-none sm:max-w-[320px]",
         isPrimary
           ? "bg-primary text-primary-foreground"
-          : "bg-muted text-foreground ring-1 ring-border/70 dark:bg-panel dark:ring-white/10",
+          : "bg-muted text-foreground",
         className
       )}
     >

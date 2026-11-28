@@ -1,8 +1,10 @@
 import * as React from "react"
+import { useSearchParams } from "react-router"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import {
   BoltIcon,
+  CalendarIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronUpIcon,
@@ -12,6 +14,7 @@ import {
   CopyIcon,
   HouseIcon,
   InfoIcon,
+  PenIcon,
   RefreshIcon,
   Settings2Icon,
   TriangleAlertIcon,
@@ -21,8 +24,14 @@ import { cn } from "@workspace/ui/lib/utils"
 
 import { getUnitPhotos } from "@/components/guest/guest-helpers"
 import { SegmentedFilter } from "@/components/segmented-filter"
+import {
+  VendorBottomTabBar,
+  type VendorBottomTabItem,
+} from "@/components/vendor/vendor-bottom-tabs"
+import { VendorCalendarView } from "@/components/vendor/vendor-calendar-view"
 import { SwipeChecklistRow, VendorBottomDrawer } from "@/components/vendor/vendor-gestures"
 import { VendorHeader } from "@/components/vendor/vendor-header"
+import { VendorTicketDrawer } from "@/components/vendor/vendor-ticket-drawer"
 import { useArbioStore } from "@/data/store"
 import type {
   AccessCode,
@@ -35,6 +44,27 @@ import type {
 } from "@/data/types"
 
 type CityFilter = "all" | "Berlin" | "Vienna"
+type TechMobileTab = "urgent" | "locks" | "calendar" | "backlog" | "done"
+
+const VALID_TECH_MOBILE_TABS: readonly TechMobileTab[] = [
+  "urgent",
+  "locks",
+  "calendar",
+  "backlog",
+  "done",
+]
+
+const DESKTOP_MODE_OPTIONS = [
+  { value: "dispatch", label: "Dispatch" },
+  { value: "calendar", label: "Calendar" },
+] as const
+
+function parseTechMobileTab(value: string | null): TechMobileTab {
+  if (value && (VALID_TECH_MOBILE_TABS as readonly string[]).includes(value)) {
+    return value as TechMobileTab
+  }
+  return "urgent"
+}
 
 const CITY_OPTIONS = [
   { value: "all", label: "All" },
@@ -67,6 +97,24 @@ type InfoTarget =
   | { kind: "case"; caseId: string; unitId?: string }
   | { kind: "job"; jobId: number; unitId?: string }
   | { kind: "lock"; lockId: string; unitId?: string }
+
+type TicketTarget =
+  | { kind: "case"; caseId: string }
+  | { kind: "job"; jobId: number }
+
+function getCaseCommentProofCount(cs: CaseRecord): number {
+  return cs.timeline.reduce(
+    (acc, item) => acc + Math.max(item.kind === "comment" ? 1 : 0, item.attachments?.length ?? 0),
+    0
+  )
+}
+
+function getJobCommentProofCount(job: FieldJob): number {
+  return (job.proofLogs ?? []).reduce(
+    (acc, item) => acc + Math.max(item.kind === "comment" ? 1 : 0, item.attachments?.length ?? 0),
+    0
+  )
+}
 
 function isTechnicalCase(cs: CaseRecord): boolean {
   if (cs.ownerTeam === "Maintenance") return true
@@ -272,6 +320,23 @@ export function VendorTechnicianPage() {
     flagJobBlocker,
   } = useArbioStore()
 
+  const [searchParams, setSearchParams] = useSearchParams()
+  const activeMobileTab: TechMobileTab = parseTechMobileTab(searchParams.get("tab"))
+
+  const handleSelectMobileTab = React.useCallback(
+    (tab: TechMobileTab) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev)
+          next.set("tab", tab)
+          return next
+        },
+        { replace: true }
+      )
+    },
+    [setSearchParams]
+  )
+
   const [city, setCity] = React.useState<CityFilter>("all")
   const [showHealthyLocks, setShowHealthyLocks] = React.useState(false)
   const [showCompleted, setShowCompleted] = React.useState(false)
@@ -287,6 +352,9 @@ export function VendorTechnicianPage() {
 
   // Access & Info Bottom Drawer state
   const [infoTarget, setInfoTarget] = React.useState<InfoTarget | null>(null)
+
+  // 1-Tap Ticket & Multimedia Proof Drawer state
+  const [ticketTarget, setTicketTarget] = React.useState<TicketTarget | null>(null)
 
   const unitsById = React.useMemo(() => {
     const map = new Map<string, ArbioUnit>()
@@ -374,6 +442,51 @@ export function VendorTechnicianPage() {
   )
 
   const completedTotal = resolvedCases.length + finishedMaintenanceJobs.length
+
+  const mobileTabs = React.useMemo<VendorBottomTabItem<TechMobileTab>[]>(
+    () => [
+      {
+        id: "urgent",
+        label: "Urgent",
+        icon: TriangleAlertIcon,
+        badge: urgentCases.length,
+        badgeTone: "destructive",
+      },
+      {
+        id: "locks",
+        label: "Locks",
+        icon: BoltIcon,
+        badge: criticalLockCount,
+        badgeTone: "destructive",
+      },
+      {
+        id: "calendar",
+        label: "Calendar",
+        icon: CalendarIcon,
+      },
+      {
+        id: "backlog",
+        label: "Backlog",
+        icon: ClipboardIcon,
+        badge: openMaintenanceJobs.length + scheduledCases.length,
+        badgeTone: "neutral",
+      },
+      {
+        id: "done",
+        label: "Done",
+        icon: CircleCheckIcon,
+        badge: completedTotal,
+        badgeTone: "neutral",
+      },
+    ],
+    [
+      urgentCases.length,
+      criticalLockCount,
+      openMaintenanceJobs.length,
+      scheduledCases.length,
+      completedTotal,
+    ]
+  )
 
   const handleTestUnlock = React.useCallback(
     (lockId: string) => {
@@ -545,12 +658,87 @@ export function VendorTechnicianPage() {
   const activeInfoCodes = getActiveCodesForUnit(activeInfoUnit, accessCodes, smartLocks)
   const activeInfoKnowledge = getUnitKnowledge(activeInfoUnit, knowledge)
 
+  // Derive live objects for Ticket & Proof drawer
+  const activeTicketCase =
+    ticketTarget?.kind === "case" ? cases.find((c) => c.id === ticketTarget.caseId) : undefined
+  const activeTicketJob =
+    ticketTarget?.kind === "job" ? jobs.find((j) => j.jobId === ticketTarget.jobId) : undefined
+  const activeTicketUnit = (() => {
+    if (activeTicketCase?.unitResourceIds[0]) {
+      return unitsById.get(activeTicketCase.unitResourceIds[0])
+    }
+    if (activeTicketJob?.unitResourceId) {
+      return unitsById.get(activeTicketJob.unitResourceId)
+    }
+    return undefined
+  })()
+  const activeTicketLock = getPrimaryLockForUnit(activeTicketUnit, smartLocks)
+  const activeTicketIsCriticalLock = Boolean(
+    activeTicketLock && activeTicketLock.batteryLevel !== null && activeTicketLock.batteryLevel <= 15
+  )
+  const activeTicketPrimaryComplete = (() => {
+    if (activeTicketCase && activeTicketCase.status !== "resolved") {
+      return () => handleResolveCase(activeTicketCase, activeTicketLock)
+    }
+    if (activeTicketJob && activeTicketJob.status !== "finished") {
+      return () => completeJob(activeTicketJob.jobId)
+    }
+    return undefined
+  })()
+  const activeTicketPrimaryLabel = activeTicketCase
+    ? activeTicketIsCriticalLock
+      ? "Log Swap Done"
+      : "Mark Fixed"
+    : activeTicketJob
+      ? "Mark Finished"
+      : undefined
+  const activeTicketOpenBlocker = (() => {
+    if (activeTicketCase) {
+      return () =>
+        handleOpenBlocker({
+          kind: "case",
+          item: activeTicketCase,
+          unitName: activeTicketUnit?.name ?? activeTicketCase.city,
+        })
+    }
+    if (activeTicketJob) {
+      return () =>
+        handleOpenBlocker({
+          kind: "job",
+          item: activeTicketJob,
+          unitName: activeTicketUnit?.name ?? activeTicketJob.listingExternalId,
+        })
+    }
+    return undefined
+  })()
+
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background text-foreground">
-      <VendorHeader activeRole="technician" />
+      <VendorHeader
+        activeRole="technician"
+        rightSlot={
+          <div className="hidden lg:block">
+            <SegmentedFilter
+              ariaLabel="Switch technician view"
+              value={activeMobileTab === "calendar" ? "calendar" : "dispatch"}
+              onChange={(mode) => handleSelectMobileTab(mode === "calendar" ? "calendar" : "urgent")}
+              options={DESKTOP_MODE_OPTIONS}
+            />
+          </div>
+        }
+      />
 
+      {activeMobileTab === "calendar" ? (
+        <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <VendorCalendarView
+            role="technician"
+            cityFilter={city}
+            onOpenTicket={setTicketTarget}
+          />
+        </main>
+      ) : (
       <main className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain">
-        <div className="mx-auto w-full max-w-6xl space-y-5 px-3.5 pt-3 pb-[max(2rem,env(safe-area-inset-bottom))] sm:px-6 sm:pt-4">
+        <div className="mx-auto w-full max-w-6xl space-y-5 px-4 pt-3 pb-6 sm:px-6 sm:pt-4 lg:pb-[max(2rem,env(safe-area-inset-bottom))]">
           {/* Compact Top Control Bar — keeps Priority #1 immediately above the fold on 390px */}
           <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border/70 pb-3">
             <div className="min-w-0">
@@ -586,11 +774,29 @@ export function VendorTechnicianPage() {
             />
           </div>
 
-          {/* Responsive 2-column Desktop (Dispatch Queue 7 cols + Smart Lock Monitor 5 cols) / Single-column Mobile */}
-          <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-12">
-            {/* LEFT COLUMN: PRIORITY 1 (URGENT NOW) */}
-            <div className="min-w-0 space-y-5 lg:col-span-7">
-              <section aria-labelledby="urgent-now-heading" className="min-w-0 space-y-3">
+          {/* Responsive 2-column Desktop (Dispatch Queue 7 cols + Smart Lock Monitor 5 cols) / Single-tab Mobile */}
+          <div
+            className={cn(
+              "grid-cols-1 items-start gap-5 lg:grid lg:grid-cols-12",
+              activeMobileTab === "done" ? "hidden" : "grid"
+            )}
+          >
+            {/* LEFT COLUMN: PRIORITY 1 (URGENT NOW) + PRIORITY 3 (BACKLOG) */}
+            <div
+              className={cn(
+                "min-w-0 space-y-5 lg:col-span-7",
+                activeMobileTab === "urgent" || activeMobileTab === "backlog"
+                  ? "block"
+                  : "hidden lg:block"
+              )}
+            >
+              <section
+                aria-labelledby="urgent-now-heading"
+                className={cn(
+                  "min-w-0 space-y-3",
+                  activeMobileTab === "urgent" ? "block" : "hidden lg:block"
+                )}
+              >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex min-w-0 items-center gap-2">
                     <span className="size-2 shrink-0 rounded-full bg-destructive" aria-hidden="true" />
@@ -634,13 +840,16 @@ export function VendorTechnicianPage() {
                       const doneCount = cs.tasks.filter((t) => t.done).length
                       const alreadyChecked = getAlreadyCheckedLine(cs)
                       const nextArrival = getNextArrivalLabel(unit?.resourceId, reservations)
+                      const commentProofCount = getCaseCommentProofCount(cs)
 
                       return (
                         <article
                           key={cs.id}
                           className={cn(
-                            "min-w-0 space-y-3 rounded-xl p-4",
-                            isHeroCritical ? "bg-destructive-muted" : "bg-panel"
+                            "min-w-0 space-y-3 rounded-xl bg-panel p-4",
+                            isHeroCritical
+                              ? "ring-1 ring-destructive/30 dark:ring-destructive/35"
+                              : "dark:ring-1 dark:ring-white/6"
                           )}
                         >
                           {/* Card Header: Priority + SLA + Unit & Floor */}
@@ -649,7 +858,7 @@ export function VendorTechnicianPage() {
                               {isCriticalLock && primaryLock ? (
                                 <Badge
                                   variant="destructive"
-                                  className="rounded-md bg-destructive font-mono text-[11px] font-semibold text-white tabular-nums"
+                                  className="rounded-md py-0.5 pr-2 pl-1.5 font-mono text-[11px] font-semibold ring-1 ring-destructive/25 tabular-nums"
                                 >
                                   <BoltIcon className="size-3" />
                                   {primaryLock.batteryLevel}% Battery
@@ -659,7 +868,7 @@ export function VendorTechnicianPage() {
                                   Urgent
                                 </Badge>
                               )}
-                              <span className="inline-flex items-center gap-1 rounded-md bg-background px-2 py-0.5 font-mono text-[11px] text-title tabular-nums">
+                              <span className="inline-flex items-center gap-1 rounded-md bg-background py-0.5 pr-2 pl-1.5 font-mono text-[11px] text-title ring-1 ring-border/60 tabular-nums">
                                 <ClockIcon className="size-3 shrink-0 text-faint" />
                                 {cs.slaLabel}
                               </span>
@@ -667,46 +876,59 @@ export function VendorTechnicianPage() {
                             <span className="font-mono text-xs text-faint tabular-nums">{cs.id}</span>
                           </div>
 
-                          {/* Headline & Unit Metadata */}
+                          {/* Headline & Unit Metadata (1-tap opens Ticket & Proof) */}
                           <div className="min-w-0 space-y-1">
                             <h3 className="text-base font-semibold text-balance text-title">
-                              {cs.title}
+                              <button
+                                type="button"
+                                onClick={() => setTicketTarget({ kind: "case", caseId: cs.id })}
+                                className="w-full rounded-md text-left underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/30"
+                              >
+                                {cs.title}
+                              </button>
                             </h3>
-                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
-                              <span className="inline-flex items-center gap-1 font-medium text-foreground">
-                                <HouseIcon className="size-3.5 shrink-0 text-faint" />
-                                {unit?.name ?? cs.city}
-                              </span>
-                              {unit && (
-                                <span className="tabular-nums">· {formatFloorLabel(unit)}</span>
-                              )}
-                              <span>· {cs.city}</span>
+                            <div className="space-y-0.5 text-xs text-muted-foreground">
+                              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                                <span className="inline-flex items-center gap-1 font-medium text-foreground">
+                                  <HouseIcon className="size-3.5 shrink-0 text-faint" />
+                                  {unit?.name ?? cs.city}
+                                </span>
+                                {unit && (
+                                  <span className="tabular-nums">· {formatFloorLabel(unit)}</span>
+                                )}
+                                <span>· {cs.city}</span>
+                              </div>
                               {nextArrival && (
-                                <span className="font-medium text-title">· {nextArrival}</span>
+                                <p className="font-medium text-title tabular-nums">{nextArrival}</p>
                               )}
                             </div>
                           </div>
 
-                          {/* Already Checked / Guardrail Strip */}
+                          {/* Already Checked / Guardrail Strip (px-3.5 aligns icon column with checklist rows below) */}
                           <div
                             className={cn(
-                              "flex items-start gap-2 rounded-lg px-3 py-2 text-xs text-pretty",
+                              "flex items-start gap-2.5 rounded-lg px-3.5 py-2.5 text-xs text-pretty",
                               isHeroCritical
-                                ? "bg-background text-foreground"
+                                ? "bg-destructive-muted text-foreground ring-1 ring-destructive/20"
                                 : "bg-warning-muted text-warning"
                             )}
                           >
                             <TriangleAlertIcon
                               className={cn(
-                                "mt-0.5 size-3.5 shrink-0",
+                                "mt-0.5 size-4 shrink-0",
                                 isHeroCritical ? "text-destructive" : "text-warning"
                               )}
                             />
                             <p className="min-w-0 flex-1 leading-snug">
-                              <span className="font-semibold text-title">Already checked: </span>
-                              <span className={isHeroCritical ? "text-foreground" : "text-title"}>
-                                {alreadyChecked}
+                              <span
+                                className={cn(
+                                  "font-semibold",
+                                  isHeroCritical ? "text-destructive" : "text-title"
+                                )}
+                              >
+                                Already checked:{" "}
                               </span>
+                              <span className="text-foreground">{alreadyChecked}</span>
                             </p>
                           </div>
 
@@ -725,14 +947,8 @@ export function VendorTechnicianPage() {
                               {extraTaskCount > 0 && (
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    setInfoTarget({
-                                      kind: "case",
-                                      caseId: cs.id,
-                                      unitId: unit?.resourceId,
-                                    })
-                                  }
-                                  className="inline-flex min-h-8 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-muted-foreground hover:text-title"
+                                  onClick={() => setTicketTarget({ kind: "case", caseId: cs.id })}
+                                  className="inline-flex min-h-11 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-muted-foreground hover:text-title active:text-title sm:min-h-8"
                                 >
                                   <span>
                                     +{extraTaskCount} more {extraTaskCount === 1 ? "step" : "steps"} ({doneCount}/{cs.tasks.length} done)
@@ -747,18 +963,16 @@ export function VendorTechnicianPage() {
                             <div
                               role="status"
                               className={cn(
-                                "flex items-start gap-2 rounded-lg px-3 py-2 text-xs font-medium",
+                                "flex items-start gap-2.5 rounded-lg px-3.5 py-2.5 text-xs font-medium",
                                 unlockFeedback.ok
                                   ? "bg-success-muted text-success"
-                                  : isHeroCritical
-                                    ? "bg-background text-destructive"
-                                    : "bg-destructive-muted text-destructive"
+                                  : "bg-destructive-muted text-destructive"
                               )}
                             >
                               {unlockFeedback.ok ? (
                                 <CircleCheckIcon className="mt-0.5 size-4 shrink-0" />
                               ) : (
-                                <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
+                                <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />
                               )}
                               <div className="min-w-0 flex-1">
                                 <p className="leading-snug text-pretty">{unlockFeedback.message}</p>
@@ -769,7 +983,7 @@ export function VendorTechnicianPage() {
                             </div>
                           )}
 
-                          {/* Fewest-Click Action Bar (44px min touch targets on mobile) */}
+                          {/* Fewest-Click Action Bar (44px min touch targets & balanced 2-col symmetry on mobile) */}
                           <div className="grid grid-cols-2 gap-2 pt-0.5 sm:flex sm:flex-wrap sm:items-center">
                             <Button
                               type="button"
@@ -777,8 +991,26 @@ export function VendorTechnicianPage() {
                               onClick={() => handleResolveCase(cs, primaryLock)}
                               className="col-span-2 min-h-11 gap-1.5 px-3 sm:col-span-1 sm:min-h-9"
                             >
-                              <CheckIcon className="size-4" />
+                              <CheckIcon className="size-4 shrink-0" />
                               <span>{isCriticalLock ? "Log Swap Done" : "Mark Fixed"}</span>
+                            </Button>
+
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              onClick={() => setTicketTarget({ kind: "case", caseId: cs.id })}
+                              className={cn(
+                                "min-h-11 min-w-0 gap-1.5 bg-background px-2.5 text-title hover:bg-chip sm:min-h-9 sm:px-3",
+                                primaryLock ? "col-span-1" : "col-span-2 sm:col-span-1"
+                              )}
+                            >
+                              <PenIcon className="size-4 shrink-0" />
+                              <span className="truncate">Ticket &amp; Proof</span>
+                              {commentProofCount > 0 && (
+                                <span className="inline-flex min-w-4.5 shrink-0 items-center justify-center rounded-md bg-brand px-1 font-mono text-[10px] leading-tight font-semibold text-brand-foreground tabular-nums">
+                                  {commentProofCount}
+                                </span>
+                              )}
                             </Button>
 
                             {primaryLock && (
@@ -786,28 +1018,12 @@ export function VendorTechnicianPage() {
                                 type="button"
                                 variant="secondary"
                                 onClick={() => handleTestUnlock(primaryLock.resourceId)}
-                                className="min-h-11 gap-1.5 bg-background px-3 text-title hover:bg-chip sm:min-h-9"
+                                className="min-h-11 min-w-0 gap-1.5 bg-background px-2.5 text-title hover:bg-chip sm:min-h-9 sm:px-3"
                               >
-                                <BoltIcon className="size-4" />
-                                <span>Test Unlock</span>
+                                <BoltIcon className="size-4 shrink-0" />
+                                <span className="truncate">Test Unlock</span>
                               </Button>
                             )}
-
-                            <Button
-                              type="button"
-                              variant="secondary"
-                              onClick={() =>
-                                handleOpenBlocker({
-                                  kind: "case",
-                                  item: cs,
-                                  unitName: unit?.name ?? cs.city,
-                                })
-                              }
-                              className="min-h-11 gap-1.5 bg-background px-3 text-title hover:bg-chip sm:min-h-9"
-                            >
-                              <TriangleAlertIcon className="size-4 text-destructive" />
-                              <span>Blocker</span>
-                            </Button>
 
                             <Button
                               type="button"
@@ -819,13 +1035,26 @@ export function VendorTechnicianPage() {
                                   unitId: unit?.resourceId,
                                 })
                               }
-                              className={cn(
-                                "min-h-11 gap-1.5 bg-background px-3 text-title hover:bg-chip sm:min-h-9",
-                                primaryLock ? "col-span-2 sm:col-span-1" : "col-span-1"
-                              )}
+                              className="min-h-11 min-w-0 gap-1.5 bg-background px-2.5 text-title hover:bg-chip sm:min-h-9 sm:px-3"
                             >
-                              <InfoIcon className="size-4" />
-                              <span>Access &amp; Info</span>
+                              <InfoIcon className="size-4 shrink-0" />
+                              <span className="truncate">Access &amp; Info</span>
+                            </Button>
+
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              onClick={() =>
+                                handleOpenBlocker({
+                                  kind: "case",
+                                  item: cs,
+                                  unitName: unit?.name ?? cs.city,
+                                })
+                              }
+                              className="min-h-11 min-w-0 gap-1.5 bg-background px-2.5 text-title hover:bg-chip sm:min-h-9 sm:px-3"
+                            >
+                              <TriangleAlertIcon className="size-4 shrink-0 text-destructive" />
+                              <span className="truncate">Blocker</span>
                             </Button>
                           </div>
                         </article>
@@ -835,10 +1064,13 @@ export function VendorTechnicianPage() {
                 )}
               </section>
 
-              {/* PRIORITY 3 (Desktop stays in left column below Urgent Now; on Mobile sits after Lock Monitor via order) */}
+              {/* PRIORITY 3 (Desktop stays in left column below Urgent Now; on Mobile shown in Backlog tab) */}
               <section
                 aria-labelledby="scheduled-backlog-heading"
-                className="hidden min-w-0 space-y-3 lg:block"
+                className={cn(
+                  "min-w-0 space-y-3",
+                  activeMobileTab === "backlog" ? "block" : "hidden lg:block"
+                )}
               >
                 <BacklogSectionContent
                   headingId="scheduled-backlog-heading"
@@ -854,14 +1086,18 @@ export function VendorTechnicianPage() {
                   onTestUnlock={handleTestUnlock}
                   onOpenBlocker={handleOpenBlocker}
                   onOpenInfo={setInfoTarget}
+                  onOpenTicket={setTicketTarget}
                 />
               </section>
             </div>
 
-            {/* RIGHT COLUMN (Desktop 5 cols) / DIRECTLY BELOW URGENT NOW ON MOBILE: PRIORITY 2 — SMART LOCK MONITOR */}
+            {/* RIGHT COLUMN (Desktop 5 cols) / MOBILE LOCKS TAB: PRIORITY 2 — SMART LOCK MONITOR */}
             <aside
               aria-labelledby="smart-lock-monitor-heading"
-              className="min-w-0 space-y-3 lg:sticky lg:top-4 lg:col-span-5"
+              className={cn(
+                "min-w-0 space-y-3 lg:sticky lg:top-4 lg:col-span-5",
+                activeMobileTab === "locks" ? "block" : "hidden lg:block"
+              )}
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2">
@@ -899,8 +1135,8 @@ export function VendorTechnicianPage() {
                         <div
                           key={lock.resourceId}
                           className={cn(
-                            "space-y-2.5 rounded-lg p-3",
-                            isCrit ? "bg-destructive-muted" : "bg-warning-muted"
+                            "space-y-2.5 rounded-lg bg-background p-3 ring-1",
+                            isCrit ? "ring-destructive/35" : "ring-warning/30"
                           )}
                         >
                           <div className="flex items-start justify-between gap-2">
@@ -911,7 +1147,7 @@ export function VendorTechnicianPage() {
                                 </span>
                                 <Badge
                                   variant={isCrit ? "destructive" : "warning"}
-                                  className="rounded-md bg-background text-[10px] font-semibold"
+                                  className="rounded-md text-[10px] font-semibold"
                                 >
                                   {isCrit ? "Critical" : "Low"}
                                 </Badge>
@@ -947,7 +1183,7 @@ export function VendorTechnicianPage() {
                               type="button"
                               variant="secondary"
                               onClick={() => handleTestUnlock(lock.resourceId)}
-                              className="min-h-11 gap-1.5 bg-background px-2.5 text-title hover:bg-chip sm:min-h-9"
+                              className="min-h-11 gap-1.5 bg-panel px-2.5 text-title hover:bg-chip sm:min-h-9"
                             >
                               <BoltIcon className="size-3.5" />
                               <span>Test Unlock</span>
@@ -976,7 +1212,7 @@ export function VendorTechnicianPage() {
                                   unitId: unit?.resourceId,
                                 })
                               }
-                              className="font-medium text-title underline-offset-2 hover:underline"
+                              className="inline-flex min-h-11 items-center rounded-md px-2 -mr-2 font-medium text-title underline-offset-2 hover:underline active:bg-background/60 sm:min-h-8"
                             >
                               Codes &amp; unit
                             </button>
@@ -1077,40 +1313,34 @@ export function VendorTechnicianPage() {
                 )}
               </div>
             </aside>
-
-            {/* MOBILE-ONLY PRIORITY 3: Scheduled Maintenance & Parts Backlog (placed cleanly below Lock Monitor on 390px) */}
-            <section
-              aria-labelledby="scheduled-backlog-mobile-heading"
-              className="min-w-0 space-y-3 lg:hidden"
-            >
-              <BacklogSectionContent
-                headingId="scheduled-backlog-mobile-heading"
-                openMaintenanceJobs={openMaintenanceJobs}
-                scheduledCases={scheduledCases}
-                unitsById={unitsById}
-                smartLocks={smartLocks}
-                unlockFeedbackByLock={unlockFeedbackByLock}
-                onToggleJobChecklist={toggleJobChecklist}
-                onCompleteJob={(jobId) => completeJob(jobId)}
-                onToggleCaseTask={toggleCaseTask}
-                onResolveCase={handleResolveCase}
-                onTestUnlock={handleTestUnlock}
-                onOpenBlocker={handleOpenBlocker}
-                onOpenInfo={setInfoTarget}
-              />
-            </section>
           </div>
 
-          {/* PRIORITY 4 — COMPLETED THIS SHIFT (Quiet Collapsible Footer) */}
+          {/* PRIORITY 4 — COMPLETED THIS SHIFT (Always expanded in mobile Done tab; quiet collapsible footer on desktop) */}
           <section
             aria-labelledby="completed-shift-heading"
-            className="min-w-0 border-t border-border/70 pt-4"
+            className={cn(
+              "min-w-0 lg:border-t lg:border-border/70 lg:pt-4",
+              activeMobileTab === "done" ? "block" : "hidden lg:block"
+            )}
           >
+            {/* Mobile tab header (auto-expanded, no extra toggle required) */}
+            <div className="flex items-center justify-between gap-2 lg:hidden">
+              <div className="flex min-w-0 items-center gap-2">
+                <CircleCheckIcon className="size-4 shrink-0 text-success" />
+                <h2 className="text-sm font-semibold text-title">Completed This Shift</h2>
+                <Badge variant="success" className="rounded-md font-mono text-[11px] tabular-nums">
+                  {completedTotal}
+                </Badge>
+              </div>
+              <span className="text-xs text-faint">Synced to Ops</span>
+            </div>
+
+            {/* Desktop collapsible toggle */}
             <button
               type="button"
               aria-expanded={showCompleted}
               onClick={() => setShowCompleted((prev) => !prev)}
-              className="flex min-h-11 w-full items-center justify-between gap-2 rounded-xl bg-panel px-4 py-2.5 text-left hover:bg-chip sm:min-h-10"
+              className="hidden min-h-11 w-full items-center justify-between gap-2 rounded-xl bg-panel px-4 py-2.5 text-left hover:bg-chip sm:min-h-10 lg:flex"
             >
               <div className="flex min-w-0 items-center gap-2">
                 <CircleCheckIcon className="size-4 shrink-0 text-success" />
@@ -1128,83 +1358,98 @@ export function VendorTechnicianPage() {
               )}
             </button>
 
-            {showCompleted && (
-              <div className="mt-2.5 space-y-2">
-                {completedTotal === 0 ? (
-                  <p className="rounded-xl bg-panel px-4 py-3 text-xs text-muted-foreground">
-                    Completed dispatches and maintenance jobs will appear here with a 1-tap Reopen option.
-                  </p>
-                ) : (
-                  <>
-                    {resolvedCases.map((cs) => {
-                      const unit = unitsById.get(cs.unitResourceIds[0] ?? "")
-                      return (
-                        <div
-                          key={cs.id}
-                          className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-panel px-4 py-3"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
-                              <span className="font-mono text-xs text-faint">{cs.id}</span>
-                              <span className="truncate text-sm font-medium text-muted-foreground line-through">
-                                {cs.title}
-                              </span>
-                            </div>
-                            <p className="mt-0.5 text-xs text-faint">
-                              {unit?.name ?? cs.city} · Synced to Operations
-                            </p>
+            <div className={cn("mt-2.5 space-y-2", showCompleted ? "block" : "block lg:hidden")}>
+              {completedTotal === 0 ? (
+                <p className="rounded-xl bg-panel px-4 py-3 text-xs text-muted-foreground">
+                  Completed dispatches and maintenance jobs will appear here with a 1-tap Reopen option.
+                </p>
+              ) : (
+                <>
+                  {resolvedCases.map((cs) => {
+                    const unit = unitsById.get(cs.unitResourceIds[0] ?? "")
+                    return (
+                      <div
+                        key={cs.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-panel px-4 py-3"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono text-xs text-faint">{cs.id}</span>
+                            <button
+                              type="button"
+                              onClick={() => setTicketTarget({ kind: "case", caseId: cs.id })}
+                              className="truncate rounded-md text-left text-sm font-medium text-muted-foreground line-through outline-none hover:text-title focus-visible:ring-2 focus-visible:ring-ring/30"
+                            >
+                              {cs.title}
+                            </button>
                           </div>
-                          <Button
-                            type="button"
-                            variant="secondary"
-                            onClick={() => {
-                              updateCaseStatus(cs.id, "open")
-                              toast.add({
-                                title: `${cs.id} reopened`,
-                                description: "Moved back to active dispatch queue.",
-                              })
-                            }}
-                            className="min-h-11 gap-1.5 bg-background px-3 text-title hover:bg-chip sm:min-h-8"
-                          >
-                            <RefreshIcon className="size-3.5" />
-                            <span>Reopen</span>
-                          </Button>
+                          <p className="mt-0.5 text-xs text-faint">
+                            {unit?.name ?? cs.city} · Synced to Operations
+                          </p>
                         </div>
-                      )
-                    })}
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          onClick={() => {
+                            updateCaseStatus(cs.id, "open")
+                            toast.add({
+                              title: `${cs.id} reopened`,
+                              description: "Moved back to active dispatch queue.",
+                            })
+                          }}
+                          className="min-h-11 gap-1.5 bg-background px-3 text-title hover:bg-chip sm:min-h-8"
+                        >
+                          <RefreshIcon className="size-3.5" />
+                          <span>Reopen</span>
+                        </Button>
+                      </div>
+                    )
+                  })}
 
-                    {finishedMaintenanceJobs.map((job) => {
-                      const unit = unitsById.get(job.unitResourceId)
-                      return (
-                        <div
-                          key={job.jobId}
-                          className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-panel px-4 py-3"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
-                              <span className="font-mono text-xs text-faint">#{job.jobId}</span>
-                              <span className="truncate text-sm font-medium text-muted-foreground line-through">
-                                {job.name}
-                              </span>
-                            </div>
-                            <p className="mt-0.5 text-xs text-faint">
-                              {unit?.name ?? job.listingExternalId} · Finished{" "}
-                              {job.finishedAt?.slice(11, 16) ?? "today"}
-                            </p>
+                  {finishedMaintenanceJobs.map((job) => {
+                    const unit = unitsById.get(job.unitResourceId)
+                    return (
+                      <div
+                        key={job.jobId}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-panel px-4 py-3"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono text-xs text-faint">#{job.jobId}</span>
+                            <button
+                              type="button"
+                              onClick={() => setTicketTarget({ kind: "job", jobId: job.jobId })}
+                              className="truncate rounded-md text-left text-sm font-medium text-muted-foreground line-through outline-none hover:text-title focus-visible:ring-2 focus-visible:ring-ring/30"
+                            >
+                              {job.name}
+                            </button>
                           </div>
-                          <Badge variant="success" className="rounded-md text-[11px]">
-                            Synced
-                          </Badge>
+                          <p className="mt-0.5 text-xs text-faint">
+                            {unit?.name ?? job.listingExternalId} · Finished{" "}
+                            {job.finishedAt?.slice(11, 16) ?? "today"}
+                          </p>
                         </div>
-                      )
-                    })}
-                  </>
-                )}
-              </div>
-            )}
+                        <Badge variant="success" className="rounded-md text-[11px]">
+                          Synced
+                        </Badge>
+                      </div>
+                    )
+                  })}
+                </>
+              )}
+            </div>
           </section>
         </div>
       </main>
+      )}
+
+      {/* NATIVE MOBILE BOTTOM TAB BAR (< lg, flush to bottom of h-dvh shell with safe-area padding) */}
+      <VendorBottomTabBar<TechMobileTab>
+        ariaLabel="Technician sections"
+        tabs={mobileTabs}
+        activeTab={activeMobileTab}
+        onSelect={handleSelectMobileTab}
+      />
 
       {/* 2-TAP BLOCKER DRAWER */}
       <VendorBottomDrawer
@@ -1232,7 +1477,7 @@ export function VendorTechnicianPage() {
               type="submit"
               form="tech-blocker-form"
               variant="destructive"
-              className="min-h-11 flex-1 bg-destructive text-white hover:bg-destructive/90 sm:min-h-9"
+              className="min-h-11 flex-1 font-semibold sm:min-h-9"
             >
               Send Blocker Alert
             </Button>
@@ -1254,7 +1499,7 @@ export function VendorTechnicianPage() {
                     className={cn(
                       "min-h-11 rounded-md px-3 py-2 text-xs font-medium transition-colors sm:min-h-9",
                       selected
-                        ? "bg-destructive text-white"
+                        ? "bg-destructive-muted text-destructive ring-1 ring-destructive/40"
                         : "bg-panel text-title hover:bg-chip"
                     )}
                   >
@@ -1516,12 +1761,12 @@ export function VendorTechnicianPage() {
 
           {/* Full Interactive Checklist inside Drawer */}
           {activeInfoCase && activeInfoCase.tasks.length > 0 && (
-            <div className="space-y-2">
-              <h3 className="text-xs font-semibold text-title">
+            <div className="space-y-2 border-t border-border/60 pt-4">
+              <h3 className="font-mono text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
                 Full Checklist ({activeInfoCase.tasks.filter((t) => t.done).length}/
                 {activeInfoCase.tasks.length})
               </h3>
-              <div className="space-y-1.5">
+              <div className="space-y-1.5 rounded-xl bg-panel p-2">
                 {activeInfoCase.tasks.map((task) => (
                   <SwipeChecklistRow
                     key={task.id}
@@ -1536,9 +1781,11 @@ export function VendorTechnicianPage() {
           )}
 
           {activeInfoJob && activeInfoJob.checklist && activeInfoJob.checklist.length > 0 && (
-            <div className="space-y-2">
-              <h3 className="text-xs font-semibold text-title">Job Checklist</h3>
-              <div className="space-y-1.5">
+            <div className="space-y-2 border-t border-border/60 pt-4">
+              <h3 className="font-mono text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
+                Job Checklist
+              </h3>
+              <div className="space-y-1.5 rounded-xl bg-panel p-2">
                 {activeInfoJob.checklist.map((step, idx) => (
                   <SwipeChecklistRow
                     key={idx}
@@ -1553,6 +1800,23 @@ export function VendorTechnicianPage() {
           )}
         </div>
       </VendorBottomDrawer>
+
+      {/* 1-TAP TICKET & MULTIMEDIA PROOF DRAWER */}
+      <VendorTicketDrawer
+        open={Boolean(ticketTarget)}
+        onOpenChange={(open) => {
+          if (!open) setTicketTarget(null)
+        }}
+        role="technician"
+        authorName="Sophie Wendt"
+        caseRecord={activeTicketCase}
+        job={activeTicketJob}
+        unit={activeTicketUnit}
+        primaryLock={activeTicketLock}
+        onPrimaryComplete={activeTicketPrimaryComplete}
+        primaryCompleteLabel={activeTicketPrimaryLabel}
+        onOpenBlocker={activeTicketOpenBlocker}
+      />
     </div>
   )
 }
@@ -1571,6 +1835,7 @@ interface BacklogSectionProps {
   onTestUnlock: (lockId: string) => void
   onOpenBlocker: (target: BlockerTarget) => void
   onOpenInfo: (target: InfoTarget) => void
+  onOpenTicket: (target: TicketTarget) => void
 }
 
 function BacklogSectionContent({
@@ -1587,6 +1852,7 @@ function BacklogSectionContent({
   onTestUnlock,
   onOpenBlocker,
   onOpenInfo,
+  onOpenTicket,
 }: BacklogSectionProps) {
   const totalCount = openMaintenanceJobs.length + scheduledCases.length
 
@@ -1615,6 +1881,7 @@ function BacklogSectionContent({
           {openMaintenanceJobs.map((job) => {
             const unit = unitsById.get(job.unitResourceId)
             const isBlocked = job.status === "blocked"
+            const commentProofCount = getJobCommentProofCount(job)
             return (
               <article key={job.jobId} className="min-w-0 space-y-3 rounded-xl bg-panel p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1633,7 +1900,15 @@ function BacklogSectionContent({
                 </div>
 
                 <div className="min-w-0 space-y-1">
-                  <h3 className="text-base font-semibold text-balance text-title">{job.name}</h3>
+                  <h3 className="text-base font-semibold text-balance text-title">
+                    <button
+                      type="button"
+                      onClick={() => onOpenTicket({ kind: "job", jobId: job.jobId })}
+                      className="w-full rounded-md text-left underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/30"
+                    >
+                      {job.name}
+                    </button>
+                  </h3>
                   <p className="text-xs text-muted-foreground">
                     {unit?.name ?? job.listingExternalId}
                     {unit ? ` · ${formatFloorLabel(unit)} · ${unit.city}` : ""}
@@ -1673,23 +1948,22 @@ function BacklogSectionContent({
                     onClick={() => onCompleteJob(job.jobId)}
                     className="col-span-2 min-h-11 gap-1.5 px-3 sm:col-span-1 sm:min-h-9"
                   >
-                    <CheckIcon className="size-4" />
+                    <CheckIcon className="size-4 shrink-0" />
                     <span>Mark Finished</span>
                   </Button>
                   <Button
                     type="button"
                     variant="secondary"
-                    onClick={() =>
-                      onOpenBlocker({
-                        kind: "job",
-                        item: job,
-                        unitName: unit?.name ?? job.listingExternalId,
-                      })
-                    }
-                    className="min-h-11 gap-1.5 bg-background px-3 text-title hover:bg-chip sm:min-h-9"
+                    onClick={() => onOpenTicket({ kind: "job", jobId: job.jobId })}
+                    className="col-span-2 min-h-11 min-w-0 gap-1.5 bg-background px-2.5 text-title hover:bg-chip sm:col-span-1 sm:min-h-9 sm:px-3"
                   >
-                    <TriangleAlertIcon className="size-4 text-destructive" />
-                    <span>Blocker</span>
+                    <PenIcon className="size-4 shrink-0" />
+                    <span className="truncate">Ticket &amp; Proof</span>
+                    {commentProofCount > 0 && (
+                      <span className="inline-flex min-w-4.5 shrink-0 items-center justify-center rounded-md bg-brand px-1 font-mono text-[10px] leading-tight font-semibold text-brand-foreground tabular-nums">
+                        {commentProofCount}
+                      </span>
+                    )}
                   </Button>
                   <Button
                     type="button"
@@ -1701,10 +1975,25 @@ function BacklogSectionContent({
                         unitId: unit?.resourceId,
                       })
                     }
-                    className="min-h-11 gap-1.5 bg-background px-3 text-title hover:bg-chip sm:min-h-9"
+                    className="min-h-11 min-w-0 gap-1.5 bg-background px-2.5 text-title hover:bg-chip sm:min-h-9 sm:px-3"
                   >
-                    <InfoIcon className="size-4" />
-                    <span>Access &amp; Info</span>
+                    <InfoIcon className="size-4 shrink-0" />
+                    <span className="truncate">Access &amp; Info</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() =>
+                      onOpenBlocker({
+                        kind: "job",
+                        item: job,
+                        unitName: unit?.name ?? job.listingExternalId,
+                      })
+                    }
+                    className="min-h-11 min-w-0 gap-1.5 bg-background px-2.5 text-title hover:bg-chip sm:min-h-9 sm:px-3"
+                  >
+                    <TriangleAlertIcon className="size-4 shrink-0 text-destructive" />
+                    <span className="truncate">Blocker</span>
                   </Button>
                 </div>
               </article>
@@ -1720,6 +2009,7 @@ function BacklogSectionContent({
               : undefined
             const alreadyChecked = getAlreadyCheckedLine(cs)
             const visibleTasks = cs.tasks.slice(0, 2)
+            const commentProofCount = getCaseCommentProofCount(cs)
 
             return (
               <article key={cs.id} className="min-w-0 space-y-3 rounded-xl bg-panel p-4">
@@ -1737,7 +2027,15 @@ function BacklogSectionContent({
                 </div>
 
                 <div className="min-w-0 space-y-1">
-                  <h3 className="text-base font-semibold text-balance text-title">{cs.title}</h3>
+                  <h3 className="text-base font-semibold text-balance text-title">
+                    <button
+                      type="button"
+                      onClick={() => onOpenTicket({ kind: "case", caseId: cs.id })}
+                      className="w-full rounded-md text-left underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/30"
+                    >
+                      {cs.title}
+                    </button>
+                  </h3>
                   <p className="text-xs text-muted-foreground">
                     {unit?.name ?? cs.city}
                     {unit ? ` · ${formatFloorLabel(unit)}` : ""} · {cs.city}
@@ -1787,35 +2085,37 @@ function BacklogSectionContent({
                     onClick={() => onResolveCase(cs, primaryLock)}
                     className="col-span-2 min-h-11 gap-1.5 bg-brand px-3 text-brand-foreground hover:bg-brand-hover sm:col-span-1 sm:min-h-9"
                   >
-                    <CheckIcon className="size-4" />
+                    <CheckIcon className="size-4 shrink-0" />
                     <span>Mark Fixed</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() => onOpenTicket({ kind: "case", caseId: cs.id })}
+                    className={cn(
+                      "min-h-11 min-w-0 gap-1.5 bg-background px-2.5 text-title hover:bg-chip sm:min-h-9 sm:px-3",
+                      primaryLock ? "col-span-1" : "col-span-2 sm:col-span-1"
+                    )}
+                  >
+                    <PenIcon className="size-4 shrink-0" />
+                    <span className="truncate">Ticket &amp; Proof</span>
+                    {commentProofCount > 0 && (
+                      <span className="inline-flex min-w-4.5 shrink-0 items-center justify-center rounded-md bg-brand px-1 font-mono text-[10px] leading-tight font-semibold text-brand-foreground tabular-nums">
+                        {commentProofCount}
+                      </span>
+                    )}
                   </Button>
                   {primaryLock && (
                     <Button
                       type="button"
                       variant="secondary"
                       onClick={() => onTestUnlock(primaryLock.resourceId)}
-                      className="min-h-11 gap-1.5 bg-background px-3 text-title hover:bg-chip sm:min-h-9"
+                      className="min-h-11 min-w-0 gap-1.5 bg-background px-2.5 text-title hover:bg-chip sm:min-h-9 sm:px-3"
                     >
-                      <BoltIcon className="size-4" />
-                      <span>Test Unlock</span>
+                      <BoltIcon className="size-4 shrink-0" />
+                      <span className="truncate">Test Unlock</span>
                     </Button>
                   )}
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    onClick={() =>
-                      onOpenBlocker({
-                        kind: "case",
-                        item: cs,
-                        unitName: unit?.name ?? cs.city,
-                      })
-                    }
-                    className="min-h-11 gap-1.5 bg-background px-3 text-title hover:bg-chip sm:min-h-9"
-                  >
-                    <TriangleAlertIcon className="size-4 text-destructive" />
-                    <span>Blocker</span>
-                  </Button>
                   <Button
                     type="button"
                     variant="secondary"
@@ -1826,10 +2126,25 @@ function BacklogSectionContent({
                         unitId: unit?.resourceId,
                       })
                     }
-                    className="min-h-11 gap-1.5 bg-background px-3 text-title hover:bg-chip sm:min-h-9"
+                    className="min-h-11 min-w-0 gap-1.5 bg-background px-2.5 text-title hover:bg-chip sm:min-h-9 sm:px-3"
                   >
-                    <InfoIcon className="size-4" />
-                    <span>Access &amp; Info</span>
+                    <InfoIcon className="size-4 shrink-0" />
+                    <span className="truncate">Access &amp; Info</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() =>
+                      onOpenBlocker({
+                        kind: "case",
+                        item: cs,
+                        unitName: unit?.name ?? cs.city,
+                      })
+                    }
+                    className="min-h-11 min-w-0 gap-1.5 bg-background px-2.5 text-title hover:bg-chip sm:min-h-9 sm:px-3"
+                  >
+                    <TriangleAlertIcon className="size-4 shrink-0 text-destructive" />
+                    <span className="truncate">Blocker</span>
                   </Button>
                 </div>
               </article>

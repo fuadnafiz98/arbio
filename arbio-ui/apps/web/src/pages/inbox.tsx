@@ -516,6 +516,7 @@ export function InboxPage() {
                                         durationHintSec={
                                           att.durationMs ? att.durationMs / 1000 : undefined
                                         }
+                                        className="max-w-full sm:max-w-full"
                                       />
                                     ) : att.url ? (
                                       <img

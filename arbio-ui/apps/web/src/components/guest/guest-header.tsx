@@ -20,7 +20,6 @@ import {
 import {
   BadgeCheckIcon,
   BellIcon,
-  ChevronDownIcon,
   CircleAlertIcon,
   InfoIcon,
 } from "@workspace/ui/components/icons"
@@ -74,7 +73,6 @@ export function GuestHeader({
   ).length
 
   const trimmedName = guestReservation.guest.fullName.trim()
-  const firstName = trimmedName.split(/\s+/)[0] || "Guest"
   const displayFullName = trimmedName || guestReservation.guest.email || "Guest"
   const unreadMsgBadge = formatBadgeCount(unreadMessagesCount)
 
@@ -183,7 +181,7 @@ export function GuestHeader({
       <div className="flex h-14 items-center gap-2 px-4 sm:gap-3 md:px-6">
         {/* Left: Sidebar toggle (+ Arbio wordmark only when sidebar is collapsed) */}
         <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5">
-          <SidebarTrigger className="-ml-1 shrink-0" />
+          <SidebarTrigger className="-ml-1.5 shrink-0" />
           {showWordmark && (
             <Link
               href="/guest"
@@ -321,10 +319,10 @@ export function GuestHeader({
               render={
                 <Button
                   type="button"
-                  variant="tactile-soft"
-                  size="sm"
+                  variant="ghost"
+                  size="icon"
                   aria-label={`Account menu for ${displayFullName}`}
-                  className="relative h-8 gap-2 rounded-full pr-2.5 pl-1 transition-transform duration-100 ease-out active:scale-95"
+                  className="relative rounded-full p-0 transition-transform duration-100 ease-out active:scale-95"
                 />
               }
             >
@@ -332,14 +330,12 @@ export function GuestHeader({
                 className="pointer-fine:hidden absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2"
                 aria-hidden="true"
               />
-              <Avatar className="size-6 shrink-0 rounded-full outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10">
+              <Avatar className="size-7 shrink-0 rounded-full outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10">
                 <AvatarImage src={avatarUrl} alt="" />
-                <AvatarFallback className="bg-panel text-[0.625rem] font-semibold text-title">
+                <AvatarFallback className="bg-panel text-[0.6875rem] font-semibold text-title">
                   {getInitials(displayFullName)}
                 </AvatarFallback>
               </Avatar>
-              <span className="max-w-28 truncate max-sm:hidden">{firstName}</span>
-              <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
             </DropdownMenuTrigger>
 
             <DropdownMenuContent
@@ -381,7 +377,7 @@ export function GuestHeader({
             </DropdownMenuContent>
           </DropdownMenu>
 
-          <ThemeToggle />
+          <ThemeToggle className="-mr-2" />
         </div>
       </div>
 

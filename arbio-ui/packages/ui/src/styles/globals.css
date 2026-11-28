@@ -267,8 +267,8 @@
   --muted-foreground: #a8a8a8;
   --accent: #2c2c2c;
   --accent-foreground: #ffffff;
-  --destructive: #f28b82;
-  --destructive-muted: #2e1715;
+  --destructive: #ff5f65;
+  --destructive-muted: #291517;
   --success: #6fcf97;
   --success-muted: #15281c;
   --warning: #e5b567;
@@ -477,13 +477,16 @@
   * {
     @apply border-border outline-ring/50;
   }
+  html,
+  body {
+    overscroll-behavior: none;
+  }
   html {
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
     -webkit-tap-highlight-color: transparent;
     -webkit-text-size-adjust: 100%;
-    overscroll-behavior: none;
   }
   @media (pointer: coarse) {
     input,
@@ -495,12 +498,16 @@
   button,
   a,
   [role="button"],
-  [role="tab"] {
+  [role="tab"],
+  [role="checkbox"],
+  [role="option"] {
     touch-action: manipulation;
   }
   button,
   [role="button"],
-  [role="tab"] {
+  [role="tab"],
+  [role="checkbox"],
+  [role="option"] {
     user-select: none;
     -webkit-user-select: none;
     -webkit-touch-callout: none;
@@ -607,5 +614,29 @@
     top: 0;
     bottom: auto;
     transform-origin: top center;
+  }
+}
+
+/* Entrance transition for chat typing indicator */
+.arbio-typing-indicator {
+  transition: opacity 160ms var(--ease-out), transform 160ms var(--ease-out);
+}
+
+@starting-style {
+  .arbio-typing-indicator {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .arbio-typing-indicator {
+    transition: opacity 160ms var(--ease-out);
+  }
+  @starting-style {
+    .arbio-typing-indicator {
+      opacity: 0;
+      transform: none;
+    }
   }
 }

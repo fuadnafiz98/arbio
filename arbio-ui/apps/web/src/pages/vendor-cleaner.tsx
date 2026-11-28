@@ -1,4 +1,5 @@
 import * as React from "react"
+import { useSearchParams } from "react-router"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import {
@@ -12,6 +13,7 @@ import {
   HouseIcon,
   InfoIcon,
   NumpadIcon,
+  PenIcon,
   TriangleAlertIcon,
   UsersIcon,
 } from "@workspace/ui/components/icons"
@@ -20,10 +22,16 @@ import { cn } from "@workspace/ui/lib/utils"
 
 import { getUnitPhotos } from "@/components/guest/guest-helpers"
 import {
+  VendorBottomTabBar,
+  type VendorBottomTabItem,
+} from "@/components/vendor/vendor-bottom-tabs"
+import { VendorCalendarView } from "@/components/vendor/vendor-calendar-view"
+import {
   SwipeChecklistRow,
   VendorBottomDrawer,
 } from "@/components/vendor/vendor-gestures"
 import { VendorHeader } from "@/components/vendor/vendor-header"
+import { VendorTicketDrawer } from "@/components/vendor/vendor-ticket-drawer"
 import { useArbioStore } from "@/data/store"
 import type {
   AccessCode,
@@ -35,7 +43,16 @@ import type {
 } from "@/data/types"
 
 type CityFilter = "all" | "Berlin" | "Vienna"
-type ViewFilter = "today" | "upcoming" | "done"
+type CleanerTab = "today" | "calendar" | "upcoming" | "alerts" | "done"
+
+const CLEANER_TABS = new Set<CleanerTab>(["today", "calendar", "upcoming", "alerts", "done"])
+
+function parseCleanerTab(raw: string | null): CleanerTab {
+  if (raw && CLEANER_TABS.has(raw as CleanerTab)) {
+    return raw as CleanerTab
+  }
+  return "today"
+}
 
 const CITY_OPTIONS: readonly { value: CityFilter; label: string }[] = [
   { value: "all", label: "All" },
@@ -332,14 +349,31 @@ export function VendorCleanerPage() {
 
   const todayStr = snapshotAt.slice(0, 10) || "2026-11-28"
 
+  const [searchParams, setSearchParams] = useSearchParams()
+  const activeTab: CleanerTab = parseCleanerTab(searchParams.get("tab"))
+
+  const setActiveTab = React.useCallback(
+    (tab: CleanerTab) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev)
+          next.set("tab", tab)
+          return next
+        },
+        { replace: true }
+      )
+    },
+    [setSearchParams]
+  )
+
   const [cityFilter, setCityFilter] = React.useState<CityFilter>("all")
-  const [activeView, setActiveView] = React.useState<ViewFilter>("today")
   const [copiedCodeKey, setCopiedCodeKey] = React.useState<string | null>(null)
   const copyTimerRef = React.useRef<number | null>(null)
 
   // Bottom drawer state
   const [roomDrawerJobId, setRoomDrawerJobId] = React.useState<number | null>(null)
   const [issueDrawerJobId, setIssueDrawerJobId] = React.useState<number | null>(null)
+  const [ticketJobId, setTicketJobId] = React.useState<number | null>(null)
   const [selectedIssueChip, setSelectedIssueChip] = React.useState<string>("")
   const [issueNote, setIssueNote] = React.useState<string>("")
 
@@ -469,8 +503,8 @@ export function VendorCleanerPage() {
     return groups
   }, [upcomingJobs, todayStr])
 
-  // Priority room alerts across the active city filter for the desktop rail
-  const priorityAlertJobs = React.useMemo(() => {
+  // Active room alerts across the active city filter (mobile Alerts tab + desktop rail)
+  const roomAlerts = React.useMemo(() => {
     const list: { job: FieldJob; alert: RoomAlertInfo; unit?: ArbioUnit }[] = []
     const seenUnits = new Set<string>()
     for (const job of [...todayOpenJobs, ...upcomingJobs]) {
@@ -482,9 +516,12 @@ export function VendorCleanerPage() {
         list.push({ job, alert, unit: unitById.get(job.unitResourceId) })
       }
     }
-    return list.slice(0, 4)
+    return list
   }, [todayOpenJobs, upcomingJobs, unresolvedCasesByUnit, todayStr, unitById])
 
+  const priorityAlertJobs = React.useMemo(() => roomAlerts.slice(0, 4), [roomAlerts])
+
+  const todayOpenCount = todayOpenJobs.length
   const readyTodayCount = todayFinishedJobs.length
   const totalTodayCount = todayAllJobs.length
   const allTodayReady = totalTodayCount > 0 && readyTodayCount === totalTodayCount
@@ -494,6 +531,49 @@ export function VendorCleanerPage() {
   const blockedOpenCount = React.useMemo(
     () => housekeepingJobs.filter((j) => j.status === "blocked").length,
     [housekeepingJobs]
+  )
+
+  const getLinkedCaseForJob = React.useCallback(
+    (job: FieldJob): CaseRecord | undefined => {
+      const unitCases = unresolvedCasesByUnit.get(job.unitResourceId) ?? []
+      if (unitCases.length === 0) return undefined
+      return (
+        unitCases.find(
+          (c) =>
+            Boolean(job.reservationResourceId) &&
+            c.reservationResourceIds.includes(job.reservationResourceId!)
+        ) ??
+        unitCases.find((c) => c.ownerTeam === "Cleaning Partner") ??
+        unitCases[0]
+      )
+    },
+    [unresolvedCasesByUnit]
+  )
+
+  const getJobProofCommentCount = React.useCallback(
+    (job: FieldJob): number => {
+      const linkedCase = getLinkedCaseForJob(job)
+      const seenIds: string[] = []
+      let count = 0
+      if (linkedCase) {
+        for (const item of linkedCase.timeline) {
+          if (item.kind === "comment" || (item.attachments && item.attachments.length > 0)) {
+            seenIds.push(item.id)
+            count += 1
+          }
+        }
+      }
+      if (job.proofLogs) {
+        for (const log of job.proofLogs) {
+          if (!seenIds.some((id) => id.startsWith(log.id))) {
+            seenIds.push(log.id)
+            count += 1
+          }
+        }
+      }
+      return count
+    },
+    [getLinkedCaseForJob]
   )
 
   const handleCopyCode = React.useCallback((code: string, unitName: string, key: string) => {
@@ -517,8 +597,21 @@ export function VendorCleanerPage() {
     })
   }, [])
 
+  const openRoomDrawer = React.useCallback((jobId: number) => {
+    setTicketJobId(null)
+    setIssueDrawerJobId(null)
+    setRoomDrawerJobId(jobId)
+  }, [])
+
+  const openTicketDrawer = React.useCallback((jobId: number) => {
+    setRoomDrawerJobId(null)
+    setIssueDrawerJobId(null)
+    setTicketJobId(jobId)
+  }, [])
+
   const openIssueDrawer = React.useCallback((jobId: number) => {
     setRoomDrawerJobId(null)
+    setTicketJobId(null)
     setIssueDrawerJobId(jobId)
     setSelectedIssueChip("")
     setIssueNote("")
@@ -558,6 +651,73 @@ export function VendorCleanerPage() {
         ? jobs.find((j) => j.jobId === issueDrawerJobId) ?? null
         : null,
     [jobs, issueDrawerJobId]
+  )
+
+  const activeTicketJob = React.useMemo(
+    () =>
+      ticketJobId !== null
+        ? jobs.find((j) => j.jobId === ticketJobId) ?? null
+        : null,
+    [jobs, ticketJobId]
+  )
+
+  const activeTicketUnit = activeTicketJob
+    ? unitById.get(activeTicketJob.unitResourceId)
+    : undefined
+
+  const linkedCaseForJob = React.useMemo(
+    () => (activeTicketJob ? getLinkedCaseForJob(activeTicketJob) : undefined),
+    [activeTicketJob, getLinkedCaseForJob]
+  )
+
+  const activeTicketPrimaryLock = React.useMemo(() => {
+    if (!activeTicketUnit) return undefined
+    const matches = activeTicketUnit.lockIds
+      .map((id) => lockById.get(id))
+      .filter((l): l is SmartLockDevice => Boolean(l))
+    return (
+      matches.find((l) => l.deviceKind === "lock" || l.batteryLevel !== null) ??
+      matches[0]
+    )
+  }, [activeTicketUnit, lockById])
+
+  const bottomTabs = React.useMemo<readonly VendorBottomTabItem<CleanerTab>[]>(
+    () => [
+      {
+        id: "today",
+        label: "Today",
+        icon: ClipboardIcon,
+        badge: todayOpenCount,
+        badgeTone: "brand",
+      },
+      {
+        id: "calendar",
+        label: "Calendar",
+        icon: CalendarIcon,
+      },
+      {
+        id: "upcoming",
+        label: "Upcoming",
+        icon: ClockIcon,
+        badge: upcomingJobs.length,
+        badgeTone: "neutral",
+      },
+      {
+        id: "alerts",
+        label: "Alerts",
+        icon: TriangleAlertIcon,
+        badge: roomAlerts.length,
+        badgeTone: "warning",
+      },
+      {
+        id: "done",
+        label: "Done",
+        icon: CircleCheckIcon,
+        badge: doneJobs.length,
+        badgeTone: "neutral",
+      },
+    ],
+    [todayOpenCount, upcomingJobs.length, roomAlerts.length, doneJobs.length]
   )
 
   const activeRoomUnit = activeRoomJob ? unitById.get(activeRoomJob.unitResourceId) : undefined
@@ -603,6 +763,7 @@ export function VendorCleanerPage() {
     const assignee = job.assignees[0] ?? getPartnerLabel(unit?.city)
     const copyKey = `card-${job.jobId}`
     const isCopied = copiedCodeKey === copyKey
+    const proofCommentCount = getJobProofCommentCount(job)
 
     const arrivalLabel = arrivingRsv
       ? arrivingRsv.arrivalDate === job.scheduledDate
@@ -634,25 +795,33 @@ export function VendorCleanerPage() {
           </span>
         </div>
 
-        {/* Unit Anchor: Photo + Unit Name & Floor + 1-tap Room Info */}
+        {/* Unit Anchor: 1-tap Ticket & Proof on Unit Title + 1-tap Room Info */}
         <div className="flex min-w-0 items-center gap-3">
-          <img
-            src={photoUrl}
-            alt={unitName}
-            className="size-13 shrink-0 rounded-lg bg-chip object-cover"
-          />
-          <div className="min-w-0 flex-1">
-            <h2 className="truncate text-base font-semibold text-title">{unitName}</h2>
-            <p className="mt-0.5 truncate text-xs text-muted-foreground">
-              {formatUnitMeta(unit)}
-            </p>
-          </div>
+          <button
+            type="button"
+            onClick={() => openTicketDrawer(job.jobId)}
+            className="group flex min-h-13 min-w-0 flex-1 items-center gap-3 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+          >
+            <img
+              src={photoUrl}
+              alt={unitName}
+              className="size-13 shrink-0 rounded-lg bg-chip object-cover"
+            />
+            <div className="min-w-0 flex-1">
+              <h2 className="truncate text-base font-semibold text-title group-hover:underline">
+                {unitName}
+              </h2>
+              <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                {formatUnitMeta(unit)}
+              </p>
+            </div>
+          </button>
           <Button
             type="button"
             variant="tactile-soft"
             size="sm"
-            onClick={() => setRoomDrawerJobId(job.jobId)}
-            className="min-h-11 shrink-0 px-3 text-xs font-medium sm:min-h-8"
+            onClick={() => openRoomDrawer(job.jobId)}
+            className="min-h-11 shrink-0 px-3 text-xs font-medium sm:min-h-9"
           >
             <InfoIcon className="size-3.5 shrink-0" />
             Room Info
@@ -668,33 +837,36 @@ export function VendorCleanerPage() {
             </div>
           </div>
 
-          <div className="min-w-0 px-2.5 py-2">
-            <div className="truncate text-[11px] text-muted-foreground">Door code</div>
-            {access.code ? (
-              <button
-                type="button"
-                onClick={() => handleCopyCode(access.code!, unitName, copyKey)}
-                aria-label={`Copy door code ${access.code} for ${unitName}`}
-                className="mt-0.5 inline-flex max-w-full items-center gap-1 rounded-sm font-mono text-xs font-semibold text-title tabular-nums outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/30"
-              >
+          {access.code ? (
+            <button
+              type="button"
+              onClick={() => handleCopyCode(access.code!, unitName, copyKey)}
+              aria-label={`Copy door code ${access.code} for ${unitName}`}
+              className="min-h-12 min-w-0 px-2.5 py-2 text-left outline-none active:bg-panel/80 focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:ring-inset"
+            >
+              <div className="truncate text-[11px] text-muted-foreground">Door code</div>
+              <div className="mt-0.5 inline-flex max-w-full items-center gap-1 font-mono text-xs font-semibold text-title tabular-nums">
                 <span className="truncate">{isCopied ? "Copied" : access.code}</span>
                 {isCopied ? (
                   <CheckIcon className="size-3 shrink-0 text-success" />
                 ) : (
                   <CopyIcon className="size-3 shrink-0 text-muted-foreground" />
                 )}
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setRoomDrawerJobId(job.jobId)}
-                className="mt-0.5 inline-flex max-w-full items-center gap-1 rounded-sm text-xs font-semibold text-title outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/30"
-              >
+              </div>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => openRoomDrawer(job.jobId)}
+              className="min-h-12 min-w-0 px-2.5 py-2 text-left outline-none active:bg-panel/80 focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:ring-inset"
+            >
+              <div className="truncate text-[11px] text-muted-foreground">Door code</div>
+              <div className="mt-0.5 inline-flex max-w-full items-center gap-1 text-xs font-semibold text-title">
                 <span className="truncate">{access.label}</span>
                 <ChevronRightIcon className="size-3 shrink-0 text-muted-foreground" />
-              </button>
-            )}
-          </div>
+              </div>
+            </button>
+          )}
 
           <div className="min-w-0 px-2.5 py-2">
             <div className="truncate text-[11px] text-muted-foreground">Checklist</div>
@@ -790,25 +962,39 @@ export function VendorCleanerPage() {
           </div>
         )}
 
-        {/* Fewest-Click Action Bar */}
-        <div className="flex items-center gap-2 pt-0.5">
+        {/* Fewest-Click Action Bar — Symmetrical mobile grid (Row 1: Mark Ready; Row 2: Proof & Notes | Report Issue) */}
+        <div className="grid grid-cols-2 gap-2 pt-0.5 sm:flex sm:items-center">
           <Button
             type="button"
             variant={allChecked ? "brand" : "tactile-soft"}
             onClick={() => completeJob(job.jobId)}
-            className="min-h-11 flex-1 text-sm font-semibold sm:min-h-9"
+            className="col-span-2 min-h-11 text-sm font-semibold sm:min-h-9 sm:flex-1"
           >
             <CheckIcon className="size-4 shrink-0" />
             Mark Ready
           </Button>
           <Button
             type="button"
+            variant="tactile-soft"
+            onClick={() => openTicketDrawer(job.jobId)}
+            className="min-h-11 min-w-0 justify-center gap-1.5 px-3 text-sm font-medium sm:min-h-9 sm:shrink-0 sm:px-3.5"
+          >
+            <PenIcon className="size-3.5 shrink-0" />
+            <span className="truncate">Proof &amp; Notes</span>
+            {proofCommentCount > 0 && (
+              <span className="inline-flex min-w-4.5 shrink-0 items-center justify-center rounded-md bg-brand px-1 font-mono text-[10px] font-semibold text-brand-foreground tabular-nums">
+                {proofCommentCount}
+              </span>
+            )}
+          </Button>
+          <Button
+            type="button"
             variant={job.blocker ? "destructive" : "tactile-soft"}
             onClick={() => openIssueDrawer(job.jobId)}
-            className="min-h-11 shrink-0 px-3.5 text-sm font-medium sm:min-h-9"
+            className="min-h-11 min-w-0 justify-center gap-1.5 px-3 text-sm font-medium sm:min-h-9 sm:shrink-0 sm:px-3.5"
           >
             <TriangleAlertIcon className="size-3.5 shrink-0" />
-            Report Issue
+            <span className="truncate">Report Issue</span>
           </Button>
         </div>
       </article>
@@ -823,12 +1009,13 @@ export function VendorCleanerPage() {
     const activeCases = unresolvedCasesByUnit.get(job.unitResourceId) ?? []
     const badge = getUrgencyBadge(job, arrivingRsv, activeCases, todayStr)
     const assignee = job.assignees[0] ?? getPartnerLabel(unit?.city)
+    const proofCommentCount = getJobProofCommentCount(job)
 
     return (
       <button
         key={job.jobId}
         type="button"
-        onClick={() => setRoomDrawerJobId(job.jobId)}
+        onClick={() => openTicketDrawer(job.jobId)}
         className="flex min-h-15 w-full min-w-0 items-center gap-3 px-3.5 py-2.5 text-left transition-colors duration-150 ease-out outline-none hover:bg-chip focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:ring-inset"
       >
         <img
@@ -854,6 +1041,12 @@ export function VendorCleanerPage() {
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
+          {proofCommentCount > 0 && (
+            <span className="inline-flex h-5 items-center gap-1 rounded-md bg-brand-muted px-1.5 font-mono text-[10px] font-semibold text-title tabular-nums">
+              <PenIcon className="size-2.5 shrink-0" />
+              {proofCommentCount}
+            </span>
+          )}
           {badge.label !== "Scheduled" && (
             <Badge
               variant={badge.variant}
@@ -872,57 +1065,60 @@ export function VendorCleanerPage() {
     <div className="flex min-h-0 flex-1 flex-col bg-background">
       <VendorHeader activeRole="cleaner" />
 
-      {/* Compact Shift Filter Bar — tight vertical footprint so Turnover #1 stays above fold on 390px */}
-      <div className="shrink-0 border-b border-border/60 bg-background px-3.5 py-2 sm:px-6">
-        <div className="mx-auto flex w-full max-w-6xl flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          {/* Quick View Pills: Today | Upcoming | Done */}
+      {/* Compact Shift Filter Bar — aligned to 16px/24px page grid */}
+      <div className="shrink-0 border-b border-border/60 bg-background px-4 py-2 sm:px-6">
+        <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2">
+          {/* Desktop Quick View Pills: Today | Upcoming | Done (hidden on < lg where native bottom tabs take over) */}
           <div
             role="tablist"
             aria-label="Filter cleaning schedule by shift window"
-            className="flex min-w-0 items-center gap-0.5 overflow-x-auto rounded-lg bg-panel p-1"
+            className="hidden min-w-0 items-center gap-0.5 rounded-lg bg-panel p-1 lg:inline-flex"
           >
             {(
               [
-                { value: "today", label: "Today", count: todayOpenJobs.length },
+                { value: "today", label: "Today", count: todayOpenCount },
+                { value: "calendar", label: "Calendar", count: null },
                 { value: "upcoming", label: "Upcoming", count: upcomingJobs.length },
                 { value: "done", label: "Done", count: doneJobs.length },
               ] as const
             ).map((tab) => {
-              const active = activeView === tab.value
+              const active = activeTab === tab.value
               return (
                 <button
                   key={tab.value}
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  onClick={() => setActiveView(tab.value)}
+                  onClick={() => setActiveTab(tab.value)}
                   className={cn(
-                    "inline-flex min-h-8 flex-1 shrink-0 items-center justify-center gap-1.5 rounded-[calc(var(--radius-lg)-3px)] px-2.5 py-1 text-xs font-medium whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/25 sm:flex-initial",
+                    "inline-flex min-h-8 shrink-0 items-center justify-center gap-1.5 rounded-[calc(var(--radius-lg)-3px)] px-2.5 py-1 text-xs font-medium whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/25",
                     active
                       ? "bg-background text-title ring-1 ring-border/70 dark:bg-chip"
                       : "text-muted-foreground hover:text-title"
                   )}
                 >
                   <span>{tab.label}</span>
-                  <span
-                    className={cn(
-                      "inline-flex min-w-4.5 items-center justify-center rounded-md px-1 font-mono text-[10px] font-semibold tabular-nums",
-                      active && tab.value === "today" && tab.count > 0
-                        ? "bg-brand text-brand-foreground"
-                        : active
-                          ? "bg-panel text-title dark:bg-background"
-                          : "bg-chip text-muted-foreground"
-                    )}
-                  >
-                    {tab.count}
-                  </span>
+                  {tab.count !== null && (
+                    <span
+                      className={cn(
+                        "inline-flex min-w-4.5 items-center justify-center rounded-md px-1 font-mono text-[10px] font-semibold tabular-nums",
+                        active && tab.value === "today" && tab.count > 0
+                          ? "bg-brand text-brand-foreground"
+                          : active
+                            ? "bg-panel text-title dark:bg-background"
+                            : "bg-chip text-muted-foreground"
+                      )}
+                    >
+                      {tab.count}
+                    </span>
+                  )}
                 </button>
               )
             })}
           </div>
 
           {/* City Segmented Filter + Ready Today Pill */}
-          <div className="flex min-w-0 items-center justify-between gap-2 sm:justify-end">
+          <div className="flex min-w-0 flex-1 items-center justify-between gap-2 lg:flex-initial lg:justify-end">
             <div
               role="tablist"
               aria-label="Filter by city"
@@ -974,12 +1170,31 @@ export function VendorCleanerPage() {
       </div>
 
       {/* Main Content Area */}
-      <main className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain px-3.5 pt-3.5 pb-[max(1.75rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-5">
+      {activeTab === "calendar" ? (
+        <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <VendorCalendarView
+            role="cleaner"
+            cityFilter={cityFilter}
+            onOpenTicket={(target) => {
+              if (target.kind === "job") {
+                openTicketDrawer(target.jobId)
+              } else {
+                const targetCase = cases.find((c) => c.id === target.caseId)
+                const matchedJob = housekeepingJobs.find(
+                  (j) => targetCase?.unitResourceIds.includes(j.unitResourceId)
+                )
+                if (matchedJob) openTicketDrawer(matchedJob.jobId)
+              }
+            }}
+          />
+        </main>
+      ) : (
+      <main className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain px-4 pt-3.5 pb-6 sm:px-6 sm:py-5 lg:pb-[max(1.75rem,env(safe-area-inset-bottom))]">
         <div className="mx-auto w-full max-w-6xl">
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-start">
             {/* LEFT / MAIN CANVAS */}
             <div className="min-w-0 space-y-5 lg:col-span-7 xl:col-span-8">
-              {activeView === "today" && (
+              {activeTab === "today" && (
                 <>
                   {/* PRIORITY 1: TODAY'S TURNOVERS */}
                   <section aria-label="Today's turnovers" className="min-w-0 space-y-3">
@@ -1019,7 +1234,7 @@ export function VendorCleanerPage() {
                         <Button
                           type="button"
                           variant="tactile-soft"
-                          onClick={() => setActiveView("upcoming")}
+                          onClick={() => setActiveTab("upcoming")}
                           className="mt-1 min-h-11 px-4 text-sm sm:min-h-9"
                         >
                           View upcoming schedule ({upcomingJobs.length})
@@ -1044,11 +1259,12 @@ export function VendorCleanerPage() {
                           const unit = unitById.get(job.unitResourceId)
                           const unitName =
                             unit?.name ?? job.name.replace(/^Departure clean\s+/i, "")
+                          const proofCommentCount = getJobProofCommentCount(job)
                           return (
                             <button
                               key={job.jobId}
                               type="button"
-                              onClick={() => setRoomDrawerJobId(job.jobId)}
+                              onClick={() => openTicketDrawer(job.jobId)}
                               className="flex min-h-13 w-full min-w-0 items-center gap-3 px-3.5 py-2.5 text-left transition-colors duration-150 ease-out hover:bg-chip"
                             >
                               <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-md bg-success-muted text-success">
@@ -1062,9 +1278,17 @@ export function VendorCleanerPage() {
                                   {unit?.city} · {job.assignees[0] ?? getPartnerLabel(unit?.city)}
                                 </div>
                               </div>
-                              <span className="shrink-0 font-mono text-xs text-success tabular-nums">
-                                {job.finishedAt ? job.finishedAt.slice(11, 16) : "Ready"}
-                              </span>
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                {proofCommentCount > 0 && (
+                                  <span className="inline-flex h-5 items-center gap-1 rounded-md bg-brand-muted px-1.5 font-mono text-[10px] font-semibold text-title tabular-nums">
+                                    <PenIcon className="size-2.5 shrink-0" />
+                                    {proofCommentCount}
+                                  </span>
+                                )}
+                                <span className="font-mono text-xs text-success tabular-nums">
+                                  {job.finishedAt ? job.finishedAt.slice(11, 16) : "Ready"}
+                                </span>
+                              </div>
                             </button>
                           )
                         })}
@@ -1084,7 +1308,7 @@ export function VendorCleanerPage() {
                         </h2>
                         <button
                           type="button"
-                          onClick={() => setActiveView("upcoming")}
+                          onClick={() => setActiveTab("upcoming")}
                           className="text-xs font-medium text-muted-foreground hover:text-title"
                         >
                           All {upcomingJobs.length} upcoming →
@@ -1099,7 +1323,7 @@ export function VendorCleanerPage() {
               )}
 
               {/* PRIORITY 2: UPCOMING SCHEDULE (GROUPED BY DATE) */}
-              {activeView === "upcoming" && (
+              {activeTab === "upcoming" && (
                 <section aria-label="Upcoming cleanings" className="min-w-0 space-y-4">
                   <div className="flex min-w-0 items-center justify-between gap-2">
                     <h1 className="truncate text-base font-semibold text-title sm:text-lg">
@@ -1142,8 +1366,141 @@ export function VendorCleanerPage() {
                 </section>
               )}
 
-              {/* PRIORITY 3: COMPLETED */}
-              {activeView === "done" && (
+              {/* PRIORITY 3: ROOM ALERTS WATCHLIST (MOBILE BOTTOM TAB + DIRECT LINK) */}
+              {activeTab === "alerts" && (
+                <section aria-label="Room alerts watchlist" className="min-w-0 space-y-3">
+                  <div className="flex min-w-0 items-center justify-between gap-2">
+                    <h1 className="truncate text-base font-semibold text-title sm:text-lg">
+                      Room alerts
+                    </h1>
+                    <span className="shrink-0 text-xs font-medium text-muted-foreground tabular-nums">
+                      {roomAlerts.length} active
+                    </span>
+                  </div>
+
+                  {roomAlerts.length === 0 ? (
+                    <div className="flex flex-col items-center gap-2.5 rounded-xl bg-panel px-5 py-10 text-center">
+                      <span className="inline-flex size-10 items-center justify-center rounded-lg bg-success-muted text-success">
+                        <CircleCheckIcon className="size-5" />
+                      </span>
+                      <div className="space-y-0.5">
+                        <h2 className="text-base font-semibold text-title">
+                          No active room alerts
+                        </h2>
+                        <p className="text-sm text-pretty text-muted-foreground">
+                          All scheduled apartments in this filter are clear for standard turnover.
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="tactile-soft"
+                        onClick={() => setActiveTab("today")}
+                        className="mt-1 min-h-11 px-4 text-sm sm:min-h-9"
+                      >
+                        Back to today&apos;s turnovers
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {roomAlerts.map(({ job, alert, unit }) => {
+                        const unitName =
+                          unit?.name ?? job.name.replace(/^Departure clean\s+/i, "")
+                        const photoUrl = getUnitPhotos(unit?.resourceId)[0]
+                        const proofCommentCount = getJobProofCommentCount(job)
+                        return (
+                          <article
+                            key={job.jobId}
+                            className="min-w-0 space-y-3 rounded-xl bg-panel p-4"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => openTicketDrawer(job.jobId)}
+                              className="group block w-full min-w-0 space-y-2.5 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+                            >
+                              <div className="flex min-w-0 items-center gap-3">
+                                <img
+                                  src={photoUrl}
+                                  alt={unitName}
+                                  className="size-11 shrink-0 rounded-lg bg-chip object-cover"
+                                />
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex min-w-0 items-center justify-between gap-2">
+                                    <h2 className="truncate text-sm font-semibold text-title group-hover:underline">
+                                      {unitName}
+                                    </h2>
+                                    <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+                                      {formatShortDay(job.scheduledDate, todayStr)} ·{" "}
+                                      {job.scheduledTime ?? "11:00"}
+                                    </span>
+                                  </div>
+                                  <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                                    {formatUnitMeta(unit)}
+                                  </p>
+                                </div>
+                              </div>
+
+                              <div
+                                className={cn(
+                                  "space-y-1 rounded-lg px-3 py-2.5",
+                                  alert.tone === "destructive"
+                                    ? "bg-destructive-muted text-destructive"
+                                    : alert.tone === "warning"
+                                      ? "bg-warning-muted text-warning"
+                                      : "bg-brand-muted text-title"
+                                )}
+                              >
+                                <div className="flex items-center gap-1.5 text-xs font-semibold">
+                                  {alert.tone === "destructive" ||
+                                  alert.tone === "warning" ? (
+                                    <TriangleAlertIcon className="size-3.5 shrink-0" />
+                                  ) : (
+                                    <InfoIcon className="size-3.5 shrink-0" />
+                                  )}
+                                  <span className="min-w-0 truncate">{alert.heading}</span>
+                                </div>
+                                <ul className="space-y-0.5 text-xs leading-snug text-pretty text-foreground">
+                                  {alert.items.map((item, idx) => (
+                                    <li key={idx}>• {item}</li>
+                                  ))}
+                                </ul>
+                              </div>
+                            </button>
+
+                            <div className="grid grid-cols-2 gap-2">
+                              <Button
+                                type="button"
+                                variant="tactile-soft"
+                                onClick={() => openTicketDrawer(job.jobId)}
+                                className="min-h-11 min-w-0 justify-center gap-1.5 px-3 text-sm font-medium sm:min-h-9"
+                              >
+                                <PenIcon className="size-3.5 shrink-0" />
+                                <span className="truncate">Proof &amp; Notes</span>
+                                {proofCommentCount > 0 && (
+                                  <span className="inline-flex min-w-4.5 shrink-0 items-center justify-center rounded-md bg-brand px-1 font-mono text-[10px] font-semibold text-brand-foreground tabular-nums">
+                                    {proofCommentCount}
+                                  </span>
+                                )}
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="tactile-soft"
+                                onClick={() => openRoomDrawer(job.jobId)}
+                                className="min-h-11 min-w-0 justify-center gap-1.5 px-3 text-sm font-medium sm:min-h-9"
+                              >
+                                <InfoIcon className="size-3.5 shrink-0" />
+                                <span className="truncate">Room Info</span>
+                              </Button>
+                            </div>
+                          </article>
+                        )
+                      })}
+                    </div>
+                  )}
+                </section>
+              )}
+
+              {/* PRIORITY 4: COMPLETED */}
+              {activeTab === "done" && (
                 <section aria-label="Completed cleanings" className="min-w-0 space-y-3">
                   <div className="flex min-w-0 items-center justify-between gap-2">
                     <h1 className="truncate text-base font-semibold text-title sm:text-lg">
@@ -1170,7 +1527,7 @@ export function VendorCleanerPage() {
                       <Button
                         type="button"
                         variant="tactile-soft"
-                        onClick={() => setActiveView("today")}
+                        onClick={() => setActiveTab("today")}
                         className="mt-1 min-h-11 px-4 text-sm sm:min-h-9"
                       >
                         Back to today&apos;s turnovers
@@ -1183,11 +1540,12 @@ export function VendorCleanerPage() {
                         const unitName =
                           unit?.name ?? job.name.replace(/^Departure clean\s+/i, "")
                         const photoUrl = getUnitPhotos(unit?.resourceId)[0]
+                        const proofCommentCount = getJobProofCommentCount(job)
                         return (
                           <button
                             key={job.jobId}
                             type="button"
-                            onClick={() => setRoomDrawerJobId(job.jobId)}
+                            onClick={() => openTicketDrawer(job.jobId)}
                             className="flex min-h-15 w-full min-w-0 items-center gap-3 px-3.5 py-3 text-left transition-colors duration-150 ease-out hover:bg-chip"
                           >
                             <img
@@ -1207,9 +1565,17 @@ export function VendorCleanerPage() {
                                 Synced to Operations
                               </div>
                             </div>
-                            <span className="shrink-0 font-mono text-xs text-success tabular-nums">
-                              {job.finishedAt ? job.finishedAt.slice(11, 16) : "Ready"}
-                            </span>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              {proofCommentCount > 0 && (
+                                <span className="inline-flex h-5 items-center gap-1 rounded-md bg-brand-muted px-1.5 font-mono text-[10px] font-semibold text-title tabular-nums">
+                                  <PenIcon className="size-2.5 shrink-0" />
+                                  {proofCommentCount}
+                                </span>
+                              )}
+                              <span className="font-mono text-xs text-success tabular-nums">
+                                {job.finishedAt ? job.finishedAt.slice(11, 16) : "Ready"}
+                              </span>
+                            </div>
                           </button>
                         )
                       })}
@@ -1302,7 +1668,7 @@ export function VendorCleanerPage() {
                       type="button"
                       variant="tactile-soft"
                       size="xs"
-                      onClick={() => setActiveView("upcoming")}
+                      onClick={() => setActiveTab("upcoming")}
                     >
                       All {upcomingJobs.length}
                     </Button>
@@ -1318,42 +1684,53 @@ export function VendorCleanerPage() {
                 <div className="min-w-0 space-y-2.5 rounded-xl bg-panel p-4">
                   <h2 className="text-sm font-semibold text-title">Room alerts</h2>
                   <div className="space-y-2">
-                    {priorityAlertJobs.map(({ job, alert, unit }) => (
-                      <button
-                        key={job.jobId}
-                        type="button"
-                        onClick={() => setRoomDrawerJobId(job.jobId)}
-                        className={cn(
-                          "flex w-full min-w-0 flex-col gap-1 rounded-lg px-3 py-2.5 text-left transition-colors duration-150 ease-out outline-none focus-visible:ring-2 focus-visible:ring-ring/30",
-                          alert.tone === "destructive"
-                            ? "bg-destructive-muted"
-                            : alert.tone === "warning"
-                              ? "bg-warning-muted"
-                              : "bg-brand-muted"
-                        )}
-                      >
-                        <div className="flex w-full min-w-0 items-center justify-between gap-2">
-                          <span
-                            className={cn(
-                              "truncate text-xs font-semibold",
-                              alert.tone === "destructive"
-                                ? "text-destructive"
-                                : alert.tone === "warning"
-                                  ? "text-warning"
-                                  : "text-title"
-                            )}
-                          >
-                            {unit?.name ?? job.name}
-                          </span>
-                          <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
-                            {formatShortDay(job.scheduledDate, todayStr)}
-                          </span>
-                        </div>
-                        <p className="line-clamp-2 text-xs leading-snug text-pretty text-foreground">
-                          {alert.items[0]}
-                        </p>
-                      </button>
-                    ))}
+                    {priorityAlertJobs.map(({ job, alert, unit }) => {
+                      const proofCommentCount = getJobProofCommentCount(job)
+                      return (
+                        <button
+                          key={job.jobId}
+                          type="button"
+                          onClick={() => openTicketDrawer(job.jobId)}
+                          className={cn(
+                            "flex w-full min-w-0 flex-col gap-1 rounded-lg px-3 py-2.5 text-left transition-colors duration-150 ease-out outline-none focus-visible:ring-2 focus-visible:ring-ring/30",
+                            alert.tone === "destructive"
+                              ? "bg-destructive-muted"
+                              : alert.tone === "warning"
+                                ? "bg-warning-muted"
+                                : "bg-brand-muted"
+                          )}
+                        >
+                          <div className="flex w-full min-w-0 items-center justify-between gap-2">
+                            <span
+                              className={cn(
+                                "truncate text-xs font-semibold",
+                                alert.tone === "destructive"
+                                  ? "text-destructive"
+                                  : alert.tone === "warning"
+                                    ? "text-warning"
+                                    : "text-title"
+                              )}
+                            >
+                              {unit?.name ?? job.name}
+                            </span>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              {proofCommentCount > 0 && (
+                                <span className="inline-flex items-center gap-0.5 rounded-md bg-background/80 px-1 py-0.5 font-mono text-[10px] font-semibold text-title tabular-nums">
+                                  <PenIcon className="size-2.5 shrink-0" />
+                                  {proofCommentCount}
+                                </span>
+                              )}
+                              <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                                {formatShortDay(job.scheduledDate, todayStr)}
+                              </span>
+                            </div>
+                          </div>
+                          <p className="line-clamp-2 text-xs leading-snug text-pretty text-foreground">
+                            {alert.items[0]}
+                          </p>
+                        </button>
+                      )
+                    })}
                   </div>
                 </div>
               )}
@@ -1361,6 +1738,7 @@ export function VendorCleanerPage() {
           </div>
         </div>
       </main>
+      )}
 
       {/* ROOM INFO & JOB EXECUTION BOTTOM DRAWER */}
       <VendorBottomDrawer
@@ -1643,11 +2021,11 @@ export function VendorCleanerPage() {
 
             {/* Direct Checklist inside Drawer (for Upcoming / Detailed execution) */}
             {activeRoomJob.checklist && activeRoomJob.checklist.length > 0 && (
-              <div className="space-y-2">
-                <h3 className="text-xs font-semibold text-muted-foreground">
+              <div className="space-y-2 border-t border-border/60 pt-4">
+                <h3 className="font-mono text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
                   Turnover checklist
                 </h3>
-                <div className="space-y-1.5">
+                <div className="space-y-1.5 rounded-xl bg-panel p-2">
                   {activeRoomJob.checklist.map((step, idx) => (
                     <SwipeChecklistRow
                       key={idx}
@@ -1743,6 +2121,36 @@ export function VendorCleanerPage() {
           </div>
         </form>
       </VendorBottomDrawer>
+      {/* 1-TAP TICKET & MULTIMEDIA PROOF DRAWER */}
+      <VendorTicketDrawer
+        open={Boolean(activeTicketJob)}
+        onOpenChange={(open) => {
+          if (!open) setTicketJobId(null)
+        }}
+        role="cleaner"
+        authorName={activeTicketJob?.assignees[0] ?? "Dario Lukić"}
+        job={activeTicketJob ?? undefined}
+        caseRecord={linkedCaseForJob}
+        unit={activeTicketUnit}
+        primaryLock={activeTicketPrimaryLock}
+        onPrimaryComplete={
+          activeTicketJob && activeTicketJob.status !== "finished"
+            ? () => completeJob(activeTicketJob.jobId)
+            : undefined
+        }
+        primaryCompleteLabel="Mark Ready"
+        onOpenBlocker={
+          activeTicketJob ? () => openIssueDrawer(activeTicketJob.jobId) : undefined
+        }
+      />
+
+      {/* NATIVE MOBILE BOTTOM TAB BAR */}
+      <VendorBottomTabBar
+        ariaLabel="Cleaner schedule sections"
+        tabs={bottomTabs}
+        activeTab={activeTab}
+        onSelect={setActiveTab}
+      />
     </div>
   )
 }

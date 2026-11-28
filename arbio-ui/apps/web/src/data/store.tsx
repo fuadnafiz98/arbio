@@ -12,6 +12,7 @@ import type {
   CallSession,
   CallTranscriptLine,
   CasePriority,
+  CaseProofAttachment,
   CaseRecord,
   CaseScope,
   CaseStatus,
@@ -1097,7 +1098,24 @@ interface ArbioStoreValue {
   updateCaseStatus: (caseId: string, status: CaseStatus) => void
   updateCasePriority: (caseId: string, priority: CasePriority) => void
   updateCaseDetails: (caseId: string, updates: { title?: string; summary?: string }) => void
-  addCaseComment: (caseId: string, body: string, author?: string) => void
+  addCaseComment: (
+    caseId: string,
+    body: string,
+    author?: string,
+    options?: {
+      attachments?: CaseProofAttachment[]
+      role?: "technician" | "cleaner" | "admin"
+    }
+  ) => void
+  addJobComment: (
+    jobId: number,
+    body: string,
+    author?: string,
+    options?: {
+      attachments?: CaseProofAttachment[]
+      role?: "technician" | "cleaner" | "admin"
+    }
+  ) => void
   reassignCaseTeam: (caseId: string, team: TeamName) => void
   toggleCaseTask: (caseId: string, taskId: string) => void
   addCaseTask: (caseId: string, title: string, team: TeamName) => void
@@ -1431,60 +1449,87 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
     []
   )
 
-  // 1. Hydrate from live FastAPI backend (/api/v1/bootstrap), fallback cleanly to static snapshot
-  React.useEffect(() => {
-    const controller = new AbortController()
-    let cancelled = false
+  const [sseReconnectNonce, setSseReconnectNonce] = React.useState(0)
 
-    fetchBootstrap(controller.signal)
-      .then((data) => {
-        if (cancelled) return
-        const overlay = loadOpsOverlay()
-        if (data.snapshotAt) setSnapshotAt(data.snapshotAt)
-        if (Array.isArray(data.units) && data.units.length > 0) setUnits(data.units)
-        if (Array.isArray(data.smartLocks)) {
-          const mergedLocks = applyLocksOverlay(data.smartLocks, overlay)
-          smartLocksRef.current = mergedLocks
-          setSmartLocks(mergedLocks)
-        }
-        if (Array.isArray(data.accessCodes)) setAccessCodes(data.accessCodes)
-        if (Array.isArray(data.reservations) && data.reservations.length > 0) {
-          setReservations(data.reservations)
-        }
-        if (Array.isArray(data.conversations)) setConversations(data.conversations)
-        if (Array.isArray(data.jobs)) {
-          const mergedJobs = applyJobsOverlay(enrichJobs(data.jobs), overlay)
-          jobsRef.current = mergedJobs
-          setJobs(mergedJobs)
-        }
-        if (Array.isArray(data.knowledge)) setKnowledge(data.knowledge)
-        if (Array.isArray(data.people)) setPeople(data.people)
-        if (Array.isArray(data.emails)) setEmails(data.emails)
-        if (Array.isArray(data.situations)) setSituations(data.situations)
-        if (Array.isArray(data.cases) && data.cases.length > 0) {
-          const mergedCases = applyCasesOverlay(data.cases, overlay)
-          casesRef.current = mergedCases
-          setCases(mergedCases)
-        }
-        if (Array.isArray(data.ownerApprovals)) {
-          const mergedApprovals = applyApprovalsOverlay(data.ownerApprovals, overlay)
-          ownerApprovalsRef.current = mergedApprovals
-          setOwnerApprovals(mergedApprovals)
-        }
-        if (Array.isArray(data.ownerMessages)) {
-          setOwnerMessages(applyOwnerMessagesOverlay(data.ownerMessages, overlay))
-        }
-        if (Array.isArray(data.activeCalls)) setActiveCalls(data.activeCalls)
-        setBackendConnected(true)
-      })
-      .catch(() => {
-        // Offline / static snapshot fallback
-        if (!cancelled) setBackendConnected(false)
-      })
+  // 1. Hydrate from live FastAPI backend (/api/v1/bootstrap) with auto-retry if backend restarts
+  React.useEffect(() => {
+    let cancelled = false
+    let activeController: AbortController | null = null
+    let retryTimer: number | null = null
+
+    const attemptBootstrap = () => {
+      if (cancelled) return
+      activeController?.abort()
+      const controller = new AbortController()
+      activeController = controller
+
+      fetchBootstrap(controller.signal)
+        .then((data) => {
+          if (cancelled) return
+          const overlay = loadOpsOverlay()
+          if (data.snapshotAt) setSnapshotAt(data.snapshotAt)
+          if (Array.isArray(data.units) && data.units.length > 0) setUnits(data.units)
+          if (Array.isArray(data.smartLocks)) {
+            const mergedLocks = applyLocksOverlay(data.smartLocks, overlay)
+            smartLocksRef.current = mergedLocks
+            setSmartLocks(mergedLocks)
+          }
+          if (Array.isArray(data.accessCodes)) setAccessCodes(data.accessCodes)
+          if (Array.isArray(data.reservations) && data.reservations.length > 0) {
+            setReservations(data.reservations)
+          }
+          if (Array.isArray(data.conversations)) setConversations(data.conversations)
+          if (Array.isArray(data.jobs)) {
+            const mergedJobs = applyJobsOverlay(enrichJobs(data.jobs), overlay)
+            jobsRef.current = mergedJobs
+            setJobs(mergedJobs)
+          }
+          if (Array.isArray(data.knowledge)) setKnowledge(data.knowledge)
+          if (Array.isArray(data.people)) setPeople(data.people)
+          if (Array.isArray(data.emails)) setEmails(data.emails)
+          if (Array.isArray(data.situations)) setSituations(data.situations)
+          if (Array.isArray(data.cases) && data.cases.length > 0) {
+            const mergedCases = applyCasesOverlay(data.cases, overlay)
+            casesRef.current = mergedCases
+            setCases(mergedCases)
+          }
+          if (Array.isArray(data.ownerApprovals)) {
+            const mergedApprovals = applyApprovalsOverlay(data.ownerApprovals, overlay)
+            ownerApprovalsRef.current = mergedApprovals
+            setOwnerApprovals(mergedApprovals)
+          }
+          if (Array.isArray(data.ownerMessages)) {
+            setOwnerMessages(applyOwnerMessagesOverlay(data.ownerMessages, overlay))
+          }
+          if (Array.isArray(data.activeCalls)) setActiveCalls(data.activeCalls)
+          const wasOffline = !backendConnectedRef.current
+          backendConnectedRef.current = true
+          setBackendConnected(true)
+          if (wasOffline) setSseReconnectNonce((n) => n + 1)
+        })
+        .catch(() => {
+          if (cancelled || controller.signal.aborted) return
+          backendConnectedRef.current = false
+          setBackendConnected(false)
+          if (retryTimer !== null) window.clearTimeout(retryTimer)
+          retryTimer = window.setTimeout(attemptBootstrap, 4000)
+        })
+    }
+
+    attemptBootstrap()
+
+    const handleReconnectHint = () => {
+      if (!backendConnectedRef.current) attemptBootstrap()
+    }
+    window.addEventListener("online", handleReconnectHint)
+    window.addEventListener("focus", handleReconnectHint)
 
     return () => {
       cancelled = true
-      controller.abort()
+      activeController?.abort()
+      if (retryTimer !== null) window.clearTimeout(retryTimer)
+      window.removeEventListener("online", handleReconnectHint)
+      window.removeEventListener("focus", handleReconnectHint)
     }
   }, [])
 
@@ -1499,6 +1544,7 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
     }
 
     es.addEventListener("connected", () => {
+      backendConnectedRef.current = true
       setBackendConnected(true)
     })
 
@@ -1816,7 +1862,7 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
     return () => {
       es?.close()
     }
-  }, [upsertCaseRecord, upsertCallSession, upsertMessageIntoConversations])
+  }, [sseReconnectNonce, upsertCaseRecord, upsertCallSession, upsertMessageIntoConversations])
 
   const sendGuestMessage = React.useCallback(
     async (reservationId: string, body: string, files?: File[]): Promise<GuestMessageResponse | null> => {
@@ -2018,16 +2064,25 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       audioBlob: Blob,
       options?: { filename?: string; wantAudioReply?: boolean; transcriptHint?: string }
     ): Promise<VoiceNoteResponse | null> => {
-      if (!backendConnectedRef.current) {
-        toast.add({
-          title: "Backend offline",
-          description: "Start FastAPI on port 4000 to transcribe & synthesize voice notes.",
-          type: "warning",
-        })
-        return null
-      }
+      // Show live typing indicator immediately while backend transcribes & replies
+      setAgentRunsByReservation((prev) => ({
+        ...prev,
+        [reservationId]: {
+          active: true,
+          steps: [],
+          streamingText: "",
+          streamingMessageId: undefined,
+          completedStepsByMessageId: prev[reservationId]?.completedStepsByMessageId ?? {},
+        },
+      }))
+
       try {
         const res = await postVoiceNote(reservationId, audioBlob, options)
+        if (!backendConnectedRef.current) {
+          backendConnectedRef.current = true
+          setBackendConnected(true)
+          setSseReconnectNonce((n) => n + 1)
+        }
         if (res.guestMessage) {
           upsertMessageIntoConversations(
             { ...res.guestMessage, reservationResourceId: res.guestMessage.reservationResourceId ?? reservationId },
@@ -2067,12 +2122,40 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
         })
         return res
       } catch (err) {
-        toast.add({
-          title: "Voice note failed",
-          description: err instanceof Error ? err.message : "Unable to send voice note.",
-          type: "error",
-        })
+        const msg = err instanceof Error ? err.message : "Unable to send voice note."
+        const isNetworkError =
+          /failed to fetch|networkerror|load failed|econnrefused|502|503|504/i.test(msg)
+        if (isNetworkError) {
+          backendConnectedRef.current = false
+          setBackendConnected(false)
+          toast.add({
+            title: "Backend offline",
+            description: "Start FastAPI on port 4000 to transcribe & synthesize voice notes.",
+            type: "warning",
+          })
+        } else {
+          toast.add({
+            title: "Voice note failed",
+            description: msg,
+            type: "error",
+          })
+        }
         return null
+      } finally {
+        setAgentRunsByReservation((prev) => {
+          const cur = prev[reservationId]
+          if (!cur) return prev
+          return {
+            ...prev,
+            [reservationId]: {
+              ...cur,
+              active: false,
+              steps: [],
+              streamingText: "",
+              streamingMessageId: undefined,
+            },
+          }
+        })
       }
     },
     [upsertCaseRecord, upsertMessageIntoConversations]
@@ -2493,9 +2576,18 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
   )
 
   const addCaseComment = React.useCallback(
-    (caseId: string, body: string, author = "Lena Richter") => {
+    (
+      caseId: string,
+      body: string,
+      author = "Lena Richter",
+      options?: {
+        attachments?: CaseProofAttachment[]
+        role?: "technician" | "cleaner" | "admin"
+      }
+    ) => {
       const trimmed = body.trim()
-      if (!trimmed) return
+      const attachments = options?.attachments ?? []
+      if (!trimmed && attachments.length === 0) return
       applyCaseTransform(caseId, (cs) => ({
         ...cs,
         timeline: [
@@ -2505,13 +2597,79 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
             at: "Just now",
             actor: author,
             kind: "comment",
-            text: trimmed,
+            text:
+              trimmed ||
+              `Attached ${attachments.length} ${attachments.length === 1 ? "proof item" : "proof items"}.`,
+            role: options?.role,
+            attachments: attachments.length > 0 ? attachments : undefined,
           },
         ],
       }))
       toast.add({
-        title: "Comment added",
-        description: `Internal note posted on ${caseId}.`,
+        title: attachments.length > 0 ? "Proof & comment logged" : "Comment added",
+        description:
+          attachments.length > 0
+            ? `Synced ${attachments.length} proof ${attachments.length === 1 ? "file" : "files"} to ${caseId}.`
+            : `Internal note posted on ${caseId}.`,
+        type: "success",
+      })
+    },
+    [applyCaseTransform]
+  )
+
+  const addJobComment = React.useCallback(
+    (
+      jobId: number,
+      body: string,
+      author = "Field Partner",
+      options?: {
+        attachments?: CaseProofAttachment[]
+        role?: "technician" | "cleaner" | "admin"
+      }
+    ) => {
+      const trimmed = body.trim()
+      const attachments = options?.attachments ?? []
+      if (!trimmed && attachments.length === 0) return
+      const entry = {
+        id: `tl-job-cmt-${Date.now()}`,
+        at: "Just now",
+        actor: author,
+        kind: "comment" as const,
+        text:
+          trimmed ||
+          `Attached ${attachments.length} ${attachments.length === 1 ? "proof item" : "proof items"}.`,
+        role: options?.role,
+        attachments: attachments.length > 0 ? attachments : undefined,
+      }
+      const targetJob = jobsRef.current.find((j) => j.jobId === jobId)
+      const nextJobs = jobsRef.current.map((j) =>
+        j.jobId === jobId ? { ...j, proofLogs: [...(j.proofLogs ?? []), entry] } : j
+      )
+      jobsRef.current = nextJobs
+      setJobs(nextJobs)
+      const updated = nextJobs.find((j) => j.jobId === jobId)
+      if (updated) {
+        mutateOpsOverlay((ov) => ({
+          ...ov,
+          jobsById: { ...(ov.jobsById ?? {}), [String(jobId)]: updated },
+        }))
+      }
+      // Also sync to any open linked case for the same unit so Admins immediately see vendor proof!
+      if (targetJob) {
+        const linkedCase = casesRef.current.find(
+          (cs) => cs.status !== "resolved" && cs.unitResourceIds.includes(targetJob.unitResourceId)
+        )
+        if (linkedCase) {
+          applyCaseTransform(linkedCase.id, (cs) => ({
+            ...cs,
+            timeline: [...cs.timeline, { ...entry, id: `${entry.id}-${linkedCase.id}` }],
+          }))
+        }
+      }
+      toast.add({
+        title: attachments.length > 0 ? "Proof logged to job" : "Note posted",
+        description: `Job #${jobId} updated and synced to Operations.`,
+        type: "success",
       })
     },
     [applyCaseTransform]
@@ -3070,6 +3228,7 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       updateCasePriority,
       updateCaseDetails,
       addCaseComment,
+      addJobComment,
       reassignCaseTeam,
       toggleCaseTask,
       addCaseTask,
@@ -3126,6 +3285,7 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       updateCasePriority,
       updateCaseDetails,
       addCaseComment,
+      addJobComment,
       reassignCaseTeam,
       toggleCaseTask,
       addCaseTask,
