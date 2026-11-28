@@ -42,11 +42,11 @@ CHANGE_TOOLS = (
     "pay_out",
     # Promises
     "make_promise",
-    # Playbook
-    "start_playbook",
-    "advance_step",
-    "switch_playbook",
+    # Playbook and rules (model cannot start, advance or switch a playbook; code does — section 10)
+    "propose_rule",
     "propose_playbook_change",
+    "playbook_does_not_fit",
+    "finish_turn",
     # Scheduling
     "schedule_task",
     "reschedule_next_run",

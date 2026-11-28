@@ -21,8 +21,13 @@ from sqlalchemy.dialects.postgresql import insert
 from app.db.models import llm_cache
 from app.llm import gemini
 from app.llm.types import ModelOutput, ModelUnavailable, Prompt, ToolCall
+from app.tracing import trace_generation
 
 OfflineFn = Callable[[], Awaitable[ModelOutput]]
+
+
+class CacheMissError(ModelUnavailable):
+    """Raised in ``LLM_CACHE_MODE=replay`` when a recorded response is missing (section 14)."""
 
 
 class Router:
@@ -51,29 +56,51 @@ class Router:
         *,
         tools: list[Any] | None = None,
         schema: type[BaseModel] | None = None,
+        force_tool: bool = False,
         offline: OfflineFn | None = None,
         session_id: int = 0,
         case_id: int = 0,
         purpose: str = "turn",
+        lane: str = "",
         use_cache: bool = True,
     ) -> ModelOutput:
+        cache_mode = getattr(self.settings, "llm_cache_mode", "record")
         tried: list[str] = []
         for t in self.tiers_from(tier):
             model = self.model_for(t)
             assert model is not None
             for attempt in range(2):  # one retry, then one tier up (section 8)
                 try:
-                    out = await self._call(t, model, prompt, tools, schema, use_cache)
+                    out = await self._call(
+                        t,
+                        model,
+                        prompt,
+                        tools,
+                        schema,
+                        force_tool,
+                        use_cache,
+                        cache_mode,
+                        purpose=purpose,
+                        metadata={
+                            "tier": t,
+                            "attempt": attempt + 1,
+                            "case_id": case_id,
+                            "session_id": session_id,
+                            "lane": lane,
+                        },
+                    )
+                except CacheMissError:
+                    raise  # in replay mode, a cache miss fails the run immediately (section 14)
                 except Exception as exc:  # provider errors vary; the harness falls back
                     tried.append(f"{model}:{type(exc).__name__}")
                     continue
-                self._log(out, session_id, case_id, purpose, attempt)
+                self._log(out, session_id, case_id, purpose, attempt, lane=lane)
                 return out
         if offline is not None:
             started = time.monotonic()
             out = await offline()
             out.offline = True
-            self._log(out, session_id, case_id, purpose, 0, started)
+            self._log(out, session_id, case_id, purpose, 0, started, lane=lane)
             return out
         raise ModelUnavailable(", ".join(tried) or "no model configured")
 
@@ -84,8 +111,14 @@ class Router:
         prompt: Prompt,
         tools: list[Any] | None,
         schema: type[BaseModel] | None,
+        force_tool: bool,
         use_cache: bool,
+        cache_mode: str,
+        *,
+        purpose: str,
+        metadata: dict[str, Any],
     ) -> ModelOutput:
+        seed = getattr(self.settings, "llm_seed", 42)
         key = hashlib.sha256(
             json.dumps(
                 {
@@ -93,27 +126,39 @@ class Router:
                     "prompt": prompt.key_material(),
                     "tools": [t.name for t in tools or []],
                     "schema": schema.__name__ if schema else None,
+                    "force_tool": force_tool,
+                    "seed": seed,
+                    "temperature": 0.0,
                 },
                 sort_keys=True,
                 default=str,
             ).encode()
         ).hexdigest()
         db = self.services.db
-        if use_cache:
+        if use_cache and cache_mode in ("record", "replay"):
             async with db.tx() as tx:
                 hit = await tx.get(llm_cache, key)
             if hit:
                 return _from_cache(hit["response"], tier, schema)
-        started = time.monotonic()
+            if cache_mode == "replay":
+                raise CacheMissError(f"LLM cache miss in replay mode for {model} ({key[:12]})")
         api_key = self.settings.gemini_api_key.get_secret_value()
-        out = await gemini.generate(api_key, model, tier, prompt, tools, schema)
-        out.raw["_latency_ms"] = int((time.monotonic() - started) * 1000)
-        async with db.tx() as tx:
-            await tx.execute(
-                insert(llm_cache)
-                .values(organisation_id=tx.org, key=key, response=_to_cache(out))
-                .on_conflict_do_nothing()
+        tracer = getattr(self.services, "langfuse", None)
+        with trace_generation(tracer, f"llm.{purpose}", model, metadata=metadata) as generation:
+            started = time.monotonic()
+            out = await gemini.generate(
+                api_key, model, tier, prompt, tools, schema, force_tool=force_tool, seed=seed
             )
+            if generation is not None:
+                generation.update(usage_details={"input": out.tokens_in, "output": out.tokens_out})
+        out.raw["_latency_ms"] = int((time.monotonic() - started) * 1000)
+        if use_cache and cache_mode == "record":
+            async with db.tx() as tx:
+                await tx.execute(
+                    insert(llm_cache)
+                    .values(organisation_id=tx.org, key=key, response=_to_cache(out))
+                    .on_conflict_do_nothing()
+                )
         return out
 
     def _log(
@@ -124,6 +169,8 @@ class Router:
         purpose: str,
         retries: int,
         started: float | None = None,
+        *,
+        lane: str = "",
     ) -> None:
         latency = out.raw.get("_latency_ms") or (
             int((time.monotonic() - started) * 1000) if started else 0
@@ -139,6 +186,8 @@ class Router:
                 "at": self.services.now(),
                 "tier": 0 if out.offline else out.tier,
                 "model": out.model,
+                "seed": getattr(self.settings, "llm_seed", 42),
+                "lane": lane,
                 "purpose": purpose,
                 "tokens_in": out.tokens_in,
                 "tokens_out": out.tokens_out,

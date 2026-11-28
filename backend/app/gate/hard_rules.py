@@ -8,14 +8,13 @@ import re
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from app.db.models import facts, faults, holds, reservations, tickets, units
 from app.db.session import Tx
 from app.ingest.redact import HANDLE_RE
+from app.timeutil import DEFAULT_ZONE as BERLIN
 from app.tools.registry import ToolCtx
 
-BERLIN = ZoneInfo("Europe/Berlin")
 LIVE = ("booked", "confirmed", "pre_checkin", "during_stay")
 BUILDING_SYSTEMS = re.compile(
     r"boiler room|central heating|zentralheizung|umwälzpumpe|building heating|hot water of the building"

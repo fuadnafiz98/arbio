@@ -217,6 +217,76 @@ async def tier_effect(tx: Tx, fb: Row, situation_type: str | None) -> dict[str, 
     return {"kind": "tier_up", "situation_type": situation_type, "corrections": corrections}
 
 
+async def rule_effects(
+    tx: Tx,
+    services: Any,
+    fb: Row,
+    decision: Row,
+    need: Row | None,
+    situation_type: str | None,
+) -> list[dict[str, Any]]:
+    """Feedback effects on playbook rules and rank rules (plan sections 15 & 23)."""
+    from app.rules import learn
+    from app.rules import store as rule_store
+
+    out: list[dict[str, Any]] = []
+    reason = fb["reason"]
+    note = fb["note"] or reason
+
+    if reason == "wrong_rule":
+        fired_ids = list(decision["rule_ids"] or [])
+        if fired_ids:
+            to_retire = await rule_store.record_override(tx, fired_ids)
+            out.append({"kind": "rule_override", "rule_ids": fired_ids})
+            if to_retire:
+                out.append({"kind": "rule_retirement_proposed", "rule_ids": to_retire})
+
+    if reason == "wrong_rank":
+        draft = await learn.propose_rule(
+            tx,
+            services,
+            playbook_id=None,
+            step=None,
+            reason="wrong_rank",
+            note=note,
+            evidence_decision_ids=[int(decision["id"])],
+            created_by="agent",
+        )
+        if draft is not None:
+            out.append(
+                {
+                    "kind": "rank_rule_draft",
+                    "rule_id": draft["id"],
+                    "backtest": draft["backtest"],
+                }
+            )
+        return out
+
+    if situation_type and reason in ("wrong_rule", "wrong_message", "wrong_step", "wrong_team", "wrong_vendor"):
+        step = need["step_id"] if need and "step_id" in need else None
+        draft = await learn.propose_rule(
+            tx,
+            services,
+            playbook_id=situation_type,
+            step=step,
+            reason=reason,
+            note=note,
+            evidence_decision_ids=[int(decision["id"])],
+            created_by="agent",
+            tool=decision["tool"],
+        )
+        if draft is not None:
+            out.append(
+                {
+                    "kind": "rule_draft",
+                    "rule_id": draft["id"],
+                    "playbook_id": draft["playbook_id"],
+                    "backtest": draft["backtest"],
+                }
+            )
+    return out
+
+
 async def apply(
     tx: Tx, services: Any, fb: Row, decision: Row, *, team: str | None
 ) -> list[dict[str, Any]]:
@@ -226,6 +296,7 @@ async def apply(
     if case:
         out.append(case)
     out += await playbook_effects(tx, services, fb, decision, need, situation_type, team)
+    out += await rule_effects(tx, services, fb, decision, need, situation_type)
     perm = await permission_effect(tx, services, fb, decision, situation_type)
     if perm:
         out.append(perm)

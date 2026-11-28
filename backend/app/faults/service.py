@@ -8,7 +8,6 @@ changes a shared estimate; a guest's report is a ``claimed`` fact.
 
 from datetime import date, datetime, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import sqlalchemy as sa
 
@@ -17,8 +16,8 @@ from app.db.session import Row, Tx
 from app.events.envelope import internal
 from app.events.queue import enqueue
 from app.events.stream import Audience
+from app.timeutil import DEFAULT_ZONE as BERLIN
 
-BERLIN = ZoneInfo("Europe/Berlin")
 LIVE = ("booked", "confirmed", "pre_checkin", "during_stay")
 
 
@@ -63,6 +62,19 @@ async def open_fault(
     if existing:
         return existing, False
     now = services.now()
+    # Pin a playbook and ruleset_seq on the fault so it runs through the same loop as a need (section 8).
+    from app.playbooks import store as pb_store
+    from app.rules import store as rule_store
+
+    pb_key = {
+        "lock_battery": "lock_battery_low",
+        "double_booking": "double_booking_move",
+    }.get(family or "") or ("planned_change" if kind in ("planned_work", "access_change") else "building_outage")
+    got = await pb_store.active(tx, pb_key)
+    pb_id = got[1].id if got else None
+    pb_ver_id = got[0]["id"] if got else None
+    first_step = got[1].steps[0].step_id(0) if got and got[1].steps else None
+    seq = await rule_store.current_seq(tx)
     row = await tx.insert(
         faults,
         {
@@ -80,13 +92,20 @@ async def open_fault(
             "effective_to": effective_to,
             "source_ref": source_ref,
             "goal_key": goal_key,
+            "playbook_id": pb_id,
+            "playbook_version_id": pb_ver_id,
+            "ruleset_seq": seq,
+            "step": first_step,
+            "lane": "constrained",
             "created_at": now,
             "updated_at": now,
         },
     )
     from app.agent.session import ensure
+    from app.ranking.score import rank_fault
 
     await ensure(tx, "fault", row["id"])
+    await rank_fault(tx, services, row["id"])
     services.bus.publish(
         "case.updated", row["id"], f"fault opened: {symptom}", now, Audience(), fault=True
     )

@@ -1,7 +1,15 @@
 {
-  "_note": "Placeholders until Arbio confirms them (plan section 7). Minutes.",
+  "_note": "Placeholders until Arbio confirms them (plan sections 7 and 11). Minutes.",
   "timezone": "Europe/Berlin",
   "shift_hours": {"from": "07:00", "to": "23:00"},
+  "quiet_hours": {"from": "22:00", "to": "07:00"},
+  "bands": {
+    "1": {"first_reply_minutes": 2, "update_every_minutes": 10, "any_hour": true},
+    "2": {"first_reply_minutes": 10, "update_every_minutes": null, "any_hour": true},
+    "3": {"first_reply_minutes": 10, "update_every_minutes": 60, "any_hour": true},
+    "4": {"first_reply_minutes": 30, "update_every_minutes": null, "any_hour": false, "outside_shift_reply_at": "07:00"},
+    "5": {"first_reply_minutes": 240, "update_every_minutes": null, "any_hour": false, "working_hours": {"from": "09:00", "to": "18:00", "weekdays": [1, 2, 3, 4, 5]}}
+  },
   "priorities": {
     "critical": {"first_reply_minutes": 2, "update_every_minutes": 10, "any_hour": true},
     "during_stay": {"first_reply_minutes": 10, "update_every_minutes": 60, "any_hour": true},

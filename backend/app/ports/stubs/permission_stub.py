@@ -5,7 +5,6 @@ from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from app.ports.permission import (
     Approver,
@@ -14,8 +13,7 @@ from app.ports.permission import (
     PermissionAnswer,
     PropertyRules,
 )
-
-BERLIN = ZoneInfo("Europe/Berlin")
+from app.timeutil import DEFAULT_ZONE as BERLIN
 
 
 def _holds(when: dict[str, Any], ctx: dict[str, Any]) -> bool:

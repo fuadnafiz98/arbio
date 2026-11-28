@@ -43,6 +43,8 @@ async def test_health_contract(configured, monkeypatch, depth, analytics, enable
     monkeypatch.setattr(main, "_restore_clock", AsyncMock())
     db_probe = AsyncMock(return_value=depth)
     monkeypatch.setattr(main, "queue_depth", db_probe)
+    wait_probe = AsyncMock(return_value=1.5 if depth else 0.0)
+    monkeypatch.setattr(main, "oldest_event_wait", wait_probe)
     clickhouse_probe = AsyncMock(return_value=analytics)
     monkeypatch.setattr(main, "clickhouse_ready", clickhouse_probe)
     clickhouse = ("ok" if analytics else "unavailable") if enabled else "disabled"
@@ -61,6 +63,9 @@ async def test_health_contract(configured, monkeypatch, depth, analytics, enable
                 "clickhouse": clickhouse,
                 "clock_mode": "simulated",
                 "queue_depth": depth,
+                "oldest_event_wait_seconds": None if depth is None else (1.5 if depth > 0 else 0.0),
+                "workers": {"live": 3, "background": 1},
+                "llm_cache_mode": "record",
                 "ports": {"auth": "stub", "permission": "stub", "notification": "stub"},
             }
     assert db_probe.await_args.args[1] == Settings().organisation_id

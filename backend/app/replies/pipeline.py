@@ -8,12 +8,13 @@ as ``needs_staff``. In ``assist`` mode (a person is in charge) it becomes a sugg
 reply on the assist panel and is never sent.
 """
 
+from datetime import datetime, time, timedelta
 from typing import Any
 
 from sqlalchemy.dialects.postgresql import insert
 
-from app.cases.service import note_reply
-from app.db.models import assist_items, messages, needs, reply_drafts
+from app.cases.service import note_reply, response_times
+from app.db.models import assist_items, cases, messages, needs, reply_drafts
 from app.db.session import Row, Tx
 from app.events.stream import Audience
 from app.ingest.credentials import known_values
@@ -22,8 +23,55 @@ from app.replies import critic as critic_mod
 from app.replies import draft as draft_mod
 from app.replies.brief import Brief
 from app.replies.checks import blocking_failed, code_checks, failed
+from app.timeutil import DEFAULT_TZ, combine_local, to_local, tz_for_unit
 
 AGENT_SENDER = "Arbio assistant (automated)"
+COSTLY_FLAGS = {"health", "legal", "money", "review_threat", "danger"}
+
+
+def quiet_hours_release_at(
+    services: Any,
+    now: datetime,
+    tz_name: str = DEFAULT_TZ,
+    *,
+    band: int = 3,
+    last_guest_message_at: datetime | None = None,
+    unsolicited: bool = False,
+) -> datetime | None:
+    """Hold unsolicited messages between 22:00 and 07:00 local time until 07:00 (section 11).
+
+    Goes out at once if band == 1 or if the guest wrote in the last 30 minutes.
+    """
+    if not unsolicited or band == 1:
+        return None
+    if last_guest_message_at is not None and (now - last_guest_message_at) <= timedelta(minutes=30):
+        return None
+    cfg = response_times(services).get("quiet_hours") or {"from": "22:00", "to": "07:00"}
+    q_from = time.fromisoformat(cfg.get("from", "22:00"))
+    q_to = time.fromisoformat(cfg.get("to", "07:00"))
+    local = to_local(now, tz_name)
+    lt = local.time()
+    in_quiet = (lt >= q_from or lt < q_to) if q_from > q_to else (q_from <= lt < q_to)
+    if not in_quiet:
+        return None
+    release_day = local.date() + timedelta(days=1) if lt >= q_from else local.date()
+    return combine_local(release_day, q_to, tz_name)
+
+
+def _needs_pre_send_critic(
+    case: Row | None, lane: str | None, checks: list[dict[str, Any]], brief: Brief
+) -> bool:
+    """Run critic before sending only where a mistake is costly (section 19)."""
+    if brief.sensitive or lane == "open":
+        return True
+    if failed(checks) or any(c.get("unparsed") for c in checks):
+        return True
+    if case is not None:
+        if int(case.get("rank_band") or 3) == 1:
+            return True
+        if set(case["flags"] or []) & COSTLY_FLAGS:
+            return True
+    return False
 
 
 async def previous_texts(tx: Tx, conversation: Row | None, limit: int = 10) -> list[str]:
@@ -117,6 +165,7 @@ async def run_pipeline(
     event_id: int | None = None,
     conversation: Row | None = None,
     sender_name: str = AGENT_SENDER,
+    lane: str | None = None,
 ) -> dict[str, Any]:
     existing = await tx.first(tx.select(reply_drafts, reply_drafts.c.idem_key == idem_key))
     if existing:
@@ -130,13 +179,7 @@ async def run_pipeline(
     earlier = await previous_texts(tx, conv)
     known = await known_values(tx, services.vault)
     situation = await _situation(tx, brief, case)
-
-    async def check(text: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        checks = code_checks(text, brief, known_values=known, previous_texts=earlier)
-        verdict = await critic_mod.critique(
-            services, text, brief, checks, case_id=case_id, session_id=session_id
-        )
-        return checks, verdict
+    tz_name = await tz_for_unit(tx, case["unit_id"]) if case and case["unit_id"] else DEFAULT_TZ
 
     draft = await draft_mod.write(
         tx,
@@ -147,9 +190,18 @@ async def run_pipeline(
         previous_texts=earlier,
         situation_type=situation,
     )
-    checks, verdict = await check(draft.text)
+    checks = code_checks(draft.text, brief, known_values=known, previous_texts=earlier)
+    pre_critic = _needs_pre_send_critic(case, lane, checks, brief)
+    if pre_critic:
+        verdict = await critic_mod.critique(
+            services, draft.text, brief, checks, case_id=case_id, session_id=session_id
+        )
+    else:
+        verdict = {"score": 1.0, "notes": [], "deferred": True}
     rewritten = False
-    if not blocking_failed(checks) and (failed(checks) or verdict["score"] < critic_mod.BAR):
+    if not blocking_failed(checks) and (
+        failed(checks) or (pre_critic and verdict["score"] < critic_mod.BAR)
+    ):
         feedback = [f"{c['name']}: {c['detail']}" for c in failed(checks)] + verdict["notes"]
         draft = await draft_mod.write(
             tx,
@@ -162,18 +214,44 @@ async def run_pipeline(
             previous=draft,
             situation_type=situation,
         )
-        checks, verdict = await check(draft.text)
+        checks = code_checks(draft.text, brief, known_values=known, previous_texts=earlier)
+        verdict = await critic_mod.critique(
+            services, draft.text, brief, checks, case_id=case_id, session_id=session_id
+        )
         rewritten = True
     verdict = {**verdict, "rewritten": rewritten}
 
+    # Section 8 step 11 & section 20: re-read cases.mode under a row lock right before sending.
+    # If a person took over while the turn was running, convert the reply to a suggestion!
+    effective_mode = mode
+    locked_case = case
+    if case_id is not None and mode == "agent":
+        locked_case = await tx.first(tx.select(cases, cases.c.id == case_id).with_for_update())
+        if locked_case is not None and locked_case["mode"] == "person":
+            effective_mode = "assist"
+
     if blocking_failed(checks):
         status = "blocked"
-    elif mode == "assist":
+    elif effective_mode == "assist":
         status = "suggested"
     elif failed(checks) or brief.sensitive or conv is None:
         status = "needs_staff"
     else:
         status = "sent"
+
+    scheduled_for = None
+    if status == "sent" and brief.audience == "guest":
+        unsolicited = brief.kind in ("update", "follow_up")
+        band = int((locked_case["rank_band"] if locked_case and "rank_band" in locked_case else None) or 3)
+        last_in = locked_case["last_guest_message_at"] if locked_case else None
+        scheduled_for = quiet_hours_release_at(
+            services,
+            now,
+            tz_name,
+            band=band,
+            last_guest_message_at=last_in,
+            unsolicited=unsolicited,
+        )
 
     stmt = (
         insert(reply_drafts)
@@ -221,13 +299,21 @@ async def run_pipeline(
             reply_draft_id=draft_id,
             event_id=event_id,
             idem_key=idem_key,
+            scheduled_for=scheduled_for,
         )
         message_id = int(msg["id"])
+        # For non-costly replies, score with the critic after sending and record to reply_log (section 19).
+        if not pre_critic:
+            post_verdict = await critic_mod.critique(
+                services, draft.text, brief, checks, case_id=case_id, session_id=session_id
+            )
+            verdict = {**post_verdict, "rewritten": rewritten, "post_send": True}
         await tx.set(
             reply_drafts,
             draft_id,
             status="sent",
             final=draft.text,
+            critic=verdict,
             sent_by="agent",
             message_id=message_id,
             sent_at=now,

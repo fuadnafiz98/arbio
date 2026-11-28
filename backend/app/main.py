@@ -10,7 +10,15 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.api.deps import error_response
 from app.api.router import api_router
-from app.health import ClickHouseStatus, Health, PortModes, clickhouse_ready, queue_depth
+from app.health import (
+    ClickHouseStatus,
+    Health,
+    PortModes,
+    WorkerCounts,
+    clickhouse_ready,
+    oldest_event_wait,
+    queue_depth,
+)
 from app.settings import Settings
 from app.tracing import langfuse_client, trace_operation
 
@@ -38,7 +46,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from app.voice.calls import Calls
 
     settings = Settings()
-    engine = create_async_engine(settings.async_database_url, pool_pre_ping=True)
+    engine = create_async_engine(
+        settings.async_database_url,
+        pool_pre_ping=True,
+        connect_args={"server_settings": {"timezone": "UTC"}},
+    )
     load_all()
     background: asyncio.Task | None = None
     try:
@@ -109,6 +121,11 @@ async def health(request: Request, response: Response) -> Health:
             queue_depth(state.database, settings.organisation_id),
             _clickhouse_status(state.http, settings),
         )
+        wait_s = (
+            await oldest_event_wait(state.database, settings.organisation_id, state.services.now())
+            if depth is not None and depth > 0
+            else (0.0 if depth == 0 else None)
+        )
         ready = depth is not None and analytics != "unavailable"
         if not ready:
             response.status_code = 503
@@ -117,7 +134,12 @@ async def health(request: Request, response: Response) -> Health:
             db="ok" if depth is not None else "unavailable",
             clickhouse=analytics,
             queue_depth=depth,
+            oldest_event_wait_seconds=wait_s,
+            workers=WorkerCounts(
+                live=settings.workers_live, background=settings.workers_background
+            ),
             clock_mode="simulated" if settings.sim_mode else "real",
+            llm_cache_mode=settings.llm_cache_mode,
             ports=PortModes(
                 auth=settings.port_mode("auth"),
                 permission=settings.port_mode("permission"),

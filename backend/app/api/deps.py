@@ -62,7 +62,11 @@ def jsonable(row: Any) -> Any:
         return {k: jsonable(row[k]) for k in row.keys()}
     if isinstance(row, list | tuple):
         return [jsonable(v) for v in row]
-    if isinstance(row, datetime | date | time):
+    if isinstance(row, datetime):
+        from app.timeutil import format_utc
+
+        return format_utc(row)
+    if isinstance(row, date | time):
         return row.isoformat()
     if isinstance(row, Decimal):
         return float(row)

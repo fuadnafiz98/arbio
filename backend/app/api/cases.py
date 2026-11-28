@@ -111,6 +111,10 @@ def _case_head(case: Row) -> dict[str, Any]:
         "title": case["title"],
         "status": case["status"],
         "priority": case["priority"],
+        "rank_band": case["rank_band"],
+        "rank_score": case["rank_score"],
+        "rank_reasons": list(case["rank_reasons"] or []),
+        "ranked_at": _iso(case["ranked_at"]),
         "mode": case["mode"],
         "behind_person": case["behind_person_name"] or case["behind_person"],
         "behind_person_sub": case["behind_person"],
@@ -157,6 +161,8 @@ async def list_cases(
     _: AdminClaims,
     status: str | None = None,
     priority: str | None = None,
+    rank_band: int | None = None,
+    mode: str | None = None,
     team: str | None = None,
     unit: str | None = None,
     q: str | None = None,
@@ -169,6 +175,10 @@ async def list_cases(
             stmt = stmt.where(cases.c.status == status)
         if priority:
             stmt = stmt.where(cases.c.priority == priority)
+        if rank_band is not None:
+            stmt = stmt.where(cases.c.rank_band == rank_band)
+        if mode:
+            stmt = stmt.where(cases.c.mode == mode)
         if unit:
             stmt = stmt.where(cases.c.unit_id == unit)
         rows = await tx.all(stmt)
@@ -227,6 +237,9 @@ async def list_cases(
                 "reservation_id": c["reservation_id"],
                 "status": c["status"],
                 "priority": c["priority"],
+                "rank_band": c["rank_band"],
+                "rank_score": c["rank_score"],
+                "rank_reasons": list(c["rank_reasons"] or []),
                 "mode": c["mode"],
                 "open_needs": len(c_needs),
                 "waiting_on": list(dict.fromkeys(waiting)),
@@ -235,13 +248,14 @@ async def list_cases(
                 "overdue": c["overdue"],
                 "stuck": c["stuck"],
                 "updated_at": c["updated_at"],
-                "_rank": c["priority_rank"],
+                "_created": c["created_at"],
             }
         )
     far = datetime.max.replace(tzinfo=services.now().tzinfo)
-    items.sort(key=lambda i: (i["_rank"], i["next_deadline_at"] or far, -i["id"]))
+    # Section 7: ordered by band ASC, score DESC, older case first, then lower id.
+    items.sort(key=lambda i: (i["rank_band"], -i["rank_score"], i["_created"] or far, i["id"]))
     for i in items:
-        i.pop("_rank")
+        i.pop("_created")
     return page(jsonable(items), limit, cursor)
 
 
@@ -310,7 +324,9 @@ async def get_case(case_id: int, services: Svc, _: AdminClaims) -> dict[str, Any
                     "status": n["status"],
                     "playbook": n["playbook_id"],
                     "playbook_version": versions.get(n["playbook_version_id"]),
-                    "step": n["step"],
+                    "ruleset_seq": n["ruleset_seq"],
+                    "step": n["step_id"] or n["step"],
+                    "lane": n["lane"],
                     "waiting_on": n["waiting_on"],
                     "proof": n["proof"],
                     "proof_seen": n["proof_seen"],
@@ -538,6 +554,12 @@ def _fault_summary(f: Row, n_impacts: int = 0, session_id: int | None = None) ->
         "effective_from": f["effective_from"],
         "effective_to": f["effective_to"],
         "source_ref": f["source_ref"],
+        "playbook_id": f["playbook_id"],
+        "step": f["step"],
+        "lane": f["lane"],
+        "rank_band": f["rank_band"],
+        "rank_score": f["rank_score"],
+        "rank_reasons": list(f["rank_reasons"] or []),
         "impacts": n_impacts,
         "session_id": session_id,
         "created_at": f["created_at"],
@@ -572,7 +594,9 @@ async def list_faults(
             stmt = stmt.where(faults.c.status == status)
         if scope_id:
             stmt = stmt.where(faults.c.scope_id == scope_id)
-        rows = await tx.all(stmt.order_by(faults.c.updated_at.desc(), faults.c.id.desc()))
+        rows = await tx.all(
+            stmt.order_by(faults.c.rank_band.asc(), faults.c.rank_score.desc(), faults.c.id.asc())
+        )
         ids = [r["id"] for r in rows]
         counts = {
             r["fault_id"]: r["n"]
@@ -994,3 +1018,64 @@ async def dismiss(
         "assist.updated", case_id, f"{item['kind']} dismissed", now, Audience(), case_id=case_id
     )
     return {"status": "dismissed", "id": item_id}
+
+
+@router.post("/cases/{case_id}/assist/{item_id}/run")
+async def run_proposed_action(
+    case_id: int,
+    item_id: int,
+    services: Svc,
+    claims: AdminClaims,
+) -> dict[str, Any]:
+    """Run a proposed-action card through the gate as the caller (plan sections 20 & 24.7)."""
+    from app.gate import gate
+    from app.tools.registry import ToolCtx, ToolError, registry
+
+    now = services.now()
+    async with services.db.tx() as tx:
+        case = await _case(tx, case_id)
+        item = await tx.first(
+            tx.select(assist_items, assist_items.c.id == item_id).with_for_update()
+        )
+        if item is None or item["case_id"] != case_id or item["kind"] != "proposed_action":
+            raise ApiError(404, "not_found", "No such proposed action on this case")
+        if item["dismissed_at"] is not None or item["used_at"] is not None:
+            raise ApiError(409, "stale_action", "This proposed action was already run or dismissed")
+        body = dict(item["body"] or {})
+        tool_name = body.get("tool")
+        raw_args = dict(body.get("args") or {})
+        if not tool_name:
+            raise ApiError(409, "stale_action", "Proposed action has no tool")
+        # Check freshness before running.
+        stale = await gate.check_resume_freshness(
+            tx, services, tool_name, raw_args, {"reservation_id": case["reservation_id"]}
+        )
+        if stale:
+            await tx.set(assist_items, item_id, dismissed_at=now, dismiss_reason=f"stale: {stale}")
+            raise ApiError(409, "stale_action", stale)
+        session = await ensure(tx, "case", case_id)
+    try:
+        tool = registry.get(tool_name)
+        args = registry.validate(tool_name, raw_args)
+    except ToolError as exc:
+        raise ApiError(409, "stale_action", str(exc)) from exc
+
+    ctx = ToolCtx(
+        services=services,
+        session=session,
+        case=case,
+        mode="agent",  # caller explicitly runs the action as themselves
+        actor=claims.actor(),
+    )
+    verdict = await gate.submit(ctx, tool, args, idem=f"assist_run:{case_id}:{item_id}")
+    async with services.db.tx() as tx:
+        await tx.set(assist_items, item_id, used_at=now)
+        await tx.execute(
+            tx.update(cases, cases.c.id == case_id).values(
+                staff_actions=cases.c.staff_actions + 1, updated_at=now
+            )
+        )
+    services.bus.publish(
+        "assist.updated", case_id, f"ran proposed action {tool_name}", now, Audience(), case_id=case_id
+    )
+    return jsonable({"item_id": item_id, "tool": tool_name, **verdict.as_tool_result()})

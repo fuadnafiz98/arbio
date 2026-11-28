@@ -1,9 +1,13 @@
 from pathlib import Path
-from unittest.mock import MagicMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from app import tracing
+from app.llm import gemini
+from app.llm.router import Router
+from app.llm.types import ModelOutput, Prompt, Turn
 from app.replay import situations
 from app.settings import Settings
 
@@ -58,6 +62,44 @@ def test_optional_tracing_creates_no_client(monkeypatch, enabled, secret):
     with tracing.langfuse_client(Settings(_env_file=None)) as client:
         assert client is None
     sdk.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_router_traces_each_provider_attempt_with_usage_and_sanitized_errors(monkeypatch):
+    settings = Settings(_env_file=None, gemini_api_key="test-key", llm_cache_mode="off")
+    tracer = MagicMock()
+    failed, succeeded = MagicMock(), MagicMock()
+    tracer.start_observation.side_effect = [failed, succeeded]
+    request = AsyncMock(
+        side_effect=[
+            ValueError("private guest message"),
+            ModelOutput("private reply", [], settings.llm_tier1_model, 1, 30, 10),
+        ]
+    )
+    monkeypatch.setattr(gemini, "generate", request)
+    router = Router(SimpleNamespace(settings=settings, langfuse=tracer, db=None, analytics=None))
+
+    out = await router.ask(
+        1,
+        Prompt(system="Answer the guest.", turns=[Turn(role="user", text="private guest message")]),
+        purpose="split",
+        session_id=14,
+        case_id=23,
+    )
+
+    assert out.tokens_in == 30
+    assert request.await_count == 2
+    for attempt, call in enumerate(tracer.start_observation.call_args_list, 1):
+        assert call.kwargs == {
+            "name": "llm.split",
+            "as_type": "generation",
+            "model": settings.llm_tier1_model,
+            "metadata": {"tier": 1, "attempt": attempt, "session_id": 14, "case_id": 23, "lane": ""},
+        }
+    failed.update.assert_called_once_with(level="ERROR", status_message="ValueError")
+    succeeded.update.assert_called_once_with(usage_details={"input": 30, "output": 10})
+    failed.end.assert_called_once_with()
+    succeeded.end.assert_called_once_with()
 
 
 def test_replay_traces_counts_and_hides_error_inputs(tmp_path, monkeypatch):

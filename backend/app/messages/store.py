@@ -113,7 +113,10 @@ async def send_outbound(
     modality: str | None = None,
     event_id: int | None = None,
     scheduled_for: datetime | None = None,
+    deliver_after: datetime | None = None,
+    decision_id: int | None = None,
 ) -> Row:
+    is_future_scheduled = scheduled_for is not None and scheduled_for > at
     stmt = (
         insert(messages)
         .values(
@@ -133,7 +136,7 @@ async def send_outbound(
             modality=modality,
             event_id=event_id,
             scheduled_for=scheduled_for,
-            delivery_status="queued",
+            delivery_status="scheduled" if is_future_scheduled else "queued",
             idem_key=idem_key,
         )
         .on_conflict_do_nothing(index_elements=["idem_key"])
@@ -144,6 +147,10 @@ async def send_outbound(
         existing = await tx.first(tx.select(messages, messages.c.idem_key == idem_key))
         assert existing is not None
         return existing
+    if is_future_scheduled:
+        # Quiet-hours or future scheduled messages are released by dispatcher.release_scheduled when due.
+        tx.after_commit(lambda: _publish(services, row, conversation))
+        return row
     handles = sorted(set(m.group(0) for m in HANDLE_RE.finditer(text)))
     body = {
         "message_id": row["id"],
@@ -167,6 +174,8 @@ async def send_outbound(
             port="notification",
             operation="send",
             body=body,
+            deliver_after=deliver_after,
+            decision_id=decision_id,
             message_id=row["id"],
         )
         .on_conflict_do_nothing(index_elements=["idem_key"])

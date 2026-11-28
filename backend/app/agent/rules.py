@@ -9,7 +9,6 @@ who is owed a reply gets one, a next wake is scheduled, stuck cases go to a pers
 import re
 from datetime import datetime, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import sqlalchemy as sa
 
@@ -38,9 +37,9 @@ from app.faults import service as fault_service
 from app.playbooks import store as playbook_store
 from app.playbooks.schema import Proof
 from app.routing.devices import record_proof
+from app.timeutil import DEFAULT_ZONE as BERLIN
 from app.tools.registry import ToolCtx
 
-BERLIN = ZoneInfo("Europe/Berlin")
 CONFIRMS = re.compile(
     r"it is back|it'?s back|works now|working now|it works|we are in\b|we'?re in\b|i am in\b|i'?m in\b|got in|"
     r"funktioniert( wieder)?|geht wieder|wir sind drin|thank you,? (that|it) worked|solved|resolved",
@@ -107,6 +106,106 @@ async def _expire_offers(tx: Tx, ctx: ToolCtx) -> int:
     return n
 
 
+async def _reoffer_declined_ticket(tx: Tx, ctx: ToolCtx, ticket_id: int) -> bool:
+    """Code reaction (sections 17 & 18): on decline or expiry, offer to the next vendor with no model call.
+
+    An emergency-rate candidate becomes a choice decision. After two failed offers or with no
+    candidate left, the ticket stays open with the PM team behind the case.
+    """
+    from app.gate.hard_rules import stay_live_at
+    from app.tickets import decisions as decision_tickets
+    from app.tickets import service as ticket_service
+    from app.vendors import match as vendor_match
+    from app.vendors import store as vendor_store
+
+    t = await tx.get(tickets, ticket_id)
+    if t is None or t["type"] != "job" or t["status"] != "open" or not t["trade"] or not t["unit_id"]:
+        return False
+    excluded = list(t["excluded_vendor_ids"] or [])
+    if len(excluded) >= 2:
+        # After two failed offers, leave with Property Management (section 18).
+        return True
+    now = ctx.now()
+    window_start = t["planned_at"] or now
+    window_end = window_start + timedelta(hours=8)
+    found = await vendor_match.find_vendors(
+        tx,
+        trade=t["trade"],
+        skills=list(t["skills"] or []),
+        unit_id=t["unit_id"],
+        window_from=window_start,
+        window_to=window_end,
+        exclude_vendor_ids=excluded,
+    )
+    candidates = found.get("candidates") or []
+    if not candidates:
+        return True
+
+    # Hard rule 2: if flat is occupied at window_start and no entry consent exists, ask guest first.
+    stay = await stay_live_at(tx, t["unit_id"], window_start)
+    if stay is not None:
+        # Leave to guest consent flow (re-offer into occupied flat waits for guest's yes).
+        return False
+
+    top = candidates[0]
+    avail = top.get("availability") or {}
+    if avail.get("mode") == "emergency" and avail.get("callout_eur"):
+        team = await vendor_store.pm_team_for_unit(tx, ctx.services, t["unit_id"])
+        await decision_tickets.request(
+            tx,
+            ctx.services,
+            kind="choice",
+            title=f"Approve emergency call-out for {t['title']}",
+            approver_type="team",
+            approver_ref=team,
+            question=f"Offer {t['title']} to {top['name']} at {avail['callout_eur']} EUR call-out?",
+            why="Next vendor is only available at an emergency rate.",
+            options=[
+                {
+                    "id": "now",
+                    "label": f"{top['name']} now ({avail['callout_eur']} EUR call-out)",
+                    "amount_eur": avail["callout_eur"],
+                    "args": {"vendor_id": top["vendor_id"]},
+                },
+                {
+                    "id": "regular",
+                    "label": f"{top['name']} at next regular slot ({avail.get('next_regular')})",
+                    "args": {"vendor_id": top["vendor_id"], "planned_at": avail.get("next_regular")},
+                },
+            ],
+            case_ids=list(t["case_ids"] or ([t["case_id"]] if t["case_id"] else [])),
+            fault_id=t["fault_id"],
+            need_id=t["need_id"],
+            unit_id=t["unit_id"],
+            reservation_id=t["reservation_id"],
+        )
+        return True
+
+    answer_by = now + timedelta(minutes=30)
+    await ticket_service.transition(
+        tx,
+        ctx.services,
+        t,
+        "offered",
+        by="engine",
+        owner_type="vendor",
+        owner_ref=str(top["vendor_id"]),
+        vendor_reason="next_candidate_after_decline",
+        offer_count=int(t["offer_count"] or 0) + 1,
+        answer_by=answer_by,
+        candidates=candidates[:5],
+    )
+    await ticket_service.add_update(
+        tx,
+        t["id"],
+        by="engine",
+        kind="change",
+        body={"offered_to_vendor_id": top["vendor_id"], "reason": "auto_next_candidate"},
+        at=now,
+    )
+    return True
+
+
 async def apply_without_model(
     ctx: ToolCtx, batch: list[Row], resumed: list[dict[str, Any]]
 ) -> bool:
@@ -117,6 +216,21 @@ async def apply_without_model(
         async with services.db.tx() as tx:
             if await _expire_offers(tx, ctx):
                 return True  # the expiry is a ticket update; the next turn re-plans
+    if kinds <= {"ticket_update"} and not resumed:
+        handled_all = True
+        saw_decline = False
+        async with services.db.tx() as tx:
+            for e in batch:
+                refs = e["refs"] or {}
+                what = refs.get("what")
+                if what in ("declined", "expired") and refs.get("ticket_id"):
+                    saw_decline = True
+                    if not await _reoffer_declined_ticket(tx, ctx, int(refs["ticket_id"])):
+                        handled_all = False
+                elif what not in {"created", "note", "guest_left"}:
+                    handled_all = False
+        if saw_decline and handled_all:
+            return True
     async with services.db.tx() as tx:
         if ctx.case:
             if kinds <= {"feedback"}:
@@ -351,6 +465,10 @@ async def end_of_turn(ctx: ToolCtx, budget: Any, *, changed: bool) -> None:
                 if proof and proof.satisfied(seen):
                     await tx.set(needs, need["id"], status="met", closed_at=now, waiting_on=None)
                     await playbook_store.count(tx, need["playbook_version_id"], "met")
+                    if ctx.rule_ids:
+                        from app.rules import store as rule_store
+
+                        await rule_store.record_met(tx, ctx.rule_ids)
                     await tx.insert(
                         precedents,
                         {
@@ -411,6 +529,10 @@ async def end_of_turn(ctx: ToolCtx, budget: Any, *, changed: bool) -> None:
                 "need_id": ctx.need["id"] if ctx.need else None,
                 "actor": "agent",
                 "decided": f"turn: {budget.used_calls} tool calls",
+                "lane": ctx.lane,
+                "rule_ids": list(ctx.rule_ids or []),
+                "snapshot": ctx.snapshot,
+                "snapshot_hash": ctx.snapshot_hash,
                 "verdict": "turn",
                 "context_items": ctx.context_items,
                 "situation_type": ctx.situation_type,

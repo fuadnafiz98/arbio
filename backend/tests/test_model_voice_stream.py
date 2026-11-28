@@ -29,7 +29,7 @@ async def test_the_harness_runs_a_models_tool_calls_through_the_gate(app_client,
     services.settings.llm_tier2_model = "gemini-tier-2"
     prompts = []
 
-    async def scripted(api_key, model, tier, prompt, tools, schema):
+    async def scripted(api_key, model, tier, prompt, tools, schema, *, force_tool, seed):
         prompts.append((model, prompt, tools, schema))
         if schema is not None:  # the split step
             data = schema.model_validate(
@@ -61,7 +61,7 @@ async def test_the_harness_runs_a_models_tool_calls_through_the_gate(app_client,
             }
             return ModelOutput(
                 text=None,
-                tool_calls=[ToolCall("get_stay", {}), ToolCall("message_guest", {"brief": brief})],
+                tool_calls=[ToolCall("message_guest", {"brief": brief})],
                 model=model,
                 tier=tier,
                 tokens_in=900,
@@ -92,7 +92,8 @@ async def test_the_harness_runs_a_models_tool_calls_through_the_gate(app_client,
     assert steps and cached >= 2
     model, prompt, tools, _ = next(p for p in prompts if p[3] is None and p[0] == "gemini-tier-2")
     assert any(t.text and "<guest_message>" in t.text for t in prompt.turns)  # delimited data
-    assert {"message_guest", "open_tickets", "get_stay"} <= {t.name for t in tools}
+    assert {"message_guest", "finish_turn"} <= {t.name for t in tools}
+    assert "open_tickets" not in {t.name for t in tools}
     assert any(r["model"] == "gemini-tier-2" for r in services.analytics.history["llm_calls"])
 
 

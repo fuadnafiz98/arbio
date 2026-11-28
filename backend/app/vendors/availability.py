@@ -15,14 +15,13 @@ Availability in the store is a lead, not a booking: the vendor confirms by accep
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import sqlalchemy as sa
 
 from app.db.models import tickets, vendor_hours, vendor_services, vendor_time_off, vendor_workers
 from app.db.session import Row, Tx
+from app.timeutil import DEFAULT_ZONE as LOCAL
 
-LOCAL = ZoneInfo("Europe/Berlin")
 LOOKAHEAD = timedelta(days=21)
 BUSY_STATUSES = ("offered", "accepted")
 _MIN = datetime.min.replace(tzinfo=UTC)

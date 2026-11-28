@@ -7,7 +7,9 @@ so those rank first; an unpaid overlap is still reported, lower.
 from datetime import date, datetime
 from typing import Any
 
-from app.db.models import reservations
+from app.db.models import holds, reservations
+from app.events.envelope import internal
+from app.events.queue import enqueue
 from app.scheduler.handlers.base import (
     BERLIN,
     LIVE,
@@ -83,6 +85,39 @@ async def run(services: Any, task: Any) -> dict[str, Any]:
                         "situation_type": "double_booking_move",
                     }
                     events += await emit_finding(tx, services, finding, refs)
+        # Also detect any live booking landing on an active hold (plan sections 11 & 21).
+        active_holds = await tx.all(tx.select(holds, holds.c.status == "active"))
+        for h in active_holds:
+            rng = h["nights"]
+            if rng is None or rng.lower is None or rng.upper is None:
+                continue
+            for r in by_unit.get(h["unit_id"], []):
+                if r["resource_id"] == h["for_reservation"]:
+                    continue
+                if r["arrival_date"] < rng.upper and r["departure_date"] > rng.lower:
+                    await tx.set(holds, h["id"], status="contested")
+                    if h["for_case"]:
+                        _, dup = await enqueue(
+                            tx,
+                            services,
+                            internal(
+                                "timer",
+                                services.now(),
+                                {
+                                    "case_id": h["for_case"],
+                                    "hold_id": h["id"],
+                                    "reservation_id": r["resource_id"],
+                                    "note": "hold contested by new booking",
+                                },
+                                f"Hold {h['id']} on {h['unit_id']} was contested by booking {r['resource_id']}; find another replacement.",
+                                dedupe=f"hold_contested:{h['id']}:{r['resource_id']}",
+                                queue="live",
+                            ),
+                        )
+                        if not dup:
+                            events += 1
+                    found += 1
+                    break
     return result(events, found)
 
 

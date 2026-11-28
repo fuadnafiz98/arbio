@@ -8,7 +8,6 @@ internal notes. ``GET /guest/access`` is the only endpoint that returns real cod
 import uuid
 from datetime import datetime
 from typing import Annotated, Any, Literal
-from zoneinfo import ZoneInfo
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, Query
@@ -38,9 +37,9 @@ from app.messages.store import add_inbound, conversation_for, guest_thread
 from app.services import Services
 from app.tickets.decisions import decide
 from app.tickets.service import TicketError
+from app.timeutil import DEFAULT_ZONE as BERLIN
 
 router = APIRouter(prefix="/guest", tags=["guest"])
-BERLIN = ZoneInfo("Europe/Berlin")
 
 GuestClaims = Annotated[Claims, Depends(GUEST)]
 Svc = Annotated[Services, Depends(get_services)]

@@ -68,10 +68,20 @@ async def release_scheduled(services: Any) -> int:
 
 
 async def dispatch_pending(services: Any, limit: int = 100) -> int:
+    import sqlalchemy as sa
+
     await release_scheduled(services)
+    now = services.now()
     async with services.db.tx() as tx:
         rows = await tx.all(
-            tx.select(outbound_calls, outbound_calls.c.status == "pending")
+            tx.select(
+                outbound_calls,
+                outbound_calls.c.status == "pending",
+                sa.or_(
+                    outbound_calls.c.deliver_after.is_(None),
+                    outbound_calls.c.deliver_after <= now,
+                ),
+            )
             .order_by(outbound_calls.c.id)
             .limit(limit)
         )

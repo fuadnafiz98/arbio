@@ -10,12 +10,11 @@ unconfirmed fact stated as true. The others send the draft back for one rewrite.
 import re
 from datetime import date, datetime, time, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from app.ingest.redact import HANDLE_RE, contains_credential
 from app.replies.brief import Brief
+from app.timeutil import DEFAULT_ZONE as BERLIN
 
-BERLIN = ZoneInfo("Europe/Berlin")
 MAX_CHARS = 900
 
 # Point keys that do not state a fact (an apology, a question, a promise to update).

@@ -18,6 +18,8 @@ Svc = Annotated[Services, Depends(get_services)]
 Reason = Literal[
     "wrong_playbook",
     "wrong_step",
+    "wrong_rule",
+    "wrong_rank",
     "wrong_team",
     "wrong_vendor",
     "wrong_message",

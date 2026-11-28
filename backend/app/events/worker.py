@@ -17,13 +17,13 @@ from app.events.stream import Audience
 log = logging.getLogger(__name__)
 
 
-async def process_one(services: Any) -> bool:
+async def process_one(services: Any, *, queue: str | None = None) -> bool:
     from app.agent.session import SessionBusy
     from app.agent.turn import run_turn
     from app.routing.pipeline import route
 
     async with services.db.tx() as tx:
-        ev = await claim_next(tx, services.now())
+        ev = await claim_next(tx, services.now(), queue=queue)
         if ev is None:
             return False
         burst = await claim_burst(tx, ev)
@@ -36,7 +36,13 @@ async def process_one(services: Any) -> bool:
         for target in routed.targets:
             try:
                 await run_turn(
-                    services, target.session_id, batch, mode=target.mode, note=target.note
+                    services,
+                    target.session_id,
+                    batch,
+                    mode=target.mode,
+                    note=target.note,
+                    observations=target.observations,
+                    confidence=target.confidence,
                 )
             except SessionBusy:
                 status = "queued"  # another worker holds the session; try again later
@@ -77,30 +83,68 @@ async def process_one(services: Any) -> bool:
     return True
 
 
-async def drain(services: Any, max_events: int = 2000) -> int:
-    """Process every due event, then deliver queued messages. Returns events processed."""
+async def drain(services: Any, max_events: int = 2000, *, queue: str | None = None) -> int:
+    """Process due events (live queue before background unless ``queue`` is specified), then dispatch."""
     n = 0
-    while n < max_events and await process_one(services):
-        n += 1
+    if queue is not None:
+        while n < max_events and await process_one(services, queue=queue):
+            n += 1
+    else:
+        # Live events are always drained before background findings (section 7),
+        # while keeping strict FIFO (at, id) within each queue.
+        while n < max_events:
+            if await process_one(services, queue="live"):
+                n += 1
+            elif await process_one(services, queue="background"):
+                n += 1
+            else:
+                break
     await dispatch_pending(services)
     return n
+
+
+async def _queue_worker(services: Any, queue: str, interval: float) -> None:
+    while True:
+        try:
+            if not await process_one(services, queue=queue):
+                try:
+                    await asyncio.wait_for(services.wake.wait(), timeout=interval)
+                except TimeoutError:
+                    pass
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Queue worker (%s) failed", queue)
+            await asyncio.sleep(interval)
 
 
 async def run_forever(services: Any, interval: float = 1.0) -> None:
     from app.scheduler.loop import tick
 
-    while True:
-        try:
-            services.wake.clear()
-            if not services.clock.simulated:
-                await tick(services)
-            await drain(services)
-            await services.analytics.flush()
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # keep the loop alive; the error is logged
-            log.exception("Background loop failed")
-        try:
-            await asyncio.wait_for(services.wake.wait(), timeout=interval)
-        except TimeoutError:
-            pass
+    live_n = getattr(services.settings, "workers_live", 3)
+    bg_n = getattr(services.settings, "workers_background", 1)
+    workers = [
+        asyncio.create_task(_queue_worker(services, "live", interval)) for _ in range(live_n)
+    ] + [
+        asyncio.create_task(_queue_worker(services, "background", interval)) for _ in range(bg_n)
+    ]
+    try:
+        while True:
+            try:
+                services.wake.clear()
+                if not services.clock.simulated:
+                    await tick(services)
+                await dispatch_pending(services)
+                await services.analytics.flush()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # keep the loop alive; the error is logged
+                log.exception("Background loop failed")
+            try:
+                await asyncio.wait_for(services.wake.wait(), timeout=interval)
+            except TimeoutError:
+                pass
+    finally:
+        for w in workers:
+            w.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)

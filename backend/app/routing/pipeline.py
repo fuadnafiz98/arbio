@@ -10,7 +10,6 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import sqlalchemy as sa
 
@@ -38,9 +37,9 @@ from app.faults import service as fault_service
 from app.messages.store import add_inbound, conversation_for
 from app.playbooks import store as playbook_store
 from app.routing.places import PlaceIndex
-from app.routing.split import NeedDraft, is_followup, split
+from app.routing.split import NeedDraft, is_followup, read_message
+from app.timeutil import DEFAULT_ZONE as BERLIN
 
-BERLIN = ZoneInfo("Europe/Berlin")
 LIVE = ("booked", "confirmed", "pre_checkin", "during_stay")
 
 
@@ -49,6 +48,8 @@ class Target:
     session_id: int
     mode: str = "agent"
     note: str | None = None
+    observations: dict[str, Any] = field(default_factory=dict)
+    confidence: float = 1.0
 
 
 @dataclass
@@ -56,9 +57,19 @@ class Routed:
     targets: list[Target] = field(default_factory=list)
     unlinked: bool = False
 
-    def add(self, session_id: int, mode: str = "agent", note: str | None = None) -> None:
+    def add(
+        self,
+        session_id: int,
+        mode: str = "agent",
+        note: str | None = None,
+        *,
+        observations: dict[str, Any] | None = None,
+        confidence: float = 1.0,
+    ) -> None:
         if not any(t.session_id == session_id for t in self.targets):
-            self.targets.append(Target(session_id, mode, note))
+            self.targets.append(
+                Target(session_id, mode, note, dict(observations or {}), confidence)
+            )
 
 
 def _ref(ev: Row, *keys: str) -> Any:
@@ -69,9 +80,23 @@ def _ref(ev: Row, *keys: str) -> Any:
     return None
 
 
-async def _case_target(tx: Tx, routed: Routed, case: Row, note: str | None = None) -> None:
+async def _case_target(
+    tx: Tx,
+    routed: Routed,
+    case: Row,
+    note: str | None = None,
+    *,
+    observations: dict[str, Any] | None = None,
+    confidence: float = 1.0,
+) -> None:
     s = await ensure_session(tx, "case", case["id"])
-    routed.add(s["id"], "assist" if case["mode"] == "person" else "agent", note)
+    routed.add(
+        s["id"],
+        "assist" if case["mode"] == "person" else "agent",
+        note,
+        observations=observations,
+        confidence=confidence,
+    )
 
 
 async def _fault_target(tx: Tx, routed: Routed, fault_id: int, note: str | None = None) -> None:
@@ -171,6 +196,11 @@ async def attach_needs(
             tx, "default_unknown"
         )
         version_row, body = got  # type: ignore[misc]
+        from app.rules import store as rule_store
+
+        seq = await rule_store.current_seq(tx)
+        first_step_id = body.steps[0].step_id(0) if body.steps else "step_0"
+        initial_lane = "open" if body.id == "default_unknown" else "constrained"
         need = await tx.insert(
             needs,
             {
@@ -180,6 +210,9 @@ async def attach_needs(
                 "flags": d.flags,
                 "playbook_id": body.id,
                 "playbook_version_id": version_row["id"],
+                "ruleset_seq": seq,
+                "step_id": first_step_id,
+                "lane": initial_lane,
                 "proof": body.proof.model_dump(exclude_none=True),
                 "hypothesis": d.thing,
                 "source_event_id": ev["id"],
@@ -308,7 +341,13 @@ async def _route_guest_message(tx: Tx, services: Any, batch: list[Row], routed: 
             idem_key=f"event:{b['id']}",
         )
     bodies = await playbook_store.bodies(tx)
-    drafts, language, flags = await split(services, text, bodies)
+    outcome = await read_message(services, text, bodies)
+    drafts, language, flags, observations = (
+        outcome.drafts,
+        outcome.language,
+        outcome.flags,
+        outcome.observations,
+    )
     if (
         is_followup(text.lower())
         and drafts
@@ -332,12 +371,22 @@ async def _route_guest_message(tx: Tx, services: Any, batch: list[Row], routed: 
     if {"health", "legal"} & set(flags) and case["mode"] == "agent" and "danger" not in flags:
         values["flags"] = sorted(set(values["flags"]) | {"person_leads"})
     case = await tx.set(cases, case["id"], **values)
+    # Step 3: Danger screen runs before any lane is chosen (section 7).
     if "danger" in flags:
-        from app.agent.handover import emergency
+        from app.routing.danger import screen_danger
 
-        case = await emergency(tx, services, case, text)
+        sess = await ensure_session(tx, "case", case["id"])
+        case = await screen_danger(tx, services, case, text, event_id=ev["id"], session_id=sess["id"])
+    else:
+        # Step 5: Rank the case and its linked tickets and faults (section 7).
+        from app.ranking.score import rank_linked
+
+        await rank_linked(tx, services, case_id=case["id"], observations=observations)
+        case = await tx.get(cases, case["id"]) or case
     services.bus.publish("case.updated", case["id"], "guest wrote", now, Audience())
-    await _case_target(tx, routed, case)
+    await _case_target(
+        tx, routed, case, observations=observations, confidence=outcome.min_confidence
+    )
 
 
 async def _route_voice_turn(tx: Tx, services: Any, batch: list[Row], routed: Routed) -> None:

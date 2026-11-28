@@ -57,6 +57,9 @@ async def _summary(
         "blocked_by": blocked_by,
         "goal_key": t["goal_key"],
         "vendor_reason": t["vendor_reason"],
+        "rank_band": t["rank_band"],
+        "rank_score": t["rank_score"],
+        "rank_reasons": list(t["rank_reasons"] or []),
         "source": t["source"],
         "updated_at": t["updated_at"],
     }
@@ -96,7 +99,12 @@ async def list_tickets(
         if unit:
             stmt = stmt.where(tickets.c.unit_id == unit)
         rows = await tx.all(
-            stmt.order_by(tickets.c.due_at.nulls_last(), tickets.c.id.desc()).limit(1000)
+            stmt.order_by(
+                tickets.c.rank_band.asc(),
+                tickets.c.rank_score.desc(),
+                tickets.c.due_at.nulls_last(),
+                tickets.c.id.desc(),
+            ).limit(1000)
         )
         unit_names = {u["resource_id"]: u["name"] for u in await tx.all(tx.select(units))}
         vendor_names = {v["id"]: v["name"] for v in await tx.all(tx.select(vendors))}

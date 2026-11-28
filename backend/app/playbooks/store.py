@@ -16,7 +16,8 @@ from app.db.session import Row, Tx
 from app.playbooks.schema import PlaybookBody, validate_body
 
 SEED_DIR = Path(__file__).parent / "seed"
-MOVES = {("draft", "trial"), ("trial", "active"), ("draft", "active")}
+# Plan section 15: draft -> active -> retired (the earlier trial stage is replaced by shadow rules).
+MOVES = {("draft", "active")}
 
 
 class PlaybookError(ValueError):
@@ -28,13 +29,21 @@ class PlaybookError(ValueError):
 async def seed_playbooks(tx: Tx) -> int:
     n = 0
     for path in sorted(SEED_DIR.glob("*.json")):
+        if path.name == "rules.seed.json":
+            continue
         body = json.loads(path.read_text())
         pb, errors = validate_body(body)
         if pb is None:
             raise PlaybookError([f"{path.name}: {e}" for e in errors])
         await tx.insert(
             playbooks,
-            {"id": pb.id, "title": pb.title, "scope": pb.scope, "owner_team": pb.owner_team},
+            {
+                "id": pb.id,
+                "title": pb.title,
+                "scope": pb.scope,
+                "owner_team": pb.owner_team,
+                "situation_types": pb.effective_situation_types(),
+            },
         )
         version = await tx.insert(
             playbook_versions,
@@ -51,6 +60,9 @@ async def seed_playbooks(tx: Tx) -> int:
             tx.update(playbooks, playbooks.c.id == pb.id).values(active_version_id=version["id"])
         )
         n += 1
+    from app.rules import store as rule_store
+
+    await rule_store.seed_rules(tx)
     return n
 
 
@@ -58,21 +70,28 @@ async def all_playbooks(tx: Tx) -> list[Row]:
     return await tx.all(tx.select(playbooks).order_by(playbooks.c.id))
 
 
-async def active(tx: Tx, playbook_id: str) -> tuple[Row, PlaybookBody] | None:
-    pb = await tx.first(tx.select(playbooks, playbooks.c.id == playbook_id))
+async def active(tx: Tx, playbook_or_situation: str) -> tuple[Row, PlaybookBody] | None:
+    pb = await tx.first(tx.select(playbooks, playbooks.c.id == playbook_or_situation))
+    if pb is None:
+        pb = await tx.first(
+            tx.select(playbooks, playbooks.c.situation_types.any(playbook_or_situation))
+        )
     if not pb or not pb["active_version_id"]:
         return None
-    # A version in trial is used for new needs instead of the active one (section 15).
-    trial = await tx.first(
-        tx.select(
-            playbook_versions,
-            playbook_versions.c.playbook_id == playbook_id,
-            playbook_versions.c.status == "trial",
-        ).order_by(playbook_versions.c.version.desc())
-    )
-    row = trial or await tx.get(playbook_versions, pb["active_version_id"])
+    row = await tx.get(playbook_versions, pb["active_version_id"])
     assert row is not None
     return row, PlaybookBody.model_validate(row["body"])
+
+
+async def active_situation_types(tx: Tx) -> list[str]:
+    """Union of situation_types across all active playbooks (plan section 15)."""
+    rows = await tx.all(tx.select(playbooks, playbooks.c.active_version_id.isnot(None)))
+    out: list[str] = []
+    for r in rows:
+        for st in (r["situation_types"] or [r["id"]]):
+            if st not in out:
+                out.append(st)
+    return out
 
 
 async def version(tx: Tx, version_id: int) -> tuple[Row, PlaybookBody] | None:
@@ -96,7 +115,14 @@ async def create_playbook(tx: Tx, body: dict[str, Any], *, created_by: str) -> R
     if await tx.first(tx.select(playbooks, playbooks.c.id == pb.id)):
         raise PlaybookError([f"playbook {pb.id} exists"])
     await tx.insert(
-        playbooks, {"id": pb.id, "title": pb.title, "scope": pb.scope, "owner_team": pb.owner_team}
+        playbooks,
+        {
+            "id": pb.id,
+            "title": pb.title,
+            "scope": pb.scope,
+            "owner_team": pb.owner_team,
+            "situation_types": pb.effective_situation_types(),
+        },
     )
     return await tx.insert(
         playbook_versions,

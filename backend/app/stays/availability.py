@@ -13,15 +13,14 @@ import math
 from collections.abc import Iterable
 from datetime import date, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import Range
 
 from app.db.models import facts, holds, properties, reservations, units
 from app.db.session import Row, Tx
+from app.timeutil import DEFAULT_ZONE as BERLIN
 
-BERLIN = ZoneInfo("Europe/Berlin")
 LIVE = ("booked", "confirmed", "pre_checkin", "during_stay")
 NEARBY_KM = 2.5
 SLEEPS = {"single": 1, "twin": 1, "bunk": 2, "double": 2, "queen": 2, "king": 2, "sofa_bed": 2}

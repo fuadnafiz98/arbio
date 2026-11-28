@@ -20,6 +20,7 @@
   "trade": "handyman",
   "steps": [
     {
+      "id": "battery_job",
       "goal": "Open a battery job for the next on-site visit, before the next arrival",
       "tools": [
         "find_vendors",
@@ -28,6 +29,7 @@
       "why": "A lock under 20 % can stop reaching the keypad at any time"
     },
     {
+      "id": "fact_check_keybox",
       "goal": "Ask the same visit to read the backup key box code",
       "tools": [
         "open_tickets"
@@ -39,6 +41,7 @@
       ]
     },
     {
+      "id": "recheck_lock",
       "goal": "Re-check the lock after the planned visit",
       "tools": [
         "reschedule_next_run",

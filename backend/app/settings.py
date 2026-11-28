@@ -53,9 +53,15 @@ class Settings(BaseSettings):
     llm_tier2_model: str | None = "gemini-4-neon"
     llm_tier3_model: str | None = "gemini-4-carbon"
     llm_enabled: bool = True
+    llm_cache_mode: Literal["off", "record", "replay"] = "record"
+    llm_seed: int = 42
+    classify_min_confidence: float = Field(default=0.6, ge=0.0, le=1.0)
     # The deterministic policy that answers when no model is configured. Off means
     # "the model is switched off": nothing is drafted and deadlines are left to the checks.
     offline_policy: bool = True
+
+    workers_live: int = Field(default=3, ge=1, le=32)
+    workers_background: int = Field(default=1, ge=1, le=16)
 
     gemini_live_model: str | None = "gemini-3.8-live"
     gemini_transcribe_model: str | None = "gemini-4-hydrogen"

@@ -11,6 +11,7 @@ from contextlib import AsyncExitStack
 from google.genai import types
 
 from app.services import Services
+from app.tracing import trace_generation
 from app.voice.models import client
 
 
@@ -20,12 +21,14 @@ class LiveBridge:
 
     async def __aenter__(self):
         self.stack = AsyncExitStack()
+        model = self.services.settings.gemini_live_model
+        self.stack.enter_context(trace_generation(self.services.langfuse, "llm.voice_live", model))
         try:
             async with asyncio.timeout(10):
                 api = await self.stack.enter_async_context(client(self.services))
                 self.session = await self.stack.enter_async_context(
                     api.live.connect(
-                        model=self.services.settings.gemini_live_model,
+                        model=model,
                         config=types.LiveConnectConfig(
                             response_modalities=["AUDIO"],
                             input_audio_transcription=types.AudioTranscriptionConfig(),
@@ -33,13 +36,13 @@ class LiveBridge:
                         ),
                     )
                 )
-        except BaseException:
-            await self.stack.aclose()
+        except BaseException as exc:
+            await self.stack.__aexit__(type(exc), exc, exc.__traceback__)
             raise
         return self
 
     async def __aexit__(self, *exc):
-        await self.stack.aclose()
+        await self.stack.__aexit__(*exc)
 
     async def send(self, pcm: bytes) -> None:
         await self.session.send_realtime_input(

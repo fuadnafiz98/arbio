@@ -41,6 +41,7 @@ events = sa.Table(
     sa.Column("organisation_id", sa.Uuid, nullable=False),
     sa.Column("at", TS, nullable=False),
     sa.Column("kind", sa.Text, nullable=False),
+    sa.Column("queue", sa.Text, nullable=False, server_default="live"),
     sa.Column("source", sa.Text, nullable=False),
     sa.Column("sender_type", sa.Text),
     sa.Column("refs", JSONB, nullable=False),
@@ -57,6 +58,14 @@ events = sa.Table(
     sa.UniqueConstraint("organisation_id", "dedupe_key", name="uq_events_org_dedupe"),
 )
 sa.Index("ix_events_queue", events.c.organisation_id, events.c.status, events.c.at, events.c.id)
+sa.Index(
+    "ix_events_queue_lane",
+    events.c.organisation_id,
+    events.c.queue,
+    events.c.status,
+    events.c.at,
+    events.c.id,
+)
 
 # --------------------------------------------------------------------------- pack mirror
 
@@ -70,6 +79,7 @@ properties = sa.Table(
     sa.Column("parent_pms_id", sa.Text),
     sa.Column("name", sa.Text),
     sa.Column("city", sa.Text),
+    sa.Column("timezone", sa.Text, nullable=False, server_default="Europe/Berlin"),
     sa.Column("postcode", sa.Text),
     sa.Column("lat", sa.Float),
     sa.Column("lon", sa.Float),
@@ -216,6 +226,10 @@ cases = sa.Table(
     sa.Column("status", sa.Text, nullable=False, server_default="open"),
     sa.Column("priority", sa.Text, nullable=False, server_default="normal"),
     sa.Column("priority_rank", sa.Integer, nullable=False, server_default="50"),
+    sa.Column("rank_band", sa.Integer, nullable=False, server_default="3"),
+    sa.Column("rank_score", sa.Integer, nullable=False, server_default="0"),
+    sa.Column("rank_reasons", JSONB, nullable=False, server_default="[]"),
+    sa.Column("ranked_at", TS),
     sa.Column("mode", sa.Text, nullable=False, server_default="agent"),
     sa.Column("behind_person", sa.Text),
     sa.Column("behind_person_name", sa.Text),
@@ -246,7 +260,11 @@ needs = sa.Table(
     sa.Column("flags", ARRAY(sa.Text), nullable=False, server_default="{}"),
     sa.Column("playbook_id", sa.Text),
     sa.Column("playbook_version_id", sa.BigInteger),
+    sa.Column("ruleset_seq", sa.Integer, nullable=False, server_default="0"),
     sa.Column("step", sa.Integer, nullable=False, server_default="0"),
+    sa.Column("step_id", sa.Text),
+    sa.Column("step_turns", sa.Integer, nullable=False, server_default="0"),
+    sa.Column("lane", sa.Text, nullable=False, server_default="constrained"),
     sa.Column("hypothesis", sa.Text),
     sa.Column("changes_if", sa.Text),
     sa.Column("proof", JSONB),
@@ -280,6 +298,15 @@ faults = sa.Table(
     sa.Column("effective_from", TS),
     sa.Column("effective_to", TS),
     sa.Column("cost_eur", sa.Numeric(10, 2)),
+    sa.Column("playbook_id", sa.Text),
+    sa.Column("playbook_version_id", sa.BigInteger),
+    sa.Column("ruleset_seq", sa.Integer, nullable=False, server_default="0"),
+    sa.Column("step", sa.Text),
+    sa.Column("step_turns", sa.Integer, nullable=False, server_default="0"),
+    sa.Column("lane", sa.Text, nullable=False, server_default="constrained"),
+    sa.Column("rank_band", sa.Integer, nullable=False, server_default="3"),
+    sa.Column("rank_score", sa.Integer, nullable=False, server_default="0"),
+    sa.Column("rank_reasons", JSONB, nullable=False, server_default="[]"),
     sa.Column("status", sa.Text, nullable=False, server_default="open"),
     sa.Column("source_ref", sa.Text),
     sa.Column("goal_key", sa.Text),
@@ -451,6 +478,10 @@ decisions = sa.Table(
     sa.Column("tool", sa.Text),
     sa.Column("args", JSONB),
     sa.Column("decided", sa.Text, nullable=False),
+    sa.Column("lane", sa.Text),
+    sa.Column("rule_ids", ARRAY(sa.BigInteger), nullable=False, server_default="{}"),
+    sa.Column("snapshot", JSONB),
+    sa.Column("snapshot_hash", sa.Text),
     sa.Column("verdict", sa.Text),
     sa.Column("level", sa.Text),
     sa.Column("policy_version", sa.Text),
@@ -603,6 +634,9 @@ tickets = sa.Table(
     sa.Column("decided_by", sa.Text),
     sa.Column("decided_at", TS),
     sa.Column("case_ids", ARRAY(sa.BigInteger), nullable=False, server_default="{}"),
+    sa.Column("rank_band", sa.Integer, nullable=False, server_default="3"),
+    sa.Column("rank_score", sa.Integer, nullable=False, server_default="0"),
+    sa.Column("rank_reasons", JSONB, nullable=False, server_default="[]"),
     sa.Column("status", sa.Text, nullable=False, server_default="open"),
     sa.Column("source", sa.Text, nullable=False, server_default="engine"),
     sa.Column("seen_by_owner_at", TS),
@@ -849,6 +883,8 @@ outbound_calls = sa.Table(
     sa.Column("operation", sa.Text, nullable=False),
     sa.Column("body", JSONB, nullable=False),
     sa.Column("status", sa.Text, nullable=False, server_default="pending"),
+    sa.Column("deliver_after", TS),
+    sa.Column("decision_id", sa.BigInteger),
     sa.Column("attempts", sa.Integer, nullable=False, server_default="0"),
     sa.Column("response", JSONB),
     sa.Column("message_id", sa.BigInteger),
@@ -1008,6 +1044,7 @@ playbooks = sa.Table(
     sa.Column("title", sa.Text, nullable=False),
     sa.Column("scope", sa.Text, nullable=False),
     sa.Column("owner_team", sa.Text, nullable=False),
+    sa.Column("situation_types", ARRAY(sa.Text), nullable=False, server_default="{}"),
     sa.Column("active_version_id", sa.BigInteger),
 )
 
@@ -1032,6 +1069,40 @@ playbook_versions = sa.Table(
     sa.UniqueConstraint("organisation_id", "playbook_id", "version", name="uq_playbook_version"),
 )
 
+playbook_rules = sa.Table(
+    "playbook_rules",
+    metadata,
+    _id(),
+    _org(),
+    sa.Column("playbook_id", sa.Text, index=True),
+    sa.Column("step", sa.Text),
+    sa.Column("kind", sa.Text, nullable=False),
+    sa.Column("priority", sa.Integer, nullable=False, server_default="50"),
+    sa.Column("when", JSONB, nullable=False, server_default="{}"),
+    sa.Column("then", JSONB, nullable=False, server_default="{}"),
+    sa.Column("why", sa.Text, nullable=False, server_default=""),
+    sa.Column("status", sa.Text, nullable=False, server_default="draft"),
+    sa.Column("created_by", sa.Text, nullable=False, server_default="seed"),
+    sa.Column("evidence", JSONB, nullable=False, server_default="[]"),
+    sa.Column("backtest", JSONB),
+    sa.Column("approved_by", sa.Text),
+    sa.Column("active_from_seq", sa.Integer),
+    sa.Column("retired_at_seq", sa.Integer),
+    sa.Column("fired", sa.Integer, nullable=False, server_default="0"),
+    sa.Column("met_after", sa.Integer, nullable=False, server_default="0"),
+    sa.Column("overridden", sa.Integer, nullable=False, server_default="0"),
+    sa.Column("shadow_agree", sa.Integer, nullable=False, server_default="0"),
+    sa.Column("shadow_disagree", sa.Integer, nullable=False, server_default="0"),
+    _created(),
+)
+
+ruleset_meta = sa.Table(
+    "ruleset_meta",
+    metadata,
+    sa.Column("organisation_id", sa.Uuid, primary_key=True),
+    sa.Column("seq", sa.Integer, nullable=False, server_default="0"),
+)
+
 # --------------------------------------------------------------------------- scheduler
 
 scheduled_tasks = sa.Table(
@@ -1044,6 +1115,7 @@ scheduled_tasks = sa.Table(
     sa.Column("params", JSONB, nullable=False, server_default="{}"),
     sa.Column("schedule_kind", sa.Text, nullable=False),
     sa.Column("schedule_value", sa.Text, nullable=False),
+    sa.Column("schedule_tz", sa.Text, nullable=False, server_default="Europe/Berlin"),
     sa.Column("next_run_at", TS),
     sa.Column("override_next_run_at", TS),
     sa.Column("override_reason", sa.Text),
@@ -1107,6 +1179,8 @@ ENGINE_TABLES = (
     knowledge_fixes,
     playbooks,
     playbook_versions,
+    playbook_rules,
+    ruleset_meta,
     scheduled_tasks,
     task_runs,
     knowledge_chunks,

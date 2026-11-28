@@ -8,7 +8,6 @@ straight into the vault and is not echoed back.
 import re
 from datetime import date
 from typing import Annotated, Any, Literal
-from zoneinfo import ZoneInfo
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, Query
@@ -42,9 +41,9 @@ from app.ingest.redact import ATTRIBUTES, Scope, make_handle, parse_handle
 from app.retrieval import index as chunk_index
 from app.services import Services
 from app.stays.availability import LIVE
+from app.timeutil import DEFAULT_ZONE as BERLIN
 
 router = APIRouter(tags=["facts"])
-BERLIN = ZoneInfo("Europe/Berlin")
 
 AdminClaims = Annotated[Claims, Depends(ADMIN)]
 Svc = Annotated[Services, Depends(get_services)]
@@ -166,6 +165,14 @@ async def list_facts(
         chunk = page(rows, limit, cursor)
         items = [await fact_view(tx, f, today) for f in chunk["items"]]
     return jsonable({"items": items, "next_cursor": chunk["next_cursor"]})
+
+
+@router.get("/facts/vocabulary")
+async def facts_vocabulary(claims: AdminClaims) -> dict:
+    """The core facts a rule may use (plan section 24.10)."""
+    from app.rules.vocabulary import vocabulary_list
+
+    return {"items": vocabulary_list()}
 
 
 @router.get("/facts/{fact_id}")

@@ -58,6 +58,12 @@ class ToolCtx:
     context_items: list[dict[str, Any]] = field(default_factory=list)
     resumed_ticket: Row | None = None
     turn_messages: list[int] = field(default_factory=list)
+    lane: str | None = None
+    rule_ids: list[int] = field(default_factory=list)
+    snapshot: dict[str, Any] | None = None
+    snapshot_hash: str | None = None
+    staged_reply: Any = None
+    marked_not_fit: bool = False
 
     @property
     def session_id(self) -> int:
@@ -129,12 +135,25 @@ class Registry:
             )
             raise ToolError(f"Invalid arguments for {name}: {problems}") from exc
 
-    def for_session(self, mode: str = "agent", subject_type: str = "case") -> list[Tool]:
-        """In person mode the conversation is read-only; back-office tools still run."""
+    def for_session(
+        self,
+        mode: str = "agent",
+        subject_type: str = "case",
+        *,
+        lane: str | None = None,
+        step_tools: list[str] | None = None,
+        forbidden: set[str] | None = None,
+    ) -> list[Tool]:
+        """In person mode the conversation is read-only; constrained lane offers only step tools."""
         tools = list(self.tools.values())
         if mode == "assist":
             guest_facing = {"message_guest", "ask_clarifying_question", "send_credential"}
             tools = [t for t in tools if t.name not in guest_facing]
+        if lane == "constrained" and step_tools is not None:
+            allowed = set(step_tools) | {"finish_turn", "playbook_does_not_fit"}
+            tools = [t for t in tools if t.name in allowed]
+        if forbidden:
+            tools = [t for t in tools if t.name not in forbidden]
         return tools
 
     def missing(self) -> set[str]:

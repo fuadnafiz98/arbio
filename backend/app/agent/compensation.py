@@ -3,8 +3,10 @@
 A threat of a bad review does not change the amount: this function never sees it.
 """
 
+import json
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 WORDS = {
@@ -19,19 +21,29 @@ WORDS = {
     "drei": 3,
 }
 
-# Share of the nightly rate per affected night, by what was lost.
-SEVERITY = {
-    "heating": 1.0,
-    "boiler": 1.0,
-    "hot_water": 0.5,
-    "pests": 1.0,
-    "mould": 0.5,
-    "internet": 0.25,
-    "dirty_flat": 0.25,
-    "washing_machine": 0.15,
-    "door": 0.5,
-    "other": 0.2,
-}
+_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "compensation.json"
+
+
+def _load_severity() -> dict[str, float]:
+    if _CONFIG_PATH.exists():
+        data = json.loads(_CONFIG_PATH.read_text())
+        return {k: float(v) for k, v in (data.get("severity_shares") or {}).items()}
+    return {
+        "heating": 1.0,
+        "boiler": 1.0,
+        "hot_water": 0.5,
+        "pests": 1.0,
+        "mould": 0.5,
+        "internet": 0.25,
+        "dirty_flat": 0.25,
+        "washing_machine": 0.15,
+        "door": 0.5,
+        "other": 0.2,
+    }
+
+
+# Share of the nightly rate per affected night, by what was lost (loaded from config/compensation.json).
+SEVERITY = _load_severity()
 
 
 @dataclass

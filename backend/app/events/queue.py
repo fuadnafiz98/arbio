@@ -13,7 +13,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from app.db.models import events
 from app.db.session import Row, Tx
-from app.events.envelope import EventIn
+from app.events.envelope import EventIn, queue_for
 from app.ingest.redact import Scope
 
 
@@ -54,6 +54,7 @@ async def enqueue(tx: Tx, services: Any, ev: EventIn) -> tuple[int, bool]:
             organisation_id=tx.org,
             at=at,
             kind=ev.kind,
+            queue=queue_for(ev),
             source=ev.source,
             sender_type=ev.sender_type,
             by_name=ev.by,
@@ -88,10 +89,13 @@ async def enqueue(tx: Tx, services: Any, ev: EventIn) -> tuple[int, bool]:
     return new_id, False
 
 
-async def claim_next(tx: Tx, now: Any) -> Row | None:
-    """Take the oldest due event, skipping rows another worker holds."""
+async def claim_next(tx: Tx, now: Any, *, queue: str | None = None) -> Row | None:
+    """Take the oldest due event in ``queue`` (FIFO by at, id), skipping locked rows."""
+    where = [events.c.status == "queued", events.c.at <= now]
+    if queue is not None:
+        where.append(events.c.queue == queue)
     stmt = (
-        tx.select(events, events.c.status == "queued", events.c.at <= now)
+        tx.select(events, *where)
         .order_by(events.c.at, events.c.id)
         .limit(1)
         .with_for_update(skip_locked=True)

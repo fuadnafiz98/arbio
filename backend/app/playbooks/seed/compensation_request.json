@@ -24,6 +24,7 @@
   ],
   "steps": [
     {
+      "id": "acknowledge_with_time",
       "goal": "Answer the guest now with when they will have a decision",
       "tools": [
         "message_guest",
@@ -32,6 +33,7 @@
       "why": "An old promise is the worst kind of silence"
     },
     {
+      "id": "propose_compensation",
       "goal": "Request a decision on the amount",
       "tools": [
         "request_money_decision"
@@ -42,6 +44,7 @@
       "why": "Spend needs someone who may grant it"
     },
     {
+      "id": "pay_and_inform",
       "goal": "Pay what was granted and tell the guest",
       "tools": [
         "pay_out",

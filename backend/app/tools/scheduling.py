@@ -9,7 +9,6 @@ check. Every change stores the reason the model gave.
 import re
 from datetime import datetime, time, timedelta
 from typing import Any, Literal
-from zoneinfo import ZoneInfo
 
 import sqlalchemy as sa
 from pydantic import BaseModel, Field
@@ -17,9 +16,9 @@ from pydantic import BaseModel, Field
 from app.db.models import scheduled_tasks
 from app.db.session import Row, Tx
 from app.scheduler.loop import cron_next, effective, next_run, parse_duration
+from app.timeutil import DEFAULT_ZONE as BERLIN
 from app.tools.registry import ToolCtx, ToolError, registry
 
-BERLIN = ZoneInfo("Europe/Berlin")
 MAX_OPEN_TASKS = 10
 MIN_INTERVAL = timedelta(minutes=5)
 AGENT_HANDLERS = ("wake_session", "agent_check")

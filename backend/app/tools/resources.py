@@ -2,7 +2,6 @@
 
 from datetime import date, datetime, time
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel
 
@@ -10,9 +9,8 @@ from app.db.models import access_codes, conversations, locks, messages, reservat
 from app.db.session import Tx
 from app.gate.coordinator import HoldConflict, place_hold, release
 from app.ingest.redact import make_handle
+from app.timeutil import DEFAULT_ZONE as BERLIN
 from app.tools.registry import ToolCtx, ToolError, registry
-
-BERLIN = ZoneInfo("Europe/Berlin")
 
 
 class HoldUnit(BaseModel):

@@ -10,7 +10,6 @@ from datetime import datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import sqlalchemy as sa
 
@@ -22,9 +21,9 @@ from app.events.worker import drain
 from app.replay import conditions, world
 from app.replay.situations import ScheduledEvent, Timeline, read_timeline
 from app.scheduler.loop import tick
+from app.timeutil import DEFAULT_ZONE as BERLIN
 
 MAX_STEPS = 5000
-BERLIN = ZoneInfo("Europe/Berlin")
 
 
 def _local(value: datetime) -> str:

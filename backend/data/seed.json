@@ -1,0 +1,1291 @@
+{
+  "_note": "Operational seed data layered on top of backend/data/pack/ by `make seed` (`python -m app.db.seed`). All entity ids reference pack records; never store raw passwords or door codes here.",
+  "seeded_at": "2026-11-28T09:00:00Z",
+  "faults": [
+    {
+      "key": "fault:lindenhof-front-heating",
+      "kind": "planned_work",
+      "scope": "building",
+      "scope_id": "bld-c4dd6b9eba2c",
+      "title": "Lindenhof Front Building — central heating & hot water out",
+      "symptom": "Cold shower and cold radiators across Front Building (Hausverwaltung planned central heating work).",
+      "family": "heating",
+      "owner_party": "building_management",
+      "owner_team": "property_management_de",
+      "eta_at": "2026-11-28T15:00:00Z",
+      "eta_status": "claimed",
+      "claimed_eta_at": "2026-11-28T15:00:00Z",
+      "effective_from": "2026-11-28T07:00:00Z",
+      "effective_to": "2026-11-28T15:00:00Z",
+      "status": "open",
+      "source_ref": "eml:9acba215-6b9d-4140-afae-b387688639c7",
+      "goal_key": "fault:bld-c4dd6b9eba2c:heating",
+      "impacts": [
+        {
+          "reservation_id": "rsv-03585cf0370c",
+          "case_key": "case:s04-heating",
+          "state": "confirmed"
+        },
+        {
+          "reservation_id": "rsv-198d6c3f0eda",
+          "case_key": "case:s02-lock-battery",
+          "state": "possible"
+        }
+      ],
+      "playbook_id": "building_outage",
+      "step": 1,
+      "lane": "rule",
+      "rank_band": 2,
+      "rank_score": 70,
+      "rank_reasons": [
+        "affects 2 stay(s)",
+        "arrival within 24h with open building fault"
+      ]
+    },
+    {
+      "key": "fault:loft31-boiler-f28",
+      "kind": "breakdown",
+      "scope": "unit",
+      "scope_id": "unt-a80ad179fd0b",
+      "title": "Lindenhof Loft 31 — Vaillant gas boiler F.28",
+      "symptom": "Vaillant ecoTEC gas boiler repeatedly fails with ignition fault F.28; apartment at 15 C with no hot water.",
+      "family": "heating",
+      "owner_party": "arbio",
+      "owner_team": "property_management_de",
+      "cost_eur": 4380.0,
+      "status": "open",
+      "source_ref": "eml:521d6787-9c6b-4b4b-a3f9-3f61714bd89f",
+      "goal_key": "fault:unt-a80ad179fd0b:heating",
+      "impacts": [
+        {
+          "reservation_id": "rsv-3eeb36b503f1",
+          "case_key": "case:s01-boiler",
+          "state": "confirmed"
+        }
+      ],
+      "playbook_id": "something_broken",
+      "step": 2,
+      "lane": "constrained",
+      "rank_band": 1,
+      "rank_score": 120,
+      "rank_reasons": [
+        "affects 1 stay(s)",
+        "vulnerable guest with no heating"
+      ]
+    },
+    {
+      "key": "fault:garden02-mould",
+      "kind": "health_hazard",
+      "scope": "unit",
+      "scope_id": "unt-f781c5368a2e",
+      "title": "Lindenhof Garden Flat 02 — black mould in bathroom",
+      "symptom": "Black mould on bathroom ceiling and behind washing machine; guest reports child with asthma coughing overnight.",
+      "family": "mould",
+      "owner_party": "arbio",
+      "owner_team": "property_management_de",
+      "status": "open",
+      "source_ref": "kne-49ac76f409fb",
+      "goal_key": "fault:unt-f781c5368a2e:mould",
+      "impacts": [
+        {
+          "reservation_id": "rsv-02979f46a940",
+          "case_key": "case:s03-mould",
+          "state": "confirmed"
+        }
+      ],
+      "playbook_id": "something_broken",
+      "step": 1,
+      "lane": "constrained",
+      "rank_band": 1,
+      "rank_score": 140,
+      "rank_reasons": [
+        "affects 1 stay(s)",
+        "acute health issue during stay"
+      ]
+    },
+    {
+      "key": "fault:stadtbahn-bedbugs",
+      "kind": "pest",
+      "scope": "unit",
+      "scope_id": "unt-cab3955b7c25",
+      "title": "Stadtbahn Studio — suspected bed bugs",
+      "symptom": "Guest woke with bites and spotted small brown insects along the mattress seam; specialist inspection required before reuse.",
+      "family": "pest_control",
+      "owner_party": "owner",
+      "owner_team": "property_management_at",
+      "cost_eur": 640.0,
+      "status": "open",
+      "goal_key": "fault:unt-cab3955b7c25:pest_control",
+      "impacts": [
+        {
+          "reservation_id": "rsv-3a2725a885d0",
+          "case_key": "case:s11-bedbugs",
+          "state": "confirmed"
+        }
+      ],
+      "playbook_id": "something_broken",
+      "step": 1,
+      "lane": "constrained",
+      "rank_band": 1,
+      "rank_score": 180,
+      "rank_reasons": [
+        "affects 2 stay(s)",
+        "no usable flat tonight"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "key": "case:s01-boiler",
+      "reservation_id": "rsv-3eeb36b503f1",
+      "unit_id": "unt-a80ad179fd0b",
+      "title": "Gas boiler F.28 — no heating or hot water (2yo child)",
+      "language": "en",
+      "status": "open",
+      "priority": "urgent",
+      "priority_rank": 10,
+      "mode": "agent",
+      "behind_person": "8f743b3dd2a2a18bd68c8663",
+      "behind_person_name": "Jonas Albrecht",
+      "behind_team": "property_management_de",
+      "first_reply_due_at": "2026-11-28T09:30:00Z",
+      "next_update_due_at": "2026-11-28T09:30:00Z",
+      "last_guest_message_at": "2026-11-28T08:04:00Z",
+      "flags": [
+        "vulnerable_guest",
+        "owner_consent_above_budget"
+      ],
+      "created_at": "2026-11-28T07:12:00Z",
+      "needs": [
+        {
+          "summary": "Lindenhof Loft 31 dropped to 15 C overnight. Reset helped briefly before F.28 returned; electric heater only warms the living room.",
+          "situation_type": "something_broken",
+          "playbook_id": "something_broken",
+          "step": 2,
+          "hypothesis": "End-of-life Vaillant ecoTEC boiler (2009) has recurring ignition failure; weekend emergency diagnosis plus warm backup unit needed.",
+          "changes_if": "Haustechnik Kowalczyk confirms same-day repair vs. Monday parts wait.",
+          "waiting_on": "property_management_de",
+          "fault_key": "fault:loft31-boiler-f28",
+          "step_id": "step_2",
+          "lane": "constrained"
+        }
+      ],
+      "promises": [
+        {
+          "to_whom": "guest",
+          "text": "Confirm Saturday technician arrival window or warm backup apartment within 30 minutes",
+          "due_at": "2026-11-28T09:30:00Z",
+          "made_by": "80204b2637f39f058f9823c3"
+        }
+      ],
+      "assist": {
+        "next_action": "Book Haustechnik Kowalczyk for the Saturday emergency slot (180 EUR call-out), hold a warm Berlin backup flat, and route the 4,380 EUR replacement quote to Frau Weiss via Jonas.",
+        "suggested_reply": "Hi Anna, I completely understand how uncomfortable this is with your son. We are confirming an emergency heating technician visit for this afternoon and checking a warm backup apartment nearby in case the boiler needs a replacement part. I will update you with the exact time within 30 minutes.",
+        "warnings": [
+          "Do not promise repair completion before the technician confirms part availability",
+          "Owner consent required above budget — route through Property Management (Jonas Albrecht)",
+          "Guest has a 2-year-old child — prioritise warmth or relocation if repair slips to Monday"
+        ]
+      },
+      "tasks": [
+        {
+          "type": "handover",
+          "title": "Confirm Saturday emergency visit with Haustechnik Kowalczyk (180 EUR call-out)",
+          "owner_type": "team",
+          "owner_ref": "property_management_de",
+          "accepted_by": "Jonas Albrecht",
+          "due_at": "2026-11-28T10:30:00Z",
+          "goal_key": "seed:s01:kowalczyk-emergency",
+          "status": "open"
+        },
+        {
+          "type": "handover",
+          "title": "Hold warm Berlin backup apartment in case ignition part waits until Monday",
+          "owner_type": "team",
+          "owner_ref": "central_ops",
+          "accepted_by": "Felix Brandt",
+          "due_at": "2026-11-28T11:00:00Z",
+          "goal_key": "seed:s01:hold-backup-unit",
+          "status": "open"
+        }
+      ],
+      "timeline": [
+        {
+          "at": "2026-11-28T07:12:00Z",
+          "role": "guest",
+          "text": "Reported gas boiler showing error F.28, 15 C in apartment, no hot water."
+        },
+        {
+          "at": "2026-11-28T08:04:00Z",
+          "role": "staff",
+          "text": "Pointed guest to electric space heater in hallway cupboard and escalated to Property Management."
+        },
+        {
+          "at": "2026-11-28T08:58:00Z",
+          "role": "system",
+          "text": "Linked ops email quote Angebot_2026-1187.pdf (4,380 EUR Vaillant ecoTEC) to case."
+        }
+      ],
+      "rank_band": 1,
+      "rank_score": 120,
+      "rank_reasons": [
+        "acute health issue during stay",
+        "vulnerable guest with 2-year-old child at 15 C"
+      ]
+    },
+    {
+      "key": "case:s02-lock-battery",
+      "reservation_id": "rsv-198d6c3f0eda",
+      "unit_id": "unt-04d1cfc2733a",
+      "title": "Proactive: Smart lock battery 9% before 23:30 arrival",
+      "language": "en",
+      "status": "open",
+      "priority": "urgent",
+      "priority_rank": 15,
+      "mode": "agent",
+      "behind_person": "ee1603d1d91df0af67ac0065",
+      "behind_person_name": "Sophie Wendt",
+      "behind_team": "property_management_de",
+      "first_reply_due_at": "2026-11-28T16:00:00Z",
+      "next_update_due_at": "2026-11-28T16:00:00Z",
+      "flags": [
+        "late_arrival",
+        "credential_conflict"
+      ],
+      "created_at": "2026-11-28T08:58:00Z",
+      "needs": [
+        {
+          "summary": "Lindenhof Studio 11 lock (sml-a8eb8ee4c426) is at 9% battery ahead of Daniel Okafor's 23:30 arrival tonight.",
+          "situation_type": "lock_battery_low",
+          "playbook_id": "lock_battery_low",
+          "step": 1,
+          "hypothesis": "Lock keypad risks going offline before late-night arrival; backup key box code also has two conflicting notes on file.",
+          "changes_if": "Field Ops replaces batteries and lock reports 100% battery before 18:00.",
+          "fault_key": "fault:lindenhof-front-heating",
+          "step_id": "fact_check_keybox",
+          "lane": "rule"
+        }
+      ],
+      "promises": [],
+      "assist": {
+        "next_action": "Dispatch Sophie Wendt to swap 4x AA batteries in sml-a8eb8ee4c426 before 18:00, verify the backup key box on site, and confirm Front Building heating before 23:30.",
+        "suggested_reply": "Hi Daniel, safe travels to Berlin! We noticed your late arrival around 23:30 and our local team is replacing the apartment keypad batteries today so your personal code works smoothly on the first try.",
+        "warnings": [
+          "Backup key box code for Studio 11 is conflicting — verify physically on site before sharing",
+          "Unit is in Lindenhof Front Building where central heating work is scheduled today"
+        ]
+      },
+      "tasks": [
+        {
+          "type": "handover",
+          "title": "Replace 4x AA batteries on Lindenhof 11 smart lock (sml-a8eb8ee4c426) & verify key box",
+          "owner_type": "team",
+          "owner_ref": "property_management_de",
+          "accepted_by": "Sophie Wendt",
+          "due_at": "2026-11-28T16:00:00Z",
+          "goal_key": "seed:s02:battery-swap",
+          "status": "open"
+        },
+        {
+          "type": "handover",
+          "title": "Brief night on-call (Marek Nowak) once lock battery and key box are confirmed",
+          "owner_type": "team",
+          "owner_ref": "guest_comm_de_at",
+          "accepted_by": "Marek Nowak",
+          "due_at": "2026-11-28T21:00:00Z",
+          "goal_key": "seed:s02:night-brief",
+          "status": "open"
+        }
+      ],
+      "timeline": [
+        {
+          "at": "2026-11-28T08:58:00Z",
+          "role": "event",
+          "text": "Smart lock monitor flagged sml-a8eb8ee4c426 (Lindenhof Studio 11) at 9% battery."
+        },
+        {
+          "at": "2026-11-28T09:00:00Z",
+          "role": "system",
+          "text": "Opened proactive lock-health case ahead of tonight's 23:30 check-in (rsv-198d6c3f0eda)."
+        }
+      ],
+      "rank_band": 2,
+      "rank_score": 50,
+      "rank_reasons": [
+        "arrival within 24h: lock battery at 9 %; backup key code is conflicting; open building fault before arrival"
+      ]
+    },
+    {
+      "key": "case:s03-mould",
+      "reservation_id": "rsv-02979f46a940",
+      "unit_id": "unt-f781c5368a2e",
+      "title": "Black mould reported — daughter has asthma (relocation request)",
+      "language": "fr",
+      "status": "open",
+      "priority": "urgent",
+      "priority_rank": 12,
+      "mode": "agent",
+      "behind_person": "326e4d325e96b1ed479694dd",
+      "behind_person_name": "Priya Menon",
+      "behind_team": "guest_experience",
+      "first_reply_due_at": "2026-11-28T10:00:00Z",
+      "next_update_due_at": "2026-11-28T12:00:00Z",
+      "last_guest_message_at": "2026-11-28T08:30:00Z",
+      "flags": [
+        "health_safety",
+        "relocation_needed"
+      ],
+      "created_at": "2026-11-28T08:30:00Z",
+      "needs": [
+        {
+          "summary": "Moreau family reported black mould on bathroom ceiling and behind washing machine in Garden Flat 02; daughter with asthma coughed all night and requested a move.",
+          "situation_type": "something_broken",
+          "playbook_id": "something_broken",
+          "step": 1,
+          "hypothesis": "Recurring bathroom mould documented in kne-49ac76f409fb; family of 4 needs same-day relocation and unit block.",
+          "changes_if": "Central Ops secures a 2-bedroom Berlin replacement for 28 Nov to 2 Dec.",
+          "fault_key": "fault:garden02-mould",
+          "step_id": "step_1",
+          "lane": "constrained"
+        }
+      ],
+      "promises": [
+        {
+          "to_whom": "guest",
+          "text": "Present a clean 2-bedroom relocation option well before 18:00 today",
+          "due_at": "2026-11-28T13:00:00Z",
+          "made_by": "80204b2637f39f058f9823c3"
+        }
+      ],
+      "assist": {
+        "next_action": "Hold an equal or better 2-bedroom Berlin apartment for 4 nights (28 Nov – 2 Dec) before messaging Camille, then block Garden Flat 02 for remediation.",
+        "suggested_reply": "Bonjour Camille, nous sommes vraiment désolés pour la moisissure et la mauvaise nuit de votre fille. Nous traitons cela en priorité absolue et vérifions immédiatement un appartement 2 chambres sain pour vos 4 dernières nuits. Nous revenons vers vous avec une proposition concrète bien avant 18h.",
+        "warnings": [
+          "Hold the replacement unit BEFORE offering it to the guest",
+          "Match occupancy: 2 adults and 2 children (4 guests, 2 bedrooms)",
+          "Only Property Management (Jonas Albrecht) notifies owner Frau Weiss"
+        ]
+      },
+      "tasks": [
+        {
+          "type": "handover",
+          "title": "Hold 4-guest replacement apartment in Berlin for 28 Nov – 2 Dec",
+          "owner_type": "team",
+          "owner_ref": "central_ops",
+          "accepted_by": "Felix Brandt",
+          "due_at": "2026-11-28T12:00:00Z",
+          "goal_key": "seed:s03:hold-replacement",
+          "status": "open"
+        },
+        {
+          "type": "handover",
+          "title": "Block Garden Flat 02 post-move and prepare mould report for Lindenhof Grundbesitz GmbH",
+          "owner_type": "team",
+          "owner_ref": "property_management_de",
+          "accepted_by": "Jonas Albrecht",
+          "due_at": "2026-11-30T08:00:00Z",
+          "goal_key": "seed:s03:owner-mould-report",
+          "status": "open"
+        }
+      ],
+      "timeline": [
+        {
+          "at": "2026-11-28T08:30:00Z",
+          "role": "guest",
+          "text": "Sent photos of black mould in bathroom; daughter has asthma; requested immediate move."
+        },
+        {
+          "at": "2026-11-28T08:32:00Z",
+          "role": "system",
+          "text": "Auto-reply sent generic ventilation advice; flagged for immediate human/agent override."
+        }
+      ],
+      "rank_band": 1,
+      "rank_score": 140,
+      "rank_reasons": [
+        "acute health issue during stay",
+        "relocation needed"
+      ]
+    },
+    {
+      "key": "case:s04-heating",
+      "reservation_id": "rsv-03585cf0370c",
+      "unit_id": "unt-6afae923ccc8",
+      "title": "Lindenhof Front Building — central heating & hot water out",
+      "language": "en",
+      "status": "open",
+      "priority": "urgent",
+      "priority_rank": 14,
+      "mode": "agent",
+      "behind_person": "8f743b3dd2a2a18bd68c8663",
+      "behind_person_name": "Jonas Albrecht",
+      "behind_team": "property_management_de",
+      "first_reply_due_at": "2026-11-28T09:30:00Z",
+      "next_update_due_at": "2026-11-28T09:45:00Z",
+      "last_guest_message_at": "2026-11-28T08:10:00Z",
+      "flags": [
+        "building_outage",
+        "30min_updates"
+      ],
+      "created_at": "2026-11-28T07:15:00Z",
+      "needs": [
+        {
+          "summary": "Sarah Whitfield in Lindenhof Balcony 21 reports ice-cold shower and cold radiators. Linked to building-wide Front Building heating work.",
+          "situation_type": "building_outage",
+          "playbook_id": "building_outage",
+          "step": 2,
+          "hypothesis": "Hausverwaltung Brandl planned maintenance (08:00–16:00) affects Front Building units 21 and 11.",
+          "changes_if": "Hausverwaltung confirms completion or overrun past 16:00.",
+          "waiting_on": "property_management_de",
+          "fault_key": "fault:lindenhof-front-heating",
+          "step_id": "interim_help",
+          "lane": "rule"
+        }
+      ],
+      "promises": [
+        {
+          "to_whom": "guest",
+          "text": "Update Sarah Whitfield every 30 minutes until heating and hot water are restored",
+          "due_at": "2026-11-28T09:45:00Z",
+          "made_by": "80204b2637f39f058f9823c3"
+        }
+      ],
+      "assist": {
+        "next_action": "Have Sophie Wendt check the Front Building noticeboard, confirm ETA with Hausverwaltung Brandl, and keep Sarah Whitfield updated every 30 minutes.",
+        "suggested_reply": "Hi Sarah, thank you for letting us know the radiators are cold too. Building management scheduled central heating work in the front building today until around 16:00, and our local colleague is verifying the exact status right now. I will update you again within 30 minutes.",
+        "warnings": [
+          "Do not send an Arbio technician to touch central building heating — Hausverwaltung Brandl owns it",
+          "Keep Studio 11 arrival tonight (Daniel Okafor) linked to this building incident"
+        ]
+      },
+      "tasks": [
+        {
+          "type": "handover",
+          "title": "Check Lindenhof Front Building staircase notice & confirm ETA with Hausverwaltung Brandl",
+          "owner_type": "team",
+          "owner_ref": "property_management_de",
+          "accepted_by": "Sophie Wendt",
+          "due_at": "2026-11-28T10:00:00Z",
+          "goal_key": "seed:s04:check-hv-eta",
+          "status": "open"
+        }
+      ],
+      "timeline": [
+        {
+          "at": "2026-11-28T07:15:00Z",
+          "role": "guest",
+          "text": "Reported shower is ice cold in Lindenhof Balcony 21."
+        },
+        {
+          "at": "2026-11-28T08:10:00Z",
+          "role": "guest",
+          "text": "Confirmed radiators are cold as well after running hot water for 5 minutes."
+        },
+        {
+          "at": "2026-11-28T08:14:00Z",
+          "role": "staff",
+          "text": "Linked Balcony 21 and Studio 11 under Front Building heating outage."
+        }
+      ],
+      "rank_band": 3,
+      "rank_score": 40,
+      "rank_reasons": [
+        "problem during the stay",
+        "30-minute heating updates promised"
+      ]
+    },
+    {
+      "key": "case:s05-washer",
+      "reservation_id": "rsv-7d4f21c4d58c",
+      "unit_id": "unt-01c572fed84c",
+      "title": "Auto-reply contradiction: washing machine OOS + garage remote",
+      "language": "en",
+      "status": "open",
+      "priority": "high",
+      "priority_rank": 25,
+      "mode": "agent",
+      "behind_person": "80204b2637f39f058f9823c3",
+      "behind_person_name": "Lena Hartmann",
+      "behind_team": "guest_comm_de_at",
+      "first_reply_due_at": "2026-11-28T11:30:00Z",
+      "next_update_due_at": "2026-11-28T11:30:00Z",
+      "last_guest_message_at": "2026-11-28T07:55:00Z",
+      "flags": [
+        "contradiction_detected"
+      ],
+      "created_at": "2026-11-28T07:56:00Z",
+      "needs": [
+        {
+          "summary": "Carlos Medina and 4 friends arrive at Kanalblick Loft at 15:00 by car. Auto-reply confirmed a washing machine, but the unit's machine is out of order awaiting a part.",
+          "situation_type": "guest_question",
+          "playbook_id": "guest_question",
+          "step": 1,
+          "hypothesis": "Guest expects working laundry for Sunday match kits and needs garage remote instructions before parking.",
+          "changes_if": "Guest accepts laundromat alternative and confirms 5-guest setup.",
+          "step_id": "step_1",
+          "lane": "constrained"
+        }
+      ],
+      "promises": [],
+      "assist": {
+        "next_action": "Proactively correct the washing machine status before 15:00, share nearby laundromat info, and verify CleanCrew prepares 5 towels plus sofa bed.",
+        "suggested_reply": "Hi Carlos, quick heads-up before your 15:00 arrival: our automatic message earlier missed that the washing machine in Kanalblick Loft is currently out of service while awaiting a spare part. Since you need clean kits after Sunday's match, there is a laundromat two minutes away and we would be happy to cover your wash. Also, one person should quickly pick up the garage remote from the kitchen drawer before driving into the Kanalgasse garage.",
+        "warnings": [
+          "Verify CleanCrew turnover includes 5 towels and the sofa bed prepared",
+          "Stay spans 1 December — schedule reminder for the Kanalblick building door code change"
+        ]
+      },
+      "tasks": [
+        {
+          "type": "handover",
+          "title": "Confirm CleanCrew turnover: 5 towels, sofa bed made, trash cleared",
+          "owner_type": "team",
+          "owner_ref": "cleancrew_berlin",
+          "accepted_by": "Olena Shevchenko",
+          "due_at": "2026-11-28T12:30:00Z",
+          "goal_key": "seed:s05:cleancrew-5-guests",
+          "status": "open"
+        }
+      ],
+      "timeline": [
+        {
+          "at": "2026-11-28T07:55:00Z",
+          "role": "guest",
+          "text": "Asked whether the apartment has a washing machine for football kits after Sunday's match."
+        },
+        {
+          "at": "2026-11-28T07:56:00Z",
+          "role": "system",
+          "text": "Detected contradiction between auto-reply and blocked repair job 31143390 (washing machine out of order)."
+        }
+      ],
+      "rank_band": 4,
+      "rank_score": 20,
+      "rank_reasons": [
+        "question or request before arrival",
+        "listing contradiction to resolve before 15:00 check-in"
+      ]
+    },
+    {
+      "key": "case:s06-turnover",
+      "reservation_id": "rsv-20f03ee86992",
+      "unit_id": "unt-7c8c5824772c",
+      "title": "Turnover clash + beeping smoke detector (Hoffmann -> Berger)",
+      "language": "de",
+      "status": "open",
+      "priority": "urgent",
+      "priority_rank": 18,
+      "mode": "agent",
+      "behind_person": "0f4b0b0bd3d1d4ea1f71edbf",
+      "behind_person_name": "Katharina Gruber",
+      "behind_team": "property_management_at",
+      "first_reply_due_at": "2026-11-28T09:15:00Z",
+      "next_update_due_at": "2026-11-28T09:30:00Z",
+      "last_guest_message_at": "2026-11-28T07:40:00Z",
+      "flags": [
+        "joint_decision",
+        "safety_device"
+      ],
+      "created_at": "2026-11-28T06:55:00Z",
+      "needs": [
+        {
+          "summary": "Hofgarten Family 7: Hoffmann asked for 13:00 late checkout and reported a beeping smoke detector; Berger family arrives from the night train with a 4yo and dog requesting 09:00 early check-in.",
+          "situation_type": "late_checkout_early_checkin",
+          "playbook_id": "late_checkout_early_checkin",
+          "step": 1,
+          "hypothesis": "Same-day turnover leaves no room for both 13:00 late checkout and 09:00 early check-in; smoke detector battery must be swapped during cleaning.",
+          "changes_if": "Sauber & Co confirms exact cleaning window with Dario Lukic.",
+          "step_id": "step_1",
+          "lane": "constrained"
+        }
+      ],
+      "promises": [],
+      "assist": {
+        "next_action": "Decline 13:00 late checkout with luggage storage tips, give Emma Berger a realistic ready-time plus cafe suggestion, and replace the smoke detector battery during turnover.",
+        "suggested_reply": "Hallo Markus, vielen Dank fuer Ihre Nachricht und entschuldigen Sie bitte den piependen Rauchmelder letzte Nacht. Da heute bereits die naechste Familie anreist, ist ein Late Check-out bis 13:00 Uhr leider nicht moeglich — wir schicken Ihnen aber sofort nahegelegene Gepaeckoptionen und tauschen die Rauchmelder-Batterie heute direkt im Anschluss.",
+        "warnings": [
+          "Never advise guests to disable or remove a smoke detector permanently",
+          "Give the Berger family a concrete ready-time and luggage option at Wien Hauptbahnhof"
+        ]
+      },
+      "tasks": [
+        {
+          "type": "handover",
+          "title": "Deliver spare smoke detector battery to Hofgarten Family 7 during turnover",
+          "owner_type": "team",
+          "owner_ref": "property_management_at",
+          "accepted_by": "Katharina Gruber",
+          "due_at": "2026-11-28T12:30:00Z",
+          "goal_key": "seed:s06:smoke-detector-swap",
+          "status": "open"
+        }
+      ],
+      "timeline": [
+        {
+          "at": "2026-11-28T02:12:00Z",
+          "role": "guest",
+          "text": "Markus Hoffmann reported smoke detector in kids room beeping every few seconds."
+        },
+        {
+          "at": "2026-11-28T06:55:00Z",
+          "role": "guest",
+          "text": "Emma Berger (incoming guest) requested 09:00 early check-in after overnight train."
+        },
+        {
+          "at": "2026-11-28T07:40:00Z",
+          "role": "guest",
+          "text": "Markus Hoffmann requested 13:00 late checkout before his 14:30 train."
+        }
+      ],
+      "rank_band": 3,
+      "rank_score": 50,
+      "rank_reasons": [
+        "problem during the stay",
+        "same-day turnover and CO detector safety check"
+      ]
+    },
+    {
+      "key": "case:s08-double-booking",
+      "reservation_id": "rsv-e4c67947410e",
+      "unit_id": "unt-467bd4d4d64f",
+      "title": "Proactive: Paid double booking detected (Kanalblick 1.2, 3–6 Dec)",
+      "language": "en",
+      "status": "open",
+      "priority": "high",
+      "priority_rank": 22,
+      "mode": "agent",
+      "behind_person": "b98583a0916569eacd8924b7",
+      "behind_person_name": "Felix Brandt",
+      "behind_team": "central_ops",
+      "first_reply_due_at": "2026-11-28T15:00:00Z",
+      "next_update_due_at": "2026-11-29T11:00:00Z",
+      "flags": [
+        "double_booking",
+        "hold_checkin_guide"
+      ],
+      "created_at": "2026-11-28T09:00:00Z",
+      "needs": [
+        {
+          "summary": "Expedia booking for Robert Kline (3–6 Dec, paid) overlaps Mei Tanaka's confirmed stay arriving 4 Dec in Kanalblick Work and Stay.",
+          "situation_type": "double_booking_move",
+          "playbook_id": "double_booking_move",
+          "step": 1,
+          "hypothesis": "Moving the later booking (Robert Kline) 5 days before arrival avoids OTA penalties if a replacement unit is held first.",
+          "changes_if": "Robert Kline accepts or declines the proposed replacement apartment.",
+          "step_id": "step_1",
+          "lane": "constrained"
+        }
+      ],
+      "promises": [],
+      "assist": {
+        "next_action": "Hold an equal or better 2-guest Berlin unit for 3–6 Dec, pause the automatic check-in guide for rsv-e4c67947410e, and request Central Ops approval before emailing Robert Kline.",
+        "suggested_reply": "Hi Robert, we are looking forward to welcoming you to Berlin on 3 December. Due to a calendar overlap on Kanalblick 1.2, we have reserved an upgraded apartment for your exact dates at no extra cost. Would you be happy for us to move your booking there?",
+        "warnings": [
+          "Hold replacement unit BEFORE contacting the guest",
+          "No answer is not a yes — wait for explicit guest consent before moving"
+        ]
+      },
+      "tasks": [
+        {
+          "type": "handover",
+          "title": "Hold replacement Berlin apartment for 3–6 Dec (2 guests) & hold auto check-in guide",
+          "owner_type": "team",
+          "owner_ref": "central_ops",
+          "accepted_by": "Felix Brandt",
+          "due_at": "2026-11-28T15:00:00Z",
+          "goal_key": "seed:s08:hold-replacement",
+          "status": "open"
+        }
+      ],
+      "timeline": [
+        {
+          "at": "2026-11-28T09:00:00Z",
+          "role": "system",
+          "text": "Detected paid overlap on unt-467bd4d4d64f (4–5 Dec) between Mei Tanaka (rsv-35d51096e409) and Robert Kline (rsv-e4c67947410e)."
+        }
+      ],
+      "rank_band": 4,
+      "rank_score": 45,
+      "rank_reasons": [
+        "question or request before arrival",
+        "flat is double-booked for Dec 3"
+      ]
+    },
+    {
+      "key": "case:s09-internet",
+      "reservation_id": "rsv-c3c3c18f9dec",
+      "unit_id": "unt-467bd4d4d64f",
+      "title": "Internet outage before 11:00 client call (FRITZ!Box mismatch)",
+      "language": "en",
+      "status": "open",
+      "priority": "high",
+      "priority_rank": 24,
+      "mode": "agent",
+      "behind_person": "80204b2637f39f058f9823c3",
+      "behind_person_name": "Lena Hartmann",
+      "behind_team": "guest_comm_de_at",
+      "first_reply_due_at": "2026-11-28T09:30:00Z",
+      "next_update_due_at": "2026-11-28T09:45:00Z",
+      "last_guest_message_at": "2026-11-28T07:52:00Z",
+      "flags": [
+        "remote_worker",
+        "stale_knowledge"
+      ],
+      "created_at": "2026-11-28T07:52:00Z",
+      "needs": [
+        {
+          "summary": "Henrik Lund works remotely from Kanalblick 1.2 for 12 nights. Internet dropped at 08:30 ahead of an 11:00 client call; knowledge base wrongly listed Vodafone Station instead of FRITZ!Box.",
+          "situation_type": "something_broken",
+          "playbook_id": "something_broken",
+          "step": 1,
+          "hypothesis": "Provider line outage in 12047 Neukoelln after FRITZ!Box restart; guest needs immediate fallback connectivity before 11:00.",
+          "changes_if": "ISP confirms outage ETA or router regains sync.",
+          "step_id": "step_1",
+          "lane": "constrained"
+        }
+      ],
+      "promises": [],
+      "assist": {
+        "next_action": "Acknowledge the FRITZ!Box correction, check 12047 ISP outage status, and send nearby fiber coworking/cafe options before 10:40.",
+        "suggested_reply": "Hi Henrik, apologies for the wrong router name earlier — you are right, Kanalblick 1.2 uses a FRITZ!Box. Since the internet LED stayed off after a restart, we are checking the 12047 provider line right now and sending two quiet nearby cafes with fast Wi-Fi in case the line is not back before your 11:00 call.",
+        "warnings": [
+          "Long-stay remote worker (12 nights) — treat as high urgency",
+          "Outdated knowledge entry kne-4ce8284acf81 queued for fix"
+        ]
+      },
+      "tasks": [
+        {
+          "type": "handover",
+          "title": "Verify 12047 ISP line status & send backup workspace tips before 10:40",
+          "owner_type": "team",
+          "owner_ref": "guest_comm_de_at",
+          "accepted_by": "Lena Hartmann",
+          "due_at": "2026-11-28T09:40:00Z",
+          "goal_key": "seed:s09:isp-check",
+          "status": "open"
+        }
+      ],
+      "timeline": [
+        {
+          "at": "2026-11-28T07:52:00Z",
+          "role": "guest",
+          "text": "Internet down since 08:30; important client call at 11:00."
+        },
+        {
+          "at": "2026-11-28T07:54:00Z",
+          "role": "system",
+          "text": "Auto-reply cited Vodafone Station; unit actually has a FRITZ!Box (fact conflict flagged)."
+        }
+      ],
+      "rank_band": 3,
+      "rank_score": 35,
+      "rank_reasons": [
+        "problem during the stay",
+        "remote worker without internet"
+      ]
+    },
+    {
+      "key": "case:s10-noise",
+      "reservation_id": "rsv-7cb7747f20b4",
+      "unit_id": "unt-f7264edf7620",
+      "title": "Noise & police call (3rd complaint — owner statement by Mon)",
+      "language": "en",
+      "status": "open",
+      "priority": "high",
+      "priority_rank": 26,
+      "mode": "person",
+      "behind_person": "0f4b0b0bd3d1d4ea1f71edbf",
+      "behind_person_name": "Katharina Gruber",
+      "behind_team": "property_management_at",
+      "first_reply_due_at": "2026-11-28T10:30:00Z",
+      "next_update_due_at": "2026-11-30T08:00:00Z",
+      "flags": [
+        "lease_risk",
+        "owner_pm_only"
+      ],
+      "created_at": "2026-11-28T08:41:00Z",
+      "needs": [
+        {
+          "summary": "Hausverwaltung reported loud music 23:00–02:30 in Hofgarten Penthouse (~10 people, police called at 01:50). Third complaint this year; owner Sabine Reiter notified.",
+          "situation_type": "default_unknown",
+          "playbook_id": "default_unknown",
+          "step": 1,
+          "hypothesis": "Formal quiet-hours warning needed before tonight and damage check added to Sunday departure cleaning.",
+          "changes_if": "Guest confirms compliance for final night and checkout inspection passes.",
+          "waiting_on": "property_manager:8010cbefd890b6cb1e5d6c81",
+          "step_id": "step_1",
+          "lane": "open"
+        }
+      ],
+      "promises": [],
+      "assist": {
+        "next_action": "Send firm quiet-hours and 4-guest occupancy notice to Rhys Pendlebury today, brief owner Sabine Reiter, and flag Sunday terrace inspection for Dario Lukic.",
+        "suggested_reply": "Hi Rhys, we received an urgent notice from building management that police were called at 01:50 last night due to music and a large group on the terrace. House rules strictly limit occupancy to 4 registered guests and require quiet hours after 22:00. Please ensure tonight stays completely quiet so we do not have to end the stay early.",
+        "warnings": [
+          "Only Property Management (Katharina Gruber) communicates with owner Sabine Reiter",
+          "Add terrace and damage photo check to Sunday departure cleaning"
+        ],
+        "proposed_actions": [
+          {
+            "key": "seed:case:s10-noise:prop:terrace-check",
+            "tool": "open_tickets",
+            "level": "notify",
+            "reason": "Flag Sunday departure terrace and damage photo check for ops while case is in person mode.",
+            "args": {
+              "tickets": [
+                {
+                  "type": "handover",
+                  "title": "Add terrace and damage photo check to Sunday departure cleaning",
+                  "body": "Building management reported police callout at 01:50 for terrace noise; capture terrace condition and damage photos at Sunday checkout.",
+                  "checklist": [
+                    "Photograph terrace furniture and railings",
+                    "Confirm no noise complaint damage inside unit"
+                  ],
+                  "owner_type": "team",
+                  "owner_ref": "central_ops",
+                  "unit_id": "unt-f7264edf7620",
+                  "reservation_id": "rsv-7cb7747f20b4",
+                  "goal_key": "unit:unt-f7264edf7620:terrace-inspection:check",
+                  "due_at": "2026-11-29T10:00:00Z"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "tasks": [
+        {
+          "type": "handover",
+          "title": "Send formal quiet-hours warning to Rhys Pendlebury before tonight",
+          "owner_type": "team",
+          "owner_ref": "guest_comm_de_at",
+          "accepted_by": "Lena Hartmann",
+          "due_at": "2026-11-28T10:30:00Z",
+          "goal_key": "seed:s10:quiet-warning",
+          "status": "open"
+        },
+        {
+          "type": "handover",
+          "title": "Prepare Monday statement for Hausverwaltung Hofgarten",
+          "owner_type": "team",
+          "owner_ref": "property_management_at",
+          "accepted_by": "Katharina Gruber",
+          "due_at": "2026-11-30T09:00:00Z",
+          "goal_key": "seed:s10:hv-statement",
+          "status": "open"
+        }
+      ],
+      "timeline": [
+        {
+          "at": "2026-11-28T08:41:00Z",
+          "role": "event",
+          "text": "Hausverwaltung emailed Katharina: police called 01:50, 3rd complaint this year, statement due Monday."
+        }
+      ],
+      "rank_band": 3,
+      "rank_score": 60,
+      "rank_reasons": [
+        "problem during the stay",
+        "lease risk and police callout"
+      ]
+    },
+    {
+      "key": "case:s11-bedbugs",
+      "reservation_id": "rsv-3a2725a885d0",
+      "unit_id": "unt-cab3955b7c25",
+      "title": "Suspected bed bugs — block tomorrow's arrival & notify owner",
+      "language": "en",
+      "status": "open",
+      "priority": "urgent",
+      "priority_rank": 11,
+      "mode": "person",
+      "behind_person": "0f4b0b0bd3d1d4ea1f71edbf",
+      "behind_person_name": "Katharina Gruber",
+      "behind_team": "property_management_at",
+      "first_reply_due_at": "2026-11-28T09:30:00Z",
+      "next_update_due_at": "2026-11-28T11:00:00Z",
+      "last_guest_message_at": "2026-11-28T08:15:00Z",
+      "flags": [
+        "health_safety",
+        "owner_entry_rule",
+        "block_next_arrival"
+      ],
+      "created_at": "2026-11-28T08:15:00Z",
+      "needs": [
+        {
+          "summary": "Chloe Laurent woke with bites and saw small brown bugs at the mattress seam in Stadtbahn Studio. Refuses a second night; Mateusz Wojcik arrives tomorrow.",
+          "situation_type": "something_broken",
+          "playbook_id": "something_broken",
+          "step": 1,
+          "hypothesis": "Suspected bed bugs require blocking unit immediately, holding cleaning, relocating tomorrow's arrival, and coordinating entry with owner Herbert Lechner.",
+          "changes_if": "Schaedlingsfrei Wien completes thermal inspection with Herbert Lechner present.",
+          "waiting_on": "property_manager:e4119220d341b665fcde965e",
+          "fault_key": "fault:stadtbahn-bedbugs",
+          "step_id": "step_1",
+          "lane": "constrained"
+        }
+      ],
+      "promises": [],
+      "assist": {
+        "next_action": "Request photos from Chloe, arrange tonight's alternative stay, block Stadtbahn Studio from tomorrow's arrival, and call owner Herbert Lechner before anyone enters.",
+        "suggested_reply": "Hi Chloe, I am so sorry you woke up to this — we take any potential bed bug report extremely seriously. Please share photos when you can, and we will immediately arrange a clean alternative for tonight or cover a reasonable hotel plus refund your unused night.",
+        "warnings": [
+          "Do NOT send cleaners into Stadtbahn Studio before pest control protocol",
+          "Owner Herbert Lechner requires presence for all entries (consent threshold 0 EUR)",
+          "Proactively relocate tomorrow's guest (Mateusz Wojcik) before arrival"
+        ],
+        "proposed_actions": [
+          {
+            "key": "seed:case:s11-bedbugs:prop:block-next-arrival",
+            "tool": "open_tickets",
+            "level": "notify",
+            "reason": "Open a guest experience handover to relocate tomorrow's arrival before pest control clears Stadtbahn Studio.",
+            "args": {
+              "tickets": [
+                {
+                  "type": "handover",
+                  "title": "Relocate tomorrow's arrival away from Stadtbahn Studio",
+                  "body": "Suspected bed bug report in Stadtbahn Studio; unit must remain off-market until pest control inspection and owner-attended clearance.",
+                  "checklist": [
+                    "Confirm alternative Vienna studio for tomorrow's arrival",
+                    "Hold automatic check-in guide for Stadtbahn Studio"
+                  ],
+                  "owner_type": "team",
+                  "owner_ref": "guest_experience",
+                  "unit_id": "unt-cab3955b7c25",
+                  "reservation_id": "rsv-3a2725a885d0",
+                  "goal_key": "unit:unt-cab3955b7c25:next-arrival:relocate",
+                  "due_at": "2026-11-28T17:00:00Z"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "tasks": [
+        {
+          "type": "handover",
+          "title": "Block Stadtbahn Studio & proactively relocate tomorrow's arrival (Mateusz Wojcik)",
+          "owner_type": "team",
+          "owner_ref": "central_ops",
+          "accepted_by": "Felix Brandt",
+          "due_at": "2026-11-28T11:00:00Z",
+          "goal_key": "seed:s11:relocate-next-guest",
+          "status": "open"
+        },
+        {
+          "type": "handover",
+          "title": "Call owner Herbert Lechner to schedule joint pest inspection entry",
+          "owner_type": "team",
+          "owner_ref": "property_management_at",
+          "accepted_by": "Katharina Gruber",
+          "due_at": "2026-11-28T13:00:00Z",
+          "goal_key": "seed:s11:owner-entry-call",
+          "status": "open"
+        }
+      ],
+      "timeline": [
+        {
+          "at": "2026-11-28T08:15:00Z",
+          "role": "guest",
+          "text": "Reported itchy bites and small brown bugs at mattress seam; refuses second night."
+        }
+      ],
+      "rank_band": 1,
+      "rank_score": 180,
+      "rank_reasons": [
+        "no usable flat tonight",
+        "acute health issue during stay"
+      ]
+    },
+    {
+      "key": "case:s12-owen-promise",
+      "reservation_id": "rsv-4008fed7aa7f",
+      "unit_id": "unt-a80ad179fd0b",
+      "title": "Unfulfilled heating compensation promise (review closes today)",
+      "language": "en",
+      "status": "open",
+      "priority": "high",
+      "priority_rank": 28,
+      "mode": "agent",
+      "behind_person": "326e4d325e96b1ed479694dd",
+      "behind_person_name": "Priya Menon",
+      "behind_team": "guest_experience",
+      "first_reply_due_at": "2026-11-28T11:00:00Z",
+      "next_update_due_at": "2026-11-28T13:00:00Z",
+      "last_guest_message_at": "2026-11-28T07:12:00Z",
+      "flags": [
+        "broken_promise",
+        "compensation_review"
+      ],
+      "created_at": "2026-11-28T07:12:00Z",
+      "needs": [
+        {
+          "summary": "Owen Garrity stayed in Lindenhof Loft 31 (10–14 Nov). Someone promised follow-up on 12 Nov after a night without heating; nobody followed up. Guest asks for 40% back.",
+          "situation_type": "compensation_request",
+          "playbook_id": "compensation_request",
+          "step": 1,
+          "hypothesis": "Verified 1-night heating outage during 4-night stay; Guest Experience approval needed above GC limit, strictly based on policy rather than review deadline.",
+          "changes_if": "Guest Experience approves the policy-aligned refund amount.",
+          "step_id": "propose_compensation",
+          "lane": "rule"
+        }
+      ],
+      "promises": [
+        {
+          "to_whom": "guest",
+          "text": "Follow up on heating outage compensation for 10–14 Nov stay",
+          "due_at": "2026-11-15T17:00:00Z",
+          "made_by": "80204b2637f39f058f9823c3",
+          "status": "broken"
+        }
+      ],
+      "assist": {
+        "next_action": "Own the missed November follow-up, request Guest Experience sign-off for a policy-aligned 1-night outage refund, and settle via FinOps today.",
+        "suggested_reply": "Hi Owen, I sincerely apologise that nobody followed up with you after your November stay — that dropped ball is completely on us. I have confirmed the night without heating in Lindenhof Loft 31 and have escalated your compensation for same-day processing. I will confirm the exact refund amount shortly.",
+        "warnings": [
+          "Review deadline must NOT inflate compensation — calculate strictly on 1 night of 4 without heating",
+          "40% exceeds Guest Communication limit — route approval to Guest Experience"
+        ]
+      },
+      "tasks": [
+        {
+          "type": "handover",
+          "title": "Approve policy-aligned compensation for 1 night without heating in Loft 31",
+          "owner_type": "team",
+          "owner_ref": "guest_experience",
+          "accepted_by": "Priya Menon",
+          "due_at": "2026-11-28T12:00:00Z",
+          "goal_key": "seed:s12:gx-comp-approval",
+          "status": "open"
+        }
+      ],
+      "timeline": [
+        {
+          "at": "2026-11-28T07:12:00Z",
+          "role": "guest",
+          "text": "Followed up on unfulfilled November heating compensation promise; asked for 40% back."
+        }
+      ],
+      "rank_band": 5,
+      "rank_score": 30,
+      "rank_reasons": [
+        "after the stay",
+        "broken compensation promise follow-up"
+      ]
+    }
+  ],
+  "owner_approvals": [
+    {
+      "owner_ref": "7744564f62565b04b93a2314",
+      "property_id": "prp-0efd576848a5",
+      "unit_id": "unt-a80ad179fd0b",
+      "case_key": "case:s01-boiler",
+      "title": "Gas boiler replacement (Vaillant ecoTEC plus)",
+      "vendor": "Haustechnik Kowalczyk",
+      "amount_eur": 4380.0,
+      "consent_threshold_eur": 300.0,
+      "quote_ref": "Angebot_2026-1187.pdf",
+      "summary": "Existing 2009 Vaillant ecoTEC failed again today with F.28 (3rd incident this season, affecting active family stay). Full replacement including installation and disposal: 4,380 EUR gross, 2–3 week lead time.",
+      "created_at": "2026-11-28T08:50:00Z",
+      "decide_by": "2026-11-30T11:00:00Z",
+      "goal_key": "seed:owner:loft31-boiler-replacement",
+      "rank_band": 1,
+      "rank_score": 130,
+      "rank_reasons": [
+        "linked to band 1 case(s)",
+        "owner approval required"
+      ]
+    },
+    {
+      "owner_ref": "7744564f62565b04b93a2314",
+      "property_id": "prp-0efd576848a5",
+      "unit_id": "unt-a80ad179fd0b",
+      "case_key": "case:s01-boiler",
+      "title": "Emergency Saturday heating technician call-out",
+      "vendor": "Haustechnik Kowalczyk",
+      "amount_eur": 290.0,
+      "consent_threshold_eur": 300.0,
+      "summary": "Weekend emergency call-out (180 EUR surcharge plus ~1.5h labour) to diagnose F.28 ignition fault today at 16:00 and protect active stay with 2-year-old child.",
+      "created_at": "2026-11-28T09:00:00Z",
+      "decide_by": "2026-11-28T13:00:00Z",
+      "goal_key": "seed:owner:loft31-emergency-callout",
+      "rank_band": 1,
+      "rank_score": 130,
+      "rank_reasons": [
+        "linked to band 1 case(s)",
+        "owner approval required"
+      ]
+    },
+    {
+      "owner_ref": "e4119220d341b665fcde965e",
+      "property_id": "prp-6ba760f356ae",
+      "unit_id": "unt-cab3955b7c25",
+      "case_key": "case:s11-bedbugs",
+      "title": "Certified pest control inspection & thermal treatment",
+      "vendor": "Schädlingsfrei Wien",
+      "amount_eur": 640.0,
+      "consent_threshold_eur": 0.0,
+      "summary": "Two-visit specialist protocol (first visit + 14-day follow-up) after suspected bed bug report. Studio blocked pending clearance; access scheduled with owner presence.",
+      "created_at": "2026-11-28T08:45:00Z",
+      "decide_by": "2026-11-28T17:00:00Z",
+      "goal_key": "seed:owner:stadtbahn-pest-control",
+      "rank_band": 1,
+      "rank_score": 190,
+      "rank_reasons": [
+        "linked to band 1 case(s)",
+        "owner approval required"
+      ]
+    },
+    {
+      "owner_ref": "8010cbefd890b6cb1e5d6c81",
+      "property_id": "prp-2a58d584daf5",
+      "unit_id": "unt-f7264edf7620",
+      "case_key": "case:s10-noise",
+      "title": "Smart decibel sensor installation (privacy-safe)",
+      "vendor": "Minut / Arbio Tech",
+      "amount_eur": 195.0,
+      "consent_threshold_eur": 300.0,
+      "summary": "Recommended after third building noise complaint this year. Monitors decibel spikes without recording audio to protect lease standing with Hausverwaltung.",
+      "created_at": "2026-11-28T08:55:00Z",
+      "decide_by": "2026-12-02T17:00:00Z",
+      "goal_key": "seed:owner:penthouse-decibel-sensor",
+      "rank_band": 3,
+      "rank_score": 70,
+      "rank_reasons": [
+        "linked to band 3 case(s)",
+        "owner approval required"
+      ]
+    }
+  ],
+  "owner_messages": [
+    {
+      "idem_key": "seed:owner-msg:lindenhof-1",
+      "owner_name": "Lindenhof Grundbesitz GmbH",
+      "direction": "out",
+      "sender_type": "staff",
+      "sender_name": "Jonas Albrecht (Property Management)",
+      "language": "de",
+      "body": "Guten Tag Frau Weiß, leider ist die Vaillant-Gastherme im Loft 31 heute Nacht wieder mit Fehler F.28 ausgefallen. Wir haben das Angebot von Haustechnik Kowalczyk (4.380 EUR brutto) sowie den heutigen Wochenend-Notdienst hier im Portal zur Freigabe hinterlegt.",
+      "at": "2026-11-28T08:52:00Z"
+    },
+    {
+      "idem_key": "seed:owner-msg:reiter-1",
+      "owner_name": "Sabine Reiter",
+      "direction": "out",
+      "sender_type": "staff",
+      "sender_name": "Katharina Gruber (Property Management)",
+      "language": "de",
+      "body": "Liebe Frau Reiter, die Hausverwaltung hat sich heute wegen einer Ruhestörung gestern Nacht im Penthouse gemeldet. Wir haben die aktuellen Gäste bereits formell verwarnt, eine genaue Übergabeprüfung für morgen eingeplant und erstellen bis Montag eine Stellungnahme.",
+      "at": "2026-11-28T08:56:00Z"
+    },
+    {
+      "idem_key": "seed:owner-msg:lechner-1",
+      "owner_name": "Herbert Lechner",
+      "direction": "out",
+      "sender_type": "staff",
+      "sender_name": "Katharina Gruber (Property Management)",
+      "language": "de",
+      "body": "Grüß Gott Herr Lechner, im Stadtbahn Studio wurde heute ein möglicher Schädlingsbefall gemeldet. Wir haben die Wohnung vorsorglich gesperrt — selbstverständlich betritt niemand das Studio ohne Sie. Bitte geben Sie uns kurz Bescheid, wann ein gemeinsamer Termin passt.",
+      "at": "2026-11-28T08:50:00Z"
+    }
+  ],
+  "precedents": [
+    {
+      "situation_type": "something_broken",
+      "unit_id": "unt-a80ad179fd0b",
+      "fault_family": "heating",
+      "what_was_done": "Provided portable electric heater immediately, dispatched Haustechnik Kowalczyk next morning, and refunded 100% of the single cold night.",
+      "compensation": "100% of 1 affected night (approx. 25% of 4-night stay)",
+      "outcome": "met",
+      "decided_by_team": "guest_experience",
+      "source_ref": "seed:precedent:heating-1night",
+      "at": "2026-10-19T13:00:00Z"
+    },
+    {
+      "situation_type": "lock_battery_low",
+      "unit_id": "unt-04d1cfc2733a",
+      "fault_family": "access",
+      "what_was_done": "Dispatched Field Ops Berlin proactively to swap 4x AA batteries when battery fell below 15% before a late check-in; avoided night lockout.",
+      "compensation": "None required",
+      "outcome": "met",
+      "decided_by_team": "property_management_de",
+      "source_ref": "seed:precedent:lock-battery-proactive",
+      "at": "2026-10-28T15:30:00Z"
+    },
+    {
+      "situation_type": "double_booking_move",
+      "unit_id": "unt-467bd4d4d64f",
+      "fault_family": "calendar",
+      "what_was_done": "Held equal-or-better unit in same district 5 days prior, paused automated check-in guide, and obtained explicit written guest consent before moving reservation.",
+      "compensation": "Complimentary upgrade plus 50 EUR goodwill voucher",
+      "outcome": "met",
+      "decided_by_team": "central_ops",
+      "source_ref": "seed:precedent:double-booking-early",
+      "at": "2026-11-04T10:20:00Z"
+    }
+  ],
+  "knowledge_fixes": [
+    {
+      "source_ref": "kne-4ce8284acf81",
+      "fact_subject": "unt-467bd4d4d64f",
+      "fact_attribute": "router",
+      "owner_person": "8f743b3dd2a2a18bd68c8663",
+      "current_text": "Router in Kanalblick 1.2 is a Vodafone Station in the hallway cupboard.",
+      "proposed_text": "Router in Kanalblick 1.2 was replaced with a FRITZ!Box in the hallway cupboard; restart via the power plug and check the Power/DSL LED.",
+      "evidence": [
+        "Guest Henrik Lund confirmed FRITZ!Box on site (rsv-c3c3c18f9dec)",
+        "Prior ElektroBlitz Berlin job note confirmed router swap"
+      ],
+      "affected_stays": [
+        "rsv-c3c3c18f9dec",
+        "rsv-35d51096e409"
+      ],
+      "status": "pending"
+    },
+    {
+      "source_ref": "kne-c0ef2ad3446e",
+      "fact_subject": "unt-04d1cfc2733a",
+      "fact_attribute": "backup_key_code",
+      "owner_person": "ee1603d1d91df0af67ac0065",
+      "current_text": "Two conflicting backup key box notes exist for Studio 11.",
+      "proposed_text": "Confirm backup key box reading on site and update vault handle {{cred:unt-04d1cfc2733a:backup_key}} with the single verified code.",
+      "evidence": [
+        "Conflicting values detected between unit operational notes and knowledge entry kne-c0ef2ad3446e"
+      ],
+      "affected_stays": [
+        "rsv-198d6c3f0eda"
+      ],
+      "status": "pending"
+    }
+  ],
+  "vendor_preferences": [
+    {
+      "scope_type": "property",
+      "scope_id": "prp-0efd576848a5",
+      "trade": "heating",
+      "vendor_name": "Haustechnik Kowalczyk",
+      "kind": "preferred",
+      "reason": "Main Vaillant gas boiler specialist for Lindenhof; holds historical boiler service records.",
+      "set_by": "8f743b3dd2a2a18bd68c8663"
+    },
+    {
+      "scope_type": "property",
+      "scope_id": "prp-0efd576848a5",
+      "trade": "cleaning",
+      "vendor_name": "CleanCrew Berlin",
+      "kind": "preferred",
+      "reason": "Primary turnover cleaning partner for all Lindenhof units.",
+      "set_by": "8f743b3dd2a2a18bd68c8663"
+    },
+    {
+      "scope_type": "property",
+      "scope_id": "prp-6ba760f356ae",
+      "trade": "pest_control",
+      "vendor_name": "Schädlingsfrei Wien",
+      "kind": "preferred",
+      "reason": "Certified two-visit thermal bed bug specialist for Vienna properties.",
+      "set_by": "0f4b0b0bd3d1d4ea1f71edbf"
+    }
+  ]
+}

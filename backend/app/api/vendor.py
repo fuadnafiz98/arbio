@@ -230,6 +230,9 @@ def _summary(t: Row, info: dict[str, dict[str, Any]]) -> dict[str, Any]:
         "answer_by": t["answer_by"],
         "due_at": t["due_at"],
         "status": t["status"],
+        "rank_band": t["rank_band"],
+        "rank_score": t["rank_score"],
+        "rank_reasons": list(t["rank_reasons"] or []),
         "worker_id": t["worker_id"],
     }
 
@@ -422,6 +425,8 @@ async def vendor_home(claims: Who, services: Svc) -> dict[str, Any]:
             tx.select(
                 tickets, *vendor_tickets(claims), tickets.c.status.in_(OPEN_TICKET_STATUSES)
             ).order_by(
+                tickets.c.rank_band.asc(),
+                tickets.c.rank_score.desc(),
                 sa.func.coalesce(tickets.c.planned_at, tickets.c.answer_by, tickets.c.due_at),
                 tickets.c.id,
             )

@@ -18,6 +18,7 @@ from app.db.models import (
     agent_sessions,
     cases,
     conversations,
+    decisions,
     findings,
     messages,
     reply_drafts,
@@ -266,6 +267,26 @@ async def _closed_without_staff(tx: Tx) -> dict[str, Any]:
     }
 
 
+async def _lane_share(tx: Tx) -> dict[str, Any]:
+    stmt = (
+        sa.select(decisions.c.lane, sa.func.count())
+        .where(
+            decisions.c.organisation_id == tx.org,
+            decisions.c.lane.in_(("rule", "constrained", "open")),
+        )
+        .group_by(decisions.c.lane)
+    )
+    counts = {"rule": 0, "constrained": 0, "open": 0}
+    for lane, n in (await tx.execute(stmt)).all():
+        counts[lane] = int(n)
+    total = sum(counts.values())
+    return {
+        "total": total,
+        "counts": counts,
+        "shares": {k: round(v / total, 3) if total else 0.0 for k, v in counts.items()},
+    }
+
+
 @router.get("/summary")
 async def summary(
     claims: AdminClaims,
@@ -288,6 +309,7 @@ async def summary(
             body, source = ch, "clickhouse"
         body["first_answer"] = await _first_answers(tx, services)
         body["closed_without_staff"] = await _closed_without_staff(tx)
+        body["lane_share"] = await _lane_share(tx)
     return jsonable(
         {
             "source": source,
@@ -298,6 +320,7 @@ async def summary(
                 "findings_per_task": source,
                 "first_answer": "postgres",
                 "closed_without_staff": "postgres",
+                "lane_share": "postgres",
             },
             **body,
         }

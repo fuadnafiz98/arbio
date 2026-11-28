@@ -17,6 +17,8 @@ from app.db.models import (
     feedback,
     knowledge_fixes,
     messages,
+    outbound_calls,
+    playbook_rules,
     playbook_versions,
     reply_drafts,
     tickets,
@@ -79,20 +81,28 @@ async def home(services: Svc, claims: Admin) -> dict[str, Any]:
         )
         fixes = await tx.all(tx.select(knowledge_fixes, knowledge_fixes.c.status == "pending"))
         pb_drafts = await tx.all(
-            tx.select(playbook_versions, playbook_versions.c.status.in_(("draft", "trial")))
+            tx.select(playbook_versions, playbook_versions.c.status == "draft")
+        )
+        rule_drafts = await tx.all(
+            tx.select(playbook_rules, playbook_rules.c.status.in_(("draft", "shadow")))
         )
         stuck = await tx.all(
-            tx.select(cases, cases.c.status == "open").where(
+            tx.select(cases, cases.c.status == "open")
+            .where(
                 (cases.c.overdue.is_(True))
                 | (cases.c.stuck.is_(True))
                 | cases.c.flags.any("needs_person")
                 | ((cases.c.first_reply_due_at.isnot(None)) & (cases.c.first_reply_due_at < now))
             )
+            .order_by(cases.c.rank_band.asc(), cases.c.rank_score.desc(), cases.c.id.asc())
         )
         open_cases = await tx.all(tx.select(cases, cases.c.status == "open"))
     counts: dict[str, int] = {}
+    counts_by_band: dict[str, int] = {"1": 0, "2": 0, "3": 0, "4": 0, "5": 0}
     for c in open_cases:
         counts[c["priority"]] = counts.get(c["priority"], 0) + 1
+        b = str(c["rank_band"] or 3)
+        counts_by_band[b] = counts_by_band.get(b, 0) + 1
     needs_you = (
         [
             {
@@ -102,6 +112,9 @@ async def home(services: Svc, claims: Admin) -> dict[str, Any]:
                 "due_at": t["decide_by"],
                 "case_ids": t["case_ids"],
                 "decision": t["decision"],
+                "rank_band": t["rank_band"],
+                "rank_score": t["rank_score"],
+                "rank_reasons": list(t["rank_reasons"] or []),
             }
             for t in mine
         ]
@@ -112,6 +125,9 @@ async def home(services: Svc, claims: Admin) -> dict[str, Any]:
                 "case_id": d["case_id"],
                 "title": f"Reply draft for case {d['case_id']}",
                 "due_at": d["at"],
+                "rank_band": 3,
+                "rank_score": 0,
+                "rank_reasons": [],
             }
             for d in drafts
         ]
@@ -122,11 +138,16 @@ async def home(services: Svc, claims: Admin) -> dict[str, Any]:
                 "title": t["title"],
                 "case_id": t["case_id"],
                 "due_at": t["due_at"],
+                "rank_band": t["rank_band"],
+                "rank_score": t["rank_score"],
+                "rank_reasons": list(t["rank_reasons"] or []),
             }
             for t in handovers
         ]
     )
-    needs_you.sort(key=lambda x: (x["due_at"] is None, x["due_at"] or now))
+    needs_you.sort(
+        key=lambda x: (x["rank_band"], -x["rank_score"], x["due_at"] is None, x["due_at"] or now)
+    )
     return jsonable(
         {
             "needs_you": needs_you,
@@ -150,6 +171,9 @@ async def home(services: Svc, claims: Admin) -> dict[str, Any]:
                     "status": t["status"],
                     "due_at": t["due_at"],
                     "case_id": t["case_id"],
+                    "rank_band": t["rank_band"],
+                    "rank_score": t["rank_score"],
+                    "rank_reasons": list(t["rank_reasons"] or []),
                 }
                 for t in others
             ],
@@ -164,6 +188,17 @@ async def home(services: Svc, claims: Admin) -> dict[str, Any]:
                     }
                     for v in pb_drafts
                 ],
+                "rule_drafts": [
+                    {
+                        "id": r["id"],
+                        "playbook_id": r["playbook_id"],
+                        "step": r["step"],
+                        "kind": r["kind"],
+                        "status": r["status"],
+                        "why": r["why"],
+                    }
+                    for r in rule_drafts
+                ],
             },
             "stuck_cases": [
                 {
@@ -173,10 +208,14 @@ async def home(services: Svc, claims: Admin) -> dict[str, Any]:
                     or bool(c["first_reply_due_at"] and c["first_reply_due_at"] < now),
                     "flags": c["flags"],
                     "first_reply_due_at": c["first_reply_due_at"],
+                    "rank_band": c["rank_band"],
+                    "rank_score": c["rank_score"],
+                    "rank_reasons": list(c["rank_reasons"] or []),
                 }
                 for c in stuck
             ],
             "counts": counts,
+            "counts_by_band": counts_by_band,
             "decisions_for_other_teams": len(decisions_open) - len(mine),
         }
     )
@@ -231,6 +270,14 @@ async def undo(decision_id: int, body: UndoBody, services: Svc, claims: Admin) -
             await tx.set(messages, mid, held=False, delivery_status="scheduled")
         for rid in u.get("delete_access_codes", []):
             await tx.execute(tx.delete(access_codes, access_codes.c.resource_id == rid))
+        # Cancel any delayed outbound delivery waiting inside the undo window (section 5).
+        cancelled = await tx.execute(
+            tx.update(
+                outbound_calls,
+                outbound_calls.c.decision_id == decision_id,
+                outbound_calls.c.status == "pending",
+            ).values(status="cancelled")
+        )
         await tx.set(decisions, decision_id, undone_at=now)
         await tx.insert(
             feedback,
@@ -244,7 +291,11 @@ async def undo(decision_id: int, body: UndoBody, services: Svc, claims: Admin) -
                 "at": now,
             },
         )
-    return {"decision_id": decision_id, "status": "undone"}
+    return {
+        "decision_id": decision_id,
+        "status": "undone",
+        "cancelled_deliveries": cancelled.rowcount or 0,
+    }
 
 
 class EstimateBody(BaseModel):

@@ -119,6 +119,9 @@ class MessageGuest(BaseModel):
     group="guest",
 )
 async def message_guest(ctx: ToolCtx, tx: Tx, args: MessageGuest) -> dict[str, Any]:
+    if ctx.staged_reply is not None and args.brief.audience == "guest":
+        ctx.staged_reply.add_brief(args.brief)
+        return {"status": "staged", "points": len(args.brief.points)}
     return await send_brief(ctx, tx, args.brief, idem_key=ctx.idem_key("message_guest", args))
 
 
@@ -373,10 +376,10 @@ async def send_credential(ctx: ToolCtx, tx: Tx, args: SendCredential) -> dict[st
 
 def _arrival(rsv: Row) -> datetime:
     from datetime import time
-    from zoneinfo import ZoneInfo
 
-    return datetime.combine(
+    from app.timeutil import combine_local
+
+    return combine_local(
         rsv["arrival_date"],
         time.fromisoformat(rsv["check_in_time"] or "15:00"),
-        ZoneInfo("Europe/Berlin"),
     )

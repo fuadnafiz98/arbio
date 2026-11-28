@@ -21,6 +21,8 @@ class Turn:
     tool_name: str | None = None
     tool_result: Any = None
     images: list[tuple[bytes, str]] = field(default_factory=list)
+    provider_content: dict[str, Any] | None = None
+    tool_call_id: str | None = None
 
 
 @dataclass

@@ -25,14 +25,14 @@ DDL = {
     "decision_log": """
         CREATE TABLE IF NOT EXISTS decision_log (
             session_id UInt64, at DateTime64(3, 'UTC'), decision_id UInt64, case_id UInt64,
-            tool String, level String, verdict String, decided String, policy_version String,
-            actor String
+            tool String, lane String, rule_ids Array(UInt64), level String, verdict String,
+            decided String, policy_version String, actor String
         ) ENGINE = MergeTree ORDER BY (session_id, at)""",
     "llm_calls": """
         CREATE TABLE IF NOT EXISTS llm_calls (
             session_id UInt64, case_id UInt64, at DateTime64(3, 'UTC'), tier UInt8, model String,
-            purpose String, tokens_in UInt32, tokens_out UInt32, latency_ms UInt32,
-            cache_hit UInt8, retries UInt8
+            seed Int32, lane String, purpose String, tokens_in UInt32, tokens_out UInt32,
+            latency_ms UInt32, cache_hit UInt8, retries UInt8
         ) ENGINE = MergeTree ORDER BY (session_id, at)""",
     "task_runs_log": """
         CREATE TABLE IF NOT EXISTS task_runs_log (
@@ -73,8 +73,9 @@ class Analytics:
         self.history[table].append(clean)
 
     async def _post(self, query: str, body: str | None = None) -> httpx.Response:
+        url = httpx.URL(self.url).copy_merge_params({"query": query})
         return await self.http.post(
-            self.url, params={"query": query}, content=body.encode() if body else None, timeout=5
+            url, content=body.encode() if body else None, timeout=5
         )
 
     async def ensure_tables(self) -> bool:

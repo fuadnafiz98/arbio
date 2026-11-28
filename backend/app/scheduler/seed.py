@@ -12,6 +12,7 @@ SEED = [
     ("mailbox", "mailbox", "interval", "15m"),
     ("commitments", "commitments", "interval", "1h"),
     ("promises_due", "promises_due", "interval", "5m"),
+    ("queue_wait", "queue_wait", "interval", "1m"),
     ("vendor_coverage", "vendor_coverage", "cron", "0 8 * * *"),
     ("fault_impacts", "fault_impacts", "interval", "30m"),
 ]

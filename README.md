@@ -75,6 +75,8 @@ Run these from `backend/` with Python 3.13 or newer and `uv` installed.
 | Command | Action |
 | --- | --- |
 | `make sync` | Install the dependencies. |
+| `make migrate` | Apply Alembic migrations to the configured PostgreSQL database. |
+| `make seed` | Migrate and seed PostgreSQL with the data pack and operational seed records (`backend/data/seed.json`). |
 | `make dev` | Apply migrations to the configured PostgreSQL database and run FastAPI with reload on port 4000. |
 | `make test` | Run the test suite. It needs PostgreSQL, see below. |
 | `make lint` | Run `ruff check` and `ruff format --check`. |

@@ -12,7 +12,6 @@ import json
 from datetime import UTC, date, datetime, time
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
@@ -45,9 +44,9 @@ from app.ingest.redact import Found, Redactor, Scope, Vault, make_handle
 from app.replay.situations import read_timeline
 from app.retrieval import index as chunk_index
 from app.routing.places import PlaceIndex
+from app.timeutil import DEFAULT_ZONE as BERLIN
+from app.timeutil import tz_name_for_city
 from app.vendors.seed import seed_vendors
-
-BERLIN = ZoneInfo("Europe/Berlin")
 
 
 def _read(pack: Path, name: str) -> Any:
@@ -55,7 +54,11 @@ def _read(pack: Path, name: str) -> Any:
 
 
 def _ts(value: str | None) -> datetime | None:
-    return datetime.fromisoformat(value) if value else None
+    if not value:
+        return None
+    from app.timeutil import to_utc
+
+    return to_utc(datetime.fromisoformat(value))
 
 
 async def clear(tx: Tx, *, pack_too: bool) -> None:
@@ -251,6 +254,7 @@ class _Loader:
                     "parent_pms_id": p.get("parent"),
                     "name": prof.get("name") or p.get("city"),
                     "city": city,
+                    "timezone": tz_name_for_city(city),
                     "postcode": addr.get("zipCode"),
                     "lat": geo.get("lat"),
                     "lon": geo.get("lng"),

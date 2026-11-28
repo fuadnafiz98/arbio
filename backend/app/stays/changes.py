@@ -10,7 +10,6 @@ move) and an active hold on the new flat covering every night.
 
 from datetime import date, datetime, time, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
@@ -40,8 +39,8 @@ from app.ingest.redact import make_handle
 from app.messages.store import conversation_for, send_outbound
 from app.stays.availability import LIVE, is_free, night_range, remaining_nights, today
 from app.tickets import service as ticket_service
+from app.timeutil import DEFAULT_ZONE as BERLIN
 
-BERLIN = ZoneInfo("Europe/Berlin")
 CLEAN_TIME = time(11, 30)
 DEAD_TICKET = ("cancelled", "declined", "expired")
 

@@ -43,26 +43,33 @@ async def test_gemini_structured_output_and_function_calling():
         model,
         1,
         Prompt(
-            system="Return JSON.",
+            system="List the guest's issues and return their language as a two-letter ISO 639-1 code.",
             turns=[Turn(role="user", text="Die Dusche ist kalt und das WLAN geht nicht.")],
         ),
         None,
         Split,
     )
-    assert out.data is not None and out.data.language.startswith("de") and out.tokens_in > 0
-    tools = [registry.get("get_stay"), registry.get("message_guest")]
-    out = await gemini.generate(
-        key,
-        model,
-        1,
-        Prompt(
-            system="You are an operations agent. First read the stay with get_stay.",
-            turns=[Turn(role="user", text="The guest asks: when is check-out?")],
-        ),
-        tools,
-        None,
+    assert out.data is not None and out.data.language == "de" and out.tokens_in > 0
+    tools = [registry.get("get_stay")]
+    prompt = Prompt(
+        system="Call get_stay first. After it returns, answer the guest in plain text.",
+        turns=[Turn(role="user", text="The guest asks: when is check-out?")],
     )
-    assert out.tool_calls and out.tool_calls[0].name == "get_stay"
+    out = await gemini.generate(key, model, 1, prompt, tools, None, force_tool=True)
+    assert [call.name for call in out.tool_calls] == ["get_stay"]
+    prompt.turns.extend(
+        [
+            gemini.model_turn(out),
+            Turn(
+                role="tool",
+                tool_name="get_stay",
+                tool_call_id=out.tool_calls[0].id or None,
+                tool_result={"checkout": "10:00"},
+            ),
+        ]
+    )
+    out = await gemini.generate(key, model, 1, prompt, tools, None)
+    assert out.text and "10" in out.text
 
 
 @pytest.mark.skipif(not os.environ.get("TAVILY_API_KEY"), reason="TAVILY_API_KEY not set")

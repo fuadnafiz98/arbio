@@ -2,12 +2,10 @@
 
 from collections.abc import Iterable
 from datetime import date, datetime
-from zoneinfo import ZoneInfo
 
 from app.api.ui import schema
 from app.db.session import Row
-
-BERLIN = ZoneInfo("Europe/Berlin")
+from app.timeutil import DEFAULT_ZONE as BERLIN
 
 
 def iso(value: datetime | date | str | None) -> str:

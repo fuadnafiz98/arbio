@@ -28,6 +28,7 @@
   ],
   "steps": [
     {
+      "id": "inform_from_source",
       "goal": "Attach the guest to the building fault and tell them what the building management said",
       "tools": [
         "message_guest",
@@ -36,6 +37,7 @@
       "why": "One fault, every affected guest told from the same source"
     },
     {
+      "id": "verify_new_estimate",
       "goal": "Ask the owner team to confirm a new estimate a guest reports",
       "tools": [
         "contact_outside",
@@ -44,6 +46,7 @@
       "why": "A guest's report is a claim until the owner team confirms it"
     },
     {
+      "id": "interim_help",
       "goal": "Offer help while it lasts",
       "tools": [
         "search_knowledge",
@@ -52,6 +55,7 @@
       "why": "An electric heater or a café nearby helps while it lasts"
     },
     {
+      "id": "compensation",
       "goal": "Decide compensation once the outage is over",
       "tools": [
         "request_money_decision"

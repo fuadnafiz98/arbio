@@ -18,7 +18,18 @@ from typing import Any
 from pydantic import BaseModel
 
 from app.agent import session as sessions
-from app.db.models import cases, decisions, facts, properties, reservations, units
+from app.db.models import (
+    assist_items,
+    cases,
+    decisions,
+    facts,
+    holds,
+    outbound_calls,
+    properties,
+    reservations,
+    units,
+    vendor_time_off,
+)
 from app.db.session import Tx
 from app.events.stream import Audience
 from app.gate import hard_rules
@@ -129,6 +140,10 @@ async def _record(
             "tool": tool,
             "args": args,
             "decided": f"{tool}: {verdict}",
+            "lane": ctx.lane,
+            "rule_ids": list(ctx.rule_ids or []),
+            "snapshot": ctx.snapshot,
+            "snapshot_hash": ctx.snapshot_hash,
             "verdict": verdict,
             "level": level,
             "policy_version": answer.policy_version if answer else None,
@@ -149,6 +164,8 @@ async def _record(
             "decision_id": row["id"],
             "case_id": ctx.case_id or 0,
             "tool": tool,
+            "lane": ctx.lane or "",
+            "rule_ids": [int(r) for r in (ctx.rule_ids or [])],
             "level": level or "",
             "verdict": verdict,
             "decided": f"{tool}: {verdict}",
@@ -368,7 +385,70 @@ async def submit(ctx: ToolCtx, tool: Tool, args: BaseModel, *, idem: str | None 
             await _append_result(tx, ctx, tool.name, idem, v)
             return v
 
+        # Person mode (section 20): allow-level back-office tools run; notify-level tools wait
+        # as proposed-action cards for the person to run with one click.
+        if (
+            ctx.mode == "assist"
+            and level == "notify"
+            and ctx.case_id is not None
+            and (ctx.actor or {}).get("type", "agent") == "agent"
+        ):
+            item = await tx.insert(
+                assist_items,
+                {
+                    "case_id": ctx.case_id,
+                    "kind": "proposed_action",
+                    "body": {
+                        "key": f"proposed:{tool.name}:{idem}",
+                        "tool": tool.name,
+                        "args": a,
+                        "level": "notify",
+                        "reason": answer.reason or f"Proposed {tool.name.replace('_', ' ')}",
+                        "idem_key": idem,
+                    },
+                    "source_refs": [],
+                    "event_id": ctx.event["id"] if ctx.event else None,
+                    "created_at": ctx.now(),
+                },
+            )
+            v = Verdict(
+                "pending_approval",
+                result={
+                    "proposed_action_id": item["id"],
+                    "tool": tool.name,
+                    "reason": "Waiting on assist panel in person mode",
+                },
+                level="notify",
+            )
+            v.decision_id = await _record(
+                tx,
+                ctx,
+                tool.name,
+                a,
+                verdict="proposed_action",
+                level="notify",
+                answer=answer,
+                result=v.result,
+            )
+            await _append_result(tx, ctx, tool.name, idem, v)
+            tx.after_commit(
+                lambda: services.bus.publish(
+                    "assist.updated",
+                    ctx.case_id,
+                    f"proposed action: {tool.name}",
+                    ctx.now(),
+                    Audience(),
+                    case_id=ctx.case_id,
+                )
+            )
+            return v
+
         # allow / notify: run it.
+        before_outbound = await tx.scalars(
+            tx.select_cols(outbound_calls, outbound_calls.c.id).where(
+                outbound_calls.c.status == "pending"
+            )
+        )
         try:
             async with tx.conn.begin_nested():
                 result = await tool.run(ctx, tx, args)
@@ -392,6 +472,21 @@ async def submit(ctx: ToolCtx, tool: Tool, args: BaseModel, *, idem: str | None 
             result=result,
             undo=undo,
         )
+        # Delivery caused by a notify-level action waits until its undo window passes (section 5).
+        if level == "notify" and answer and answer.undo_window_seconds:
+            deliver_after = ctx.now() + timedelta(seconds=answer.undo_window_seconds)
+            existing_set = set(before_outbound)
+            new_calls = await tx.all(
+                tx.select(outbound_calls, outbound_calls.c.status == "pending")
+            )
+            for oc in new_calls:
+                if oc["id"] not in existing_set:
+                    await tx.set(
+                        outbound_calls,
+                        oc["id"],
+                        deliver_after=deliver_after,
+                        decision_id=v.decision_id,
+                    )
         await _append_result(tx, ctx, tool.name, idem, v)
         if level == "notify":
             services.bus.publish(
@@ -405,15 +500,15 @@ async def submit(ctx: ToolCtx, tool: Tool, args: BaseModel, *, idem: str | None 
         return v
 
 
-# Tools that never ask, even when a trial playbook forces asking (they only read or ask).
+# Tools that never ask, even in the open lane (they only read, propose, or ask).
 _ALWAYS_ALLOWED = {
     "message_guest",
     "ask_clarifying_question",
     "make_promise",
-    "start_playbook",
-    "advance_step",
-    "switch_playbook",
+    "propose_rule",
     "propose_playbook_change",
+    "playbook_does_not_fit",
+    "finish_turn",
     "propose_knowledge_fix",
     "mark_fact_disputed",
     "request_money_decision",
@@ -423,6 +518,70 @@ _ALWAYS_ALLOWED = {
     "hold_unit",
     "release_hold",
 }
+
+
+async def check_resume_freshness(
+    tx: Tx,
+    services: Any,
+    tool_name: str,
+    args: dict[str, Any],
+    ticket: Any,
+) -> str | None:
+    """Re-check whether a resumed decision is still valid before running (plan section 11).
+
+    Returns a human-readable stale reason if something changed while waiting, else ``None``.
+    """
+    from datetime import datetime
+
+    now = services.now()
+
+    # 1. Hold freshness: if the call relies on a hold, it must still be active and not contested.
+    hold_id = args.get("hold_id")
+    if hold_id:
+        h = await tx.get(holds, int(hold_id))
+        if h is None or h["status"] != "active":
+            status = h["status"] if h else "missing"
+            return f"the hold expired or is no longer active ({status})"
+        if args.get("to_unit_id") and h["unit_id"] != args["to_unit_id"]:
+            return "the hold does not match the target flat"
+
+    # 2. Stay freshness: guest hasn't checked out or cancelled before a move/entry.
+    rid = args.get("reservation_id") or ticket["reservation_id"]
+    if rid and tool_name in ("move_reservation", "open_tickets", "assign_vendor"):
+        rsv = await tx.get(reservations, rid)
+        if rsv and rsv["lifecycle_state"] in ("post_checkout", "completed", "cancelled"):
+            if tool_name == "move_reservation":
+                return f"the guest stay is already {rsv['lifecycle_state']}"
+
+    # 3. Vendor slot freshness: planned_at has not passed and vendor is not on time off.
+    planned_raw = args.get("planned_at")
+    if planned_raw:
+        try:
+            planned = (
+                planned_raw
+                if isinstance(planned_raw, datetime)
+                else datetime.fromisoformat(str(planned_raw))
+            )
+            if planned < now:
+                return "the offered vendor slot has already passed"
+            vid = args.get("vendor_id")
+            if vid:
+                offs = await tx.all(
+                    tx.select(vendor_time_off, vendor_time_off.c.vendor_id == int(vid))
+                )
+                for off in offs:
+                    per = off["period"]
+                    if per and per.lower and per.upper and per.lower <= planned <= per.upper:
+                        return "the vendor is now on time off during the planned slot"
+        except (TypeError, ValueError):
+            pass
+
+    # 4. Fact status freshness: a brief or fact referenced must not have turned conflicting.
+    problem = await _fact_status_problem(tx, args)
+    if problem:
+        return problem
+
+    return None
 
 
 async def _fact_status_problem(tx: Tx, a: dict[str, Any]) -> str | None:

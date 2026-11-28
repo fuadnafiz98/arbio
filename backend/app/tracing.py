@@ -1,7 +1,8 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
+from typing import Any
 
-from langfuse import Langfuse
+from langfuse import Langfuse, LangfuseGeneration
 
 from app.settings import Settings
 
@@ -43,3 +44,27 @@ def trace_operation(client: Langfuse | None, name: str) -> Iterator[dict[str, st
         span.update(output=output)
     finally:
         span.end()
+
+
+@contextmanager
+def trace_generation(
+    client: Langfuse | None,
+    name: str,
+    model: str,
+    *,
+    metadata: dict[str, Any] | None = None,
+) -> Iterator[LangfuseGeneration | None]:
+    if client is None:
+        yield None
+        return
+    generation = client.start_observation(
+        name=name, as_type="generation", model=model, metadata=metadata
+    )
+    try:
+        yield generation
+    except Exception as exc:
+        # Provider errors may include prompt or request data.
+        generation.update(level="ERROR", status_message=type(exc).__name__)
+        raise
+    finally:
+        generation.end()

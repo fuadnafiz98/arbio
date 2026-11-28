@@ -11,7 +11,6 @@ import re
 from collections.abc import AsyncGenerator
 from datetime import datetime, time, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from app.agent.compensation import propose
 from app.db.models import (
@@ -30,9 +29,9 @@ from app.db.session import Row
 from app.ingest.goal_keys import thing_of, trade_for
 from app.llm.types import ModelOutput, ToolCall
 from app.replies.brief import Brief, BriefPromise, Point
+from app.timeutil import DEFAULT_ZONE as BERLIN
 from app.tools.registry import ToolCtx
 
-BERLIN = ZoneInfo("Europe/Berlin")
 Calls = list[ToolCall]
 Gen = AsyncGenerator[Calls, list[dict[str, Any]]]
 

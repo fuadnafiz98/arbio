@@ -34,12 +34,19 @@ NEEDS_RE = re.compile("^(" + "|".join(_NEEDS) + ")$")
 
 
 class Step(BaseModel):
+    id: str | None = None
     goal: str
     tools: list[str]
     why: str
     needs: list[str] = []
     # Optional words that tell the offline policy this step applies to the message.
     when: list[str] = []
+
+    def step_id(self, index: int = 0) -> str:
+        if self.id:
+            return self.id
+        slug = re.sub(r"[^a-z0-9]+", "_", self.goal.lower()).strip("_")[:40]
+        return slug or f"step_{index}"
 
 
 class Proof(BaseModel):
@@ -66,8 +73,10 @@ class PlaybookBody(BaseModel):
     title: str
     scope: Literal["reservation", "unit", "building", "property"]
     owner_team: str
+    situation_types: list[str] = []
     urgency: Literal["urgent", "high", "normal", "low"] = "normal"
     signals: list[str] = []
+    observations: dict[str, list[str | bool | int]] = {}
     guidance: str = ""
     gather: list[str] = []
     steps: list[Step]
@@ -75,6 +84,9 @@ class PlaybookBody(BaseModel):
     update_guest_every_minutes: int | None = None
     trade: str | None = None
     proof: Proof
+
+    def effective_situation_types(self) -> list[str]:
+        return list(dict.fromkeys([self.id, *self.situation_types]))
 
     @field_validator("signals")
     @classmethod

@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from app.timeutil import format_utc as _format_at
+
 
 @dataclass(frozen=True)
 class Audience:
@@ -49,7 +51,7 @@ class Bus:
             type=type_,
             body={
                 "id": ref_id,
-                "at": at.isoformat() if at else None,
+                "at": _format_at(at),
                 "summary": summary,
                 **extra,
             },
@@ -76,7 +78,7 @@ class Bus:
 
 
 GUEST_TYPES = {"status.updated", "message.created", "consent.created"}
-VENDOR_TYPES = {"ticket.offered", "ticket.updated", "ticket.cancelled"}
+VENDOR_TYPES = {"ticket.offered", "ticket.updated", "ticket.ranked", "ticket.cancelled"}
 PROPERTY_TYPES = {"issue.updated", "consent.created", "device.flagged", "report.created"}
 
 

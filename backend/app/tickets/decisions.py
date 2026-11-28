@@ -266,17 +266,23 @@ async def decide(
                     "review_threat": dec.get("review_threat"),
                 },
             )
-    resumes = await resume(tx, services, decided)
-    return {
+    resumes, stale_reason = await resume(tx, services, decided)
+    out: dict[str, Any] = {
         "status": "decided",
         "resumes_session_id": resumes[0] if resumes else None,
         "resumes_session_ids": resumes,
         "remainder_ticket_id": second["id"] if second else None,
     }
+    if stale_reason:
+        out["stale"] = True
+        out["reason"] = stale_reason
+    return out
 
 
-async def resume(tx: Tx, services: Any, ticket: Row) -> list[int]:
-    """Emit one ``decision_result`` per waiting session (a joint decision wakes them all)."""
+async def resume(tx: Tx, services: Any, ticket: Row) -> tuple[list[int], str | None]:
+    """Emit one ``decision_result`` per waiting session; re-checks freshness first (section 11)."""
+    from app.gate import gate
+
     rows = await tx.all(
         tx.select(
             pending_calls,
@@ -285,8 +291,49 @@ async def resume(tx: Tx, services: Any, ticket: Row) -> list[int]:
         )
     )
     now = services.now()
-    sessions = []
+    sessions: list[int] = []
+    stale_reason: str | None = None
     for p in rows:
+        args, refusal = gate.option_args(ticket, dict(p["args"] or {}))
+        stale: str | None = None
+        if args is not None and p["tool"] != "wait":
+            stale = await gate.check_resume_freshness(tx, services, p["tool"], args, ticket)
+        if stale:
+            stale_reason = stale
+            await tx.set(
+                pending_calls,
+                p["id"],
+                resolved_at=now,
+                outcome={**(ticket["result"] or {}), "stale": True, "reason": stale},
+            )
+            await add_update(
+                tx,
+                ticket["id"],
+                by="engine",
+                kind="note",
+                body={"stale": True, "reason": stale},
+                at=now,
+            )
+            await enqueue(
+                tx,
+                services,
+                internal(
+                    "decision_result",
+                    now,
+                    {
+                        "ticket_id": ticket["id"],
+                        "session_id": p["session_id"],
+                        "pending_call_id": p["id"],
+                        "kind": ticket["kind"],
+                        "stale": True,
+                        "stale_reason": stale,
+                    },
+                    f"Decision {ticket['id']} was answered but is stale ({stale}); re-plan.",
+                    dedupe=f"decision:{ticket['id']}:{p['id']}:stale",
+                ),
+            )
+            sessions.append(p["session_id"])
+            continue
         await tx.set(pending_calls, p["id"], resolved_at=now, outcome=ticket["result"])
         await enqueue(
             tx,
@@ -310,4 +357,4 @@ async def resume(tx: Tx, services: Any, ticket: Row) -> list[int]:
         from app.tickets.service import notify_sessions
 
         await notify_sessions(tx, services, ticket, "decided", by=ticket["decided_by"] or "?")
-    return sessions
+    return sessions, stale_reason

@@ -22,7 +22,15 @@ from app.llm.types import ModelOutput, Prompt, Turn
 from app.replies.pipeline import run_pipeline
 
 SUPERSEDED = ("superseded", "released")
-ITEM_KINDS = ("next_action", "suggested_reply", "warning", "fact", "linked_item", "lookup")
+ITEM_KINDS = (
+    "next_action",
+    "suggested_reply",
+    "proposed_action",
+    "warning",
+    "fact",
+    "linked_item",
+    "lookup",
+)
 
 
 async def _insert(
@@ -138,12 +146,14 @@ async def current_items(tx: Tx, case_id: int) -> dict[str, Any]:
     out: dict[str, Any] = {
         "next_action": None,
         "suggested_reply": None,
+        "proposed_actions": [],
         "warnings": [],
         "facts": [],
         "linked_items": [],
         "lookups": [],
     }
     plural = {
+        "proposed_action": "proposed_actions",
         "warning": "warnings",
         "fact": "facts",
         "linked_item": "linked_items",

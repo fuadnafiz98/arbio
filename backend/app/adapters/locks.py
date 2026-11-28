@@ -9,7 +9,6 @@ goes straight into the vault (``credentials``), never into any other table.
 import secrets
 from datetime import date, datetime, time
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
@@ -18,8 +17,8 @@ from app.db.models import access_codes, credentials, locks, units
 from app.db.session import Row, Tx
 from app.ingest import credentials as vault_store
 from app.ingest.redact import Found, make_handle
+from app.timeutil import DEFAULT_ZONE as BERLIN
 
-BERLIN = ZoneInfo("Europe/Berlin")
 LOW_BATTERY = 20
 
 

@@ -12,7 +12,6 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Annotated, Any, Literal
-from zoneinfo import ZoneInfo
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, Query
@@ -42,9 +41,9 @@ from app.ingest.goal_keys import thing_of
 from app.services import Services
 from app.tickets.decisions import decide
 from app.tickets.service import TicketError
+from app.timeutil import DEFAULT_ZONE as BERLIN
 
 router = APIRouter(prefix="/property", tags=["property"])
-BERLIN = ZoneInfo("Europe/Berlin")
 
 PMClaims = Annotated[Claims, Depends(PROPERTY)]
 Svc = Annotated[Services, Depends(get_services)]

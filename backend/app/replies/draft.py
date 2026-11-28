@@ -100,12 +100,29 @@ async def write(
     now = services.now()
 
     async def offline() -> ModelOutput:
+        from app.replies.templates import maybe_template
+
         if previous is not None:
             text = repair(previous.text, brief)
             en = repair(previous.translation_en, brief) if brief.language != "en" else text
         else:
-            text = phrases.render(brief, brief.language, now)
-            en = phrases.render(brief, "en", now) if brief.language != "en" else text
+            tmpl = maybe_template(
+                brief.kind,
+                brief.points,
+                language=brief.language,
+                next_update_at=brief.next_update_at,
+            )
+            text = tmpl or phrases.render(brief, brief.language, now)
+            if brief.language != "en":
+                tmpl_en = maybe_template(
+                    brief.kind,
+                    brief.points,
+                    language="en",
+                    next_update_at=brief.next_update_at,
+                )
+                en = tmpl_en or phrases.render(brief, "en", now)
+            else:
+                en = text
         data = DraftOut(text=text, translation_en=en)
         return ModelOutput(
             text=data.model_dump_json(), tool_calls=[], model="offline-phrases", tier=0, data=data

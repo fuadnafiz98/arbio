@@ -1,100 +1,66 @@
-"""Playbook tools. A running need keeps its version; proposals only create drafts."""
+"""Playbook and rule tools (plan section 10).
+
+The model cannot start, advance or switch a playbook; code owns the path (section 8).
+Proposals only create drafts for review and backtesting.
+"""
 
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from app.db.models import needs
+from app.db.models import feedback, needs
 from app.db.session import Tx
-from app.playbooks import store
 from app.tools.registry import ToolCtx, ToolError, registry
 
 
-async def _need(ctx: ToolCtx, tx: Tx, need_id: int | None):
-    nid = need_id or (ctx.need["id"] if ctx.need else None)
-    row = await tx.get(needs, nid) if nid else None
-    if not row or (ctx.case and row["case_id"] != ctx.case["id"]):
-        raise ToolError("No such need in this case")
-    return row
-
-
-class StartPlaybook(BaseModel):
-    playbook_id: str
-    need_id: int | None = None
-
-
-@registry.register(
-    "start_playbook",
-    StartPlaybook,
-    description="Start a playbook for a need; the need keeps this version.",
-    group="playbook",
-)
-async def start_playbook(ctx: ToolCtx, tx: Tx, args: StartPlaybook) -> dict[str, Any]:
-    need = await _need(ctx, tx, args.need_id)
-    got = await store.active(tx, args.playbook_id)
-    if not got:
-        raise ToolError("Unknown playbook")
-    row, body = got
-    await tx.set(
-        needs,
-        need["id"],
-        playbook_id=args.playbook_id,
-        playbook_version_id=row["id"],
-        step=0,
-        proof=body.proof.model_dump(exclude_none=True),
-    )
-    await store.count(tx, row["id"], "uses")
-    return {"need_id": need["id"], "playbook": args.playbook_id, "version": row["version"]}
-
-
-class AdvanceStep(BaseModel):
-    step: int
-    note: str = ""
-    need_id: int | None = None
+class ProposeRule(BaseModel):
+    playbook_id: str | None = None
+    step: str | None = None
+    kind: str = "say"
+    priority: int = Field(default=50, ge=0, le=1000)
+    when: dict[str, Any] = Field(default_factory=dict)
+    then: dict[str, Any] = Field(default_factory=dict)
+    why: str
+    evidence_decision_ids: list[int] = Field(default_factory=list)
 
 
 @registry.register(
-    "advance_step",
-    AdvanceStep,
-    description="Record that a need moved to a step of its playbook.",
+    "propose_rule",
+    ProposeRule,
+    description=(
+        "Propose a new playbook rule; it is validated by code, backtested against past "
+        "snapshots, and enters as a draft."
+    ),
     group="playbook",
 )
-async def advance_step(ctx: ToolCtx, tx: Tx, args: AdvanceStep) -> dict[str, Any]:
-    need = await _need(ctx, tx, args.need_id)
-    await tx.set(needs, need["id"], step=args.step, hypothesis=args.note or need["hypothesis"])
-    return {"need_id": need["id"], "step": args.step}
+async def propose_rule(ctx: ToolCtx, tx: Tx, args: ProposeRule) -> dict[str, Any]:
+    from app.rules import store as rule_store
 
-
-class SwitchPlaybook(BaseModel):
-    playbook_id: str
-    reason: str
-    need_id: int | None = None
-
-
-@registry.register(
-    "switch_playbook",
-    SwitchPlaybook,
-    description="Switch a need to another playbook when the first one does not fit.",
-    group="playbook",
-)
-async def switch_playbook(ctx: ToolCtx, tx: Tx, args: SwitchPlaybook) -> dict[str, Any]:
-    need = await _need(ctx, tx, args.need_id)
-    got = await store.active(tx, args.playbook_id)
-    if not got:
-        raise ToolError("Unknown playbook")
-    row, body = got
-    await tx.set(
-        needs,
-        need["id"],
-        playbook_id=args.playbook_id,
-        playbook_version_id=row["id"],
-        situation_type=args.playbook_id,
-        step=0,
-        proof=body.proof.model_dump(exclude_none=True),
-        changes_if=args.reason,
-    )
-    await store.count(tx, need["playbook_version_id"], "corrections")
-    return {"need_id": need["id"], "playbook": args.playbook_id}
+    try:
+        row = await rule_store.create_rule(
+            tx,
+            ctx.services,
+            {
+                "playbook_id": args.playbook_id,
+                "step": args.step,
+                "kind": args.kind,
+                "priority": args.priority,
+                "when": args.when,
+                "then": args.then,
+                "why": args.why,
+                "evidence": args.evidence_decision_ids,
+            },
+            created_by="agent",
+            status="draft",
+            run_backtest=True,
+        )
+    except rule_store.RuleError as exc:
+        raise ToolError(f"Rule failed checks: {exc}") from exc
+    return {
+        "rule_id": row["id"],
+        "status": row["status"],
+        "backtest": row["backtest"],
+    }
 
 
 class ProposePlaybookChange(BaseModel):
@@ -127,3 +93,56 @@ async def propose_playbook_change(
     except LookupError as exc:
         raise ToolError("Unknown playbook") from exc
     return {"version_id": row["id"], "version": row["version"], "status": row["status"]}
+
+
+class PlaybookDoesNotFit(BaseModel):
+    reason: str
+    need_id: int | None = None
+
+
+@registry.register(
+    "playbook_does_not_fit",
+    PlaybookDoesNotFit,
+    description=(
+        "Move the current need from the constrained lane to the open lane when the active "
+        "playbook does not fit this situation; stored as feedback."
+    ),
+    group="playbook",
+)
+async def playbook_does_not_fit(
+    ctx: ToolCtx, tx: Tx, args: PlaybookDoesNotFit
+) -> dict[str, Any]:
+    nid = args.need_id or (ctx.need["id"] if ctx.need else None)
+    if nid:
+        row = await tx.get(needs, nid)
+        if row is None or (ctx.case and row["case_id"] != ctx.case["id"]):
+            raise ToolError("No such need in this case")
+        await tx.set(needs, nid, lane="open", changes_if=args.reason)
+    ctx.marked_not_fit = True
+    await tx.insert(
+        feedback,
+        {
+            "case_id": ctx.case_id,
+            "from_type": "agent",
+            "from_sub": f"session:{ctx.session_id}",
+            "reason": "wrong_playbook",
+            "note": args.reason,
+            "effects": [{"kind": "lane_drop", "to": "open", "need_id": nid}],
+            "at": ctx.now(),
+        },
+    )
+    return {"need_id": nid, "lane": "open", "reason": args.reason}
+
+
+class FinishTurn(BaseModel):
+    summary: str = ""
+
+
+@registry.register(
+    "finish_turn",
+    FinishTurn,
+    description="End the current turn in a model lane once no more tool calls are needed.",
+    group="playbook",
+)
+async def finish_turn(ctx: ToolCtx, tx: Tx, args: FinishTurn) -> dict[str, Any]:
+    return {"finished": True, "summary": args.summary}

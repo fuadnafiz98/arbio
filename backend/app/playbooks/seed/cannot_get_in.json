@@ -3,6 +3,7 @@
   "title": "Guest cannot get in",
   "scope": "reservation",
   "owner_team": "guest_comm_de_at",
+  "situation_types": ["cannot_get_in", "locked_out", "code_not_working"],
   "urgency": "urgent",
   "signals": [
     "does not open",
@@ -26,6 +27,7 @@
   ],
   "steps": [
     {
+      "id": "resend_code",
       "goal": "Resend the personal code and the entry steps",
       "tools": [
         "send_credential",
@@ -34,9 +36,11 @@
       "why": "Most failures are a mistyped code or the wrong door"
     },
     {
+      "id": "backup_key",
       "goal": "Send the backup key location and code",
       "tools": [
-        "send_credential"
+        "send_credential",
+        "open_tickets"
       ],
       "needs": [
         "guest_verified",
@@ -45,6 +49,7 @@
       "why": "Fastest way in when the lock itself fails"
     },
     {
+      "id": "return_key_check",
       "goal": "Open a job to check the key is back in the box",
       "tools": [
         "open_tickets"
@@ -52,18 +57,23 @@
       "why": "The key must not stay out after the stay"
     },
     {
+      "id": "person_on_site",
       "goal": "Bring in Property Management on call",
       "tools": [
-        "open_tickets"
+        "find_vendors",
+        "open_tickets",
+        "assign_vendor"
       ],
       "why": "No backup worked"
     },
     {
+      "id": "move",
       "goal": "Offer a move to a held replacement",
       "tools": [
         "find_availability",
         "hold_unit",
-        "ask_guest_consent"
+        "ask_guest_consent",
+        "move_reservation"
       ],
       "needs": [
         "decision:move",

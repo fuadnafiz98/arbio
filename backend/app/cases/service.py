@@ -3,13 +3,12 @@
 import json
 from datetime import datetime, time, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from app.db.models import cases, needs, promises, reservations
 from app.db.session import Row, Tx
 from app.events.stream import Audience
+from app.timeutil import DEFAULT_ZONE as BERLIN
 
-BERLIN = ZoneInfo("Europe/Berlin")
 PRIORITY_RANK = {
     "critical": 10,
     "urgent": 20,

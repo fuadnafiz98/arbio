@@ -10,14 +10,14 @@ import logging
 import re
 from datetime import datetime, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import sqlalchemy as sa
 
 from app.db.models import scheduled_tasks, task_runs
+from app.timeutil import DEFAULT_ZONE as BERLIN
 
 log = logging.getLogger(__name__)
-BERLIN = ZoneInfo("Europe/Berlin")
+
 _DURATION = re.compile(r"^(\d+)\s*(s|m|h|d)$")
 
 
@@ -47,8 +47,11 @@ def _cron_field(spec: str, lo: int, hi: int) -> set[int]:
     return out
 
 
-def cron_next(expr: str, after: datetime) -> datetime:
-    """Next time after ``after`` matching a 5-field cron expression, in Europe/Berlin."""
+def cron_next(expr: str, after: datetime, tz_name: str | None = None) -> datetime:
+    """Next UTC instant after ``after`` matching a 5-field cron expression in ``tz_name`` (DST-safe)."""
+    from app.timeutil import UTC, zone
+
+    tz = zone(tz_name)
     fields = expr.split()
     if len(fields) != 5:
         raise ValueError("cron needs 5 fields")
@@ -57,36 +60,42 @@ def cron_next(expr: str, after: datetime) -> datetime:
     days = _cron_field(fields[2], 1, 31)
     months = _cron_field(fields[3], 1, 12)
     weekdays = {d % 7 for d in _cron_field(fields[4], 0, 7)}  # 0 and 7 are Sunday
-    t = after.astimezone(BERLIN).replace(second=0, microsecond=0) + timedelta(minutes=1)
+    # Step in wall-clock minutes so a "12:00 every day" schedule stays at 12:00 local time across DST.
+    local_start = after.astimezone(tz).replace(second=0, microsecond=0) + timedelta(minutes=1)
+    naive = local_start.replace(tzinfo=None)
     for _ in range(366 * 24 * 60):
         if (
-            t.minute in minutes
-            and t.hour in hours
-            and t.day in days
-            and t.month in months
-            and (t.isoweekday() % 7) in weekdays
+            naive.minute in minutes
+            and naive.hour in hours
+            and naive.day in days
+            and naive.month in months
+            and (naive.isoweekday() % 7) in weekdays
         ):
-            return t
-        t += timedelta(minutes=1)
+            candidate = naive.replace(tzinfo=tz).astimezone(UTC)
+            if candidate > after:
+                return candidate
+        naive += timedelta(minutes=1)
     raise ValueError("cron expression never matches")
 
 
-def next_run(kind: str, value: str, after: datetime) -> datetime | None:
+def next_run(kind: str, value: str, after: datetime, tz_name: str | None = None) -> datetime | None:
     if kind == "interval":
         return after + parse_duration(value)
     if kind == "cron":
-        return cron_next(value, after)
+        return cron_next(value, after, tz_name=tz_name)
     if kind == "once":
-        at = datetime.fromisoformat(value)
+        from app.timeutil import to_utc
+
+        at = to_utc(datetime.fromisoformat(value), tz_name)
         return at if at > after else None
     raise ValueError(f"Unknown schedule kind {kind}")
 
 
-def validate_schedule(kind: str, value: str) -> None:
+def validate_schedule(kind: str, value: str, tz_name: str | None = None) -> None:
     if kind == "interval":
         parse_duration(value)
     elif kind == "cron":
-        cron_next(value, datetime(2026, 1, 1, tzinfo=BERLIN))
+        cron_next(value, datetime(2026, 1, 1, tzinfo=BERLIN), tz_name=tz_name)
     elif kind == "once":
         datetime.fromisoformat(value)
     else:
@@ -150,7 +159,12 @@ async def run_task(services: Any, task: Any) -> dict[str, Any]:
                 # The override ran; the base schedule is untouched (section 21).
                 nxt = base
             else:
-                nxt = next_run(task["schedule_kind"], task["schedule_value"], now)
+                nxt = next_run(
+                    task["schedule_kind"],
+                    task["schedule_value"],
+                    now,
+                    tz_name=task.get("schedule_tz") if hasattr(task, "get") else task["schedule_tz"],
+                )
         done = (
             outcome == "expired"
             or (task["max_runs"] is not None and run_count >= task["max_runs"])
@@ -193,8 +207,18 @@ async def run_task(services: Any, task: Any) -> dict[str, Any]:
 
 
 async def tick(services: Any) -> list[dict[str, Any]]:
-    """Run every due task once. Returns what ran."""
+    """Run every due task once and refresh ranks for open cases on each clock tick (section 7)."""
     ran = []
     for task in await due_tasks(services):
         ran.append(await run_task(services, task))
+    try:
+        from app.db.models import cases
+        from app.ranking.score import rank_linked
+
+        async with services.db.tx() as tx:
+            open_cases = await tx.all(tx.select(cases, cases.c.status == "open"))
+            for c in open_cases:
+                await rank_linked(tx, services, case_id=c["id"])
+    except Exception:
+        log.exception("Rank refresh on tick failed")
     return ran

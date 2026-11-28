@@ -6,11 +6,9 @@ so the engine can hold and replace them (section 25.6).
 """
 
 from datetime import date, datetime, time, timedelta
-from zoneinfo import ZoneInfo
 
 from app.ingest.redact import make_handle
-
-BERLIN = ZoneInfo("Europe/Berlin")
+from app.timeutil import DEFAULT_ZONE as BERLIN
 
 
 def guide_send_at(arrival: date) -> datetime:

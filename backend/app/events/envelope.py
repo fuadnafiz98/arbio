@@ -44,6 +44,7 @@ class Attachment(BaseModel):
 class EventIn(BaseModel):
     at: AwareDatetime | None = None
     kind: EventKind
+    queue: Literal["live", "background"] | None = None
     source: str = "api"
     by: str | None = None
     sender_type: str | None = None
@@ -59,7 +60,24 @@ class EventAccepted(BaseModel):
     duplicate: bool
 
 
+def queue_for(ev: EventIn) -> Literal["live", "background"]:
+    """Live events vs background findings/learning (plan section 7)."""
+    if ev.queue is not None:
+        return ev.queue
+    if ev.kind == "finding" or ev.source in ("scheduler", "learning"):
+        return "background"
+    return "live"
+
+
 def internal(
-    kind: str, at: datetime, refs: dict[str, Any], text: str | None = None, *, dedupe: str
+    kind: str,
+    at: datetime,
+    refs: dict[str, Any],
+    text: str | None = None,
+    *,
+    dedupe: str,
+    queue: Literal["live", "background"] | None = None,
 ) -> EventIn:
-    return EventIn(kind=kind, at=at, source="engine", refs=refs, text=text, dedupe_key=dedupe)
+    return EventIn(
+        kind=kind, at=at, queue=queue, source="engine", refs=refs, text=text, dedupe_key=dedupe
+    )

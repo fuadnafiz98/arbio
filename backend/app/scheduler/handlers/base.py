@@ -8,7 +8,6 @@ row already there and emits nothing twice.
 from collections.abc import Iterable
 from datetime import date, datetime, time, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from sqlalchemy.dialects.postgresql import insert
 
@@ -16,8 +15,8 @@ from app.db.models import findings, reservations, units
 from app.db.session import Row, Tx
 from app.events.envelope import internal
 from app.events.queue import enqueue
+from app.timeutil import DEFAULT_ZONE as BERLIN
 
-BERLIN = ZoneInfo("Europe/Berlin")
 LIVE = ("booked", "confirmed", "pre_checkin", "during_stay")
 DEFAULT_CHECK_IN = time(15, 0)
 DEFAULT_CHECK_OUT = time(11, 0)
