@@ -43,6 +43,7 @@ ORDER = [
     "planned_change",
     "double_booking_move",
     "late_checkout_early_checkin",
+    "inventory_request",
     "guest_question",
     "compensation_request",
     "default_unknown",
@@ -60,6 +61,69 @@ ITEM_NAMES = {
 
 def call(_tool: str, /, **args: Any) -> ToolCall:
     return ToolCall(name=_tool, args={k: v for k, v in args.items() if v is not None})
+
+
+_WORD_NUMS = {"two": 2, "three": 3, "four": 4, "five": 5, "zwei": 2, "drei": 3, "vier": 4}
+_NON_QTY_NOUNS = {
+    "am",
+    "pm",
+    "uhr",
+    "eur",
+    "euro",
+    "euros",
+    "hour",
+    "hours",
+    "minute",
+    "minutes",
+    "day",
+    "days",
+    "night",
+    "nights",
+    "guest",
+    "guests",
+    "person",
+    "people",
+    "floor",
+    "bedroom",
+    "room",
+    "apartment",
+    "flat",
+    "december",
+    "november",
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+}
+
+
+def _extra_label(name: str) -> str:
+    clean = (name or "item").strip()
+    return clean.lower() if clean.lower().startswith("extra ") else f"extra {clean}"
+
+
+def _requested_quantity(text: str) -> int:
+    low = (text or "").lower()
+    for m in re.finditer(
+        r"(?<!:)\b(\d{1,2})\s+(?:extra\s+|more\s+|additional\s+|spare\s+)?([a-zäöüß]{2,})\b",
+        low,
+    ):
+        if m.group(2) not in _NON_QTY_NOUNS and not low[m.end(1) : m.end(1) + 1] == ":":
+            return max(1, min(20, int(m.group(1))))
+    for word, num in _WORD_NUMS.items():
+        m = re.search(
+            rf"\b{word}\s+(?:extra\s+|more\s+|additional\s+|spare\s+)?([a-zäöüß]{{2,}})\b",
+            low,
+        )
+        if m and m.group(1) not in _NON_QTY_NOUNS:
+            return num
+    return 1
 
 
 # The policy's own sentences in German. A sentence with no entry stays English, which the
@@ -412,6 +476,61 @@ class OfflinePolicy:
         ):
             if r.get("status") == "refused" and "consent" in (r.get("reason") or ""):
                 self.say("ack", "Understood, we will not enter the flat.")
+                self.news = True
+
+        # Resumed extra-inventory approval from the property owner.
+        for r in self.resumed_of("request_extra_inventory"):
+            tid = r.get("decision_ticket_id")
+            dec_ticket = await self.db(lambda tx, t=tid: tx.get(tickets, t)) if tid else None
+            dec_meta = (dec_ticket["decision"] or {}) if dec_ticket else {}
+            item_name = r.get("item_name") or dec_meta.get("inventory_item_name") or "item"
+            label = _extra_label(item_name)
+            need_id = dec_ticket["need_id"] if dec_ticket else None
+            if r.get("status") == "done":
+                mode = r.get("delivery_mode") or "staff_delivery"
+                if mode == "self_pickup":
+                    loc = r.get("location")
+                    self.say(
+                        "inventory_approved_pickup",
+                        f"Good news: the property owner approved your request for {label}."
+                        + (f" You can find it at {loc}." if loc else ""),
+                        need_id,
+                        item=label,
+                        location=loc,
+                    )
+                    if r.get("instructions"):
+                        self.say("tip", r["instructions"], need_id, text=r["instructions"])
+                else:
+                    self.say(
+                        "inventory_approved_delivery",
+                        f"Good news: the property owner approved your request for {label}, and we are arranging delivery to your apartment.",
+                        need_id,
+                        item=label,
+                    )
+                if r.get("fee_eur"):
+                    fee_txt = f"There is a fee of {float(r['fee_eur']):.0f} EUR for this item."
+                    self.say("tip", fee_txt, need_id, text=fee_txt)
+                self.news = True
+            elif r.get("status") == "refused":
+                note = ((dec_ticket["result"] or {}).get("note") if dec_ticket else None) or None
+                self.say(
+                    "inventory_declined",
+                    f"Unfortunately, the property owner could not approve {label}"
+                    + (f" ({note})." if note else " at this time."),
+                    need_id,
+                    item=label,
+                    reason=note,
+                )
+                self.news = True
+            elif r.get("status") == "stale":
+                reason = r.get("reason") or "no longer available"
+                self.say(
+                    "inventory_unavailable",
+                    f"Unfortunately, {item_name} is currently not available ({reason}).",
+                    need_id,
+                    item=item_name,
+                    reason=reason,
+                )
                 self.news = True
 
         if "person_leads" in (case["flags"] or []) and case["mode"] == "agent" and owed:
@@ -1743,6 +1862,198 @@ class OfflinePolicy:
     async def h_double_booking_move(self, need: Row) -> Gen:
         return
         yield []
+
+    async def h_inventory_request(self, need: Row) -> Gen:
+        if self.resumed_of("request_extra_inventory"):
+            return
+        from app.db.models import inventory_allocations
+
+        # Check if an owner approval ticket already exists for this need.
+        existing = await self.db(
+            lambda tx: tx.first(
+                tx.select(
+                    tickets,
+                    tickets.c.type == "decision",
+                    tickets.c.kind == "owner_consent",
+                    tickets.c.need_id == need["id"],
+                ).order_by(tickets.c.id.desc())
+            )
+        )
+        if existing:
+            dec_meta = existing["decision"] or {}
+            item_name = dec_meta.get("inventory_item_name") or "item"
+            label = _extra_label(item_name)
+            if existing["status"] == "open":
+                if "guest_message" in self.kinds:
+                    by = existing["decide_by"] or (self.now + timedelta(hours=2))
+                    self.say(
+                        "inventory_pending_approval",
+                        f"We are still waiting for approval from the property owner for {label} and will update you by {local(by):%H:%M}.",
+                        need["id"],
+                        "unknown",
+                        item=label,
+                        by=iso(by),
+                    )
+                    self.expect(by)
+                return
+            if existing["status"] == "expired" and any(
+                r.get("what") == "expired" and r.get("ticket_id") == existing["id"]
+                for r in self.event_refs("ticket_update")
+            ):
+                by = self.now + timedelta(hours=1)
+                self.say(
+                    "unknown_finding_out",
+                    f"We have not yet heard back from the property owner about {label}; our property team is following up and will update you by {local(by):%H:%M}.",
+                    need["id"],
+                    "unknown",
+                    topic=label,
+                    by=iso(by),
+                )
+                self.promise(f"Follow up on {label}", by)
+                self.news = True
+                return
+            if existing["status"] in ("decided", "expired"):
+                return
+
+        # Never re-allocate on background/lifecycle events (such as checkout) or while a hold is pending.
+        if not (self.kinds & {"guest_message", "voice_turn"}):
+            return
+        existing_alloc = await self.db(
+            lambda tx: tx.first(
+                tx.select(
+                    inventory_allocations,
+                    inventory_allocations.c.need_id == need["id"],
+                    inventory_allocations.c.status == "held",
+                )
+            )
+        )
+        if existing_alloc:
+            return
+
+        query = self.text or need["summary"]
+        qty = _requested_quantity(query)
+        res = yield [call("check_inventory", query=query, quantity=qty)]
+        inv = res[0] if res and isinstance(res[0], dict) else {}
+        status = inv.get("match_status")
+        matched = inv.get("matched_item") or {}
+
+        if status == "in_room_available":
+            loc = matched.get("location")
+            name = matched.get("name") or "The item"
+            self.say(
+                "inventory_in_room",
+                f"Yes, {name} is available in your apartment" + (f" ({loc})." if loc else "."),
+                need["id"],
+                item=name,
+                location=loc,
+            )
+            if matched.get("instructions"):
+                self.say("tip", matched["instructions"], need["id"], text=matched["instructions"])
+            self.news = True
+            return
+
+        if status == "extra_available":
+            name = matched.get("name") or "item"
+            label = _extra_label(name)
+            req = yield [call("request_extra_inventory", item_id=matched["id"], quantity=qty)]
+            r0 = req[0] if req and isinstance(req[0], dict) else {}
+            if r0.get("status") == "pending_approval":
+                by_raw = r0.get("decide_by")
+                by = datetime.fromisoformat(by_raw) if by_raw else (self.now + timedelta(hours=2))
+                self.say(
+                    "inventory_pending_approval",
+                    f"We have {label} available on request and are checking with the property owner for approval. We will update you by {local(by):%H:%M}.",
+                    need["id"],
+                    "unknown",
+                    item=label,
+                    by=iso(by),
+                )
+                self.promise(f"Update on {label}", by)
+            elif r0.get("status") == "done":
+                mode = r0.get("delivery_mode") or "staff_delivery"
+                if mode == "self_pickup":
+                    loc = r0.get("location")
+                    self.say(
+                        "inventory_approved_pickup",
+                        f"Good news: {label} is available for you"
+                        + (f" at {loc}." if loc else "."),
+                        need["id"],
+                        item=label,
+                        location=loc,
+                    )
+                else:
+                    self.say(
+                        "inventory_approved_delivery",
+                        f"Good news: {label} is available and we are arranging delivery to your apartment.",
+                        need["id"],
+                        item=label,
+                    )
+            else:
+                reason = r0.get("reason") or "currently unavailable"
+                self.say(
+                    "inventory_unavailable",
+                    f"Unfortunately, {name} is currently not available ({reason}).",
+                    need["id"],
+                    item=name,
+                    reason=reason,
+                )
+            self.news = True
+            return
+
+        if status == "out_of_order":
+            name = matched.get("name") or "item"
+            note = matched.get("notes")
+            self.say(
+                "equipment_out_of_order",
+                f"The {name} is currently out of order" + (f" ({note})." if note else "."),
+                need["id"],
+                item=name,
+                note=note,
+            )
+            self.news = True
+            return
+
+        if status == "out_of_stock":
+            name = matched.get("name") or "item"
+            self.say(
+                "inventory_unavailable",
+                f"Unfortunately, {name} is currently out of stock.",
+                need["id"],
+                item=name,
+                reason="out of stock",
+            )
+            self.news = True
+            return
+
+        # not_found: never guess; open a handover ticket and tell the guest we are finding out.
+        unit = await self.unit()
+        by = self.now + timedelta(hours=2)
+        yield [
+            call(
+                "open_tickets",
+                tickets=[
+                    {
+                        "type": "handover",
+                        "title": f"Inventory check: {need['summary'][:100]} ({unit['name'] if unit else 'flat'})",
+                        "body": query,
+                        "owner_type": "team",
+                        "owner_ref": "guest_comm_de_at",
+                        "need_id": need["id"],
+                        "goal_key": f"inventory:findout:{need['id']}",
+                    }
+                ],
+            )
+        ]
+        self.say(
+            "unknown_finding_out",
+            f"We do not have that listed for the apartment yet; we are checking and will update you by {local(by):%H:%M}.",
+            need["id"],
+            "unknown",
+            topic="your request",
+            by=iso(by),
+        )
+        self.promise("Check requested item availability", by)
+        self.news = True
 
     async def h_default_unknown(self, need: Row) -> Gen:
         sub = self._default(need)

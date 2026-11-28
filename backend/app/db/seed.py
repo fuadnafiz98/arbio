@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import sqlalchemy as sa
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.db.models import (
@@ -26,8 +28,10 @@ from app.db.models import (
     facts,
     faults,
     impacts,
+    inventory_items,
     knowledge_fixes,
     messages,
+    metadata,
     needs,
     playbook_versions,
     playbooks,
@@ -39,7 +43,7 @@ from app.db.models import (
     vendor_preferences,
     vendors,
 )
-from app.db.session import Tx
+from app.db.session import Database, Tx
 from app.replay.pack_loader import load_pack
 from app.rules import store as rule_store
 from app.services import Services, build_services
@@ -509,7 +513,114 @@ async def seed_operational_data(
         )
         bump("vendor_preferences")
 
+    # 9. Operational inventory items (upsert over pack defaults so seed.json is authoritative).
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+    from app.ingest.goal_keys import slugify
+    from app.inventory.seed import aliases_for
+
+    for inv in data.get("inventory_items") or []:
+        name = inv["name"].strip()
+        slug = inv.get("slug") or slugify(name).replace("-", "_")
+        inv_type = inv["inventory_type"]
+        total = int(inv.get("quantity_total", 1))
+        avail = int(inv.get("quantity_available", total))
+        aliases = list(
+            dict.fromkeys(
+                aliases_for(name, slug) + [str(a).strip().lower() for a in inv.get("aliases") or []]
+            )
+        )
+        delivery_mode = inv.get("delivery_mode") or (
+            "in_room" if inv_type == "in_room" else "staff_delivery"
+        )
+        req_approval = (
+            bool(inv["requires_approval"])
+            if inv.get("requires_approval") is not None
+            else (inv_type == "extra")
+        )
+        row_values = {
+            "organisation_id": tx.org,
+            "scope_type": inv["scope_type"],
+            "scope_id": inv["scope_id"],
+            "inventory_type": inv_type,
+            "name": name,
+            "slug": slug,
+            "aliases": aliases,
+            "category": inv.get("category") or "reusable",
+            "quantity_total": total,
+            "quantity_available": avail,
+            "status": inv.get("status") or "available",
+            "location": _scrub(services, inv.get("location")),
+            "instructions": _scrub(services, inv.get("instructions")),
+            "delivery_mode": delivery_mode,
+            "requires_approval": req_approval,
+            "fee_eur": inv.get("fee_eur"),
+            "notes": _scrub(services, inv.get("notes")),
+            "source": "seed",
+            "created_at": seeded_at,
+            "updated_at": seeded_at,
+        }
+        stmt = (
+            pg_insert(inventory_items)
+            .values(row_values)
+            .on_conflict_do_update(
+                constraint="uq_inventory_items_scope_slug_type",
+                set_={
+                    k: row_values[k]
+                    for k in (
+                        "name",
+                        "aliases",
+                        "category",
+                        "quantity_total",
+                        "quantity_available",
+                        "status",
+                        "location",
+                        "instructions",
+                        "delivery_mode",
+                        "requires_approval",
+                        "fee_eur",
+                        "notes",
+                        "source",
+                        "updated_at",
+                    )
+                },
+            )
+        )
+        await tx.execute(stmt)
+        bump("inventory_items")
+
     return counts
+
+
+async def reset_database_identities(db: Database) -> tuple[int, list[str]]:
+    """Empty the demo tables under the engine's maintenance lock."""
+    async with db.activity(exclusive=True), db.tx() as tx:
+        existing = set(
+            await tx.scalars(
+                sa.text("SELECT tablename FROM pg_tables WHERE schemaname = current_schema()")
+            )
+        )
+        tables = metadata.sorted_tables
+        targets = [table for table in tables if table.name in existing]
+        missing = sorted(table.name for table in tables if table.name not in existing)
+        if targets:
+            preparer = tx.conn.dialect.identifier_preparer
+            names = ", ".join(preparer.format_table(table) for table in targets)
+            for attempt in range(40):
+                try:
+                    # A request can hold more than one table lock. Release partial locks
+                    # before retrying so its transaction can finish in its own order.
+                    async with tx.conn.begin_nested():
+                        await tx.execute(
+                            sa.text(f"LOCK TABLE {names} IN ACCESS EXCLUSIVE MODE NOWAIT")
+                        )
+                        await tx.execute(sa.text(f"TRUNCATE {names} RESTART IDENTITY"))
+                    break
+                except DBAPIError as exc:
+                    if getattr(exc.orig, "sqlstate", None) != "55P03" or attempt == 39:
+                        raise
+                    await asyncio.sleep(0.05)
+        return len(targets), missing
 
 
 async def seed_database(
@@ -519,17 +630,23 @@ async def seed_database(
     seed_file: Path = DEFAULT_SEED_FILE,
     pack_only: bool = False,
     sweep: bool = False,
+    reset_identities: bool = False,
 ) -> dict[str, Any]:
     """Load the demo pack and operational seed data into PostgreSQL."""
-    result = await load_pack(services, pack_path=pack_path)
-    if not pack_only:
-        async with services.db.tx() as tx:
-            result["seed_counts"] = await seed_operational_data(tx, services, seed_file=seed_file)
-    if sweep:
-        from app.replay.sim import startup_sweep
+    async with services.db.activity(exclusive=True):
+        if reset_identities:
+            await reset_database_identities(services.db)
+        result = await load_pack(services, pack_path=pack_path)
+        if not pack_only:
+            async with services.db.tx() as tx:
+                result["seed_counts"] = await seed_operational_data(
+                    tx, services, seed_file=seed_file
+                )
+        if sweep:
+            from app.replay.sim import startup_sweep
 
-        result["startup_sweep"] = await startup_sweep(services)
-    return result
+            result["startup_sweep"] = await startup_sweep(services)
+        return result
 
 
 async def _run_cli(args: argparse.Namespace) -> dict[str, Any]:
@@ -542,13 +659,17 @@ async def _run_cli(args: argparse.Namespace) -> dict[str, Any]:
     try:
         async with httpx.AsyncClient() as client:
             services = build_services(settings, engine, client)
-            return await seed_database(
-                services,
-                pack_path=Path(args.pack_path) if args.pack_path else None,
-                seed_file=Path(args.seed_file),
-                pack_only=args.pack_only,
-                sweep=args.sweep,
-            )
+            try:
+                return await seed_database(
+                    services,
+                    pack_path=Path(args.pack_path) if args.pack_path else None,
+                    seed_file=Path(args.seed_file),
+                    pack_only=args.pack_only,
+                    sweep=args.sweep,
+                    reset_identities=args.reset_identities,
+                )
+            finally:
+                await services.db.close_activity()
     finally:
         await engine.dispose()
 
@@ -577,6 +698,11 @@ def main(argv: list[str] | None = None) -> None:
         "--sweep",
         action="store_true",
         help="Run the scheduler startup sweep after seeding.",
+    )
+    parser.add_argument(
+        "--reset-identities",
+        action="store_true",
+        help="Truncate all application tables and reset their IDs before seeding.",
     )
     args = parser.parse_args(argv)
     result = asyncio.run(_run_cli(args))

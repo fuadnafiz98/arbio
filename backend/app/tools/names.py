@@ -14,6 +14,7 @@ READ_TOOLS = (
     "get_guest_history",
     "read_session",
     "look_up_outside",
+    "check_inventory",
 )
 CHANGE_TOOLS = (
     # Guest
@@ -34,6 +35,7 @@ CHANGE_TOOLS = (
     "release_hold",
     "set_access_window",
     "hold_automatic_message",
+    "request_extra_inventory",
     # Stay
     "move_reservation",
     "cancel_reservation",

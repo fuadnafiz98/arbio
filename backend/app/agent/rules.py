@@ -249,6 +249,75 @@ async def _reoffer_declined_ticket(tx: Tx, ctx: ToolCtx, ticket_id: int) -> bool
     return True
 
 
+async def _expire_inventory_approvals(tx: Tx, ctx: ToolCtx) -> int:
+    """Expire unanswered owner_consent inventory requests at decide_by and escalate to PM."""
+    from app.inventory import service as inv_service
+    from app.tickets import service as ticket_service
+    from app.vendors import store as vendor_store
+
+    where = [
+        tickets.c.type == "decision",
+        tickets.c.kind == "owner_consent",
+        tickets.c.status == "open",
+        tickets.c.decide_by.isnot(None),
+        tickets.c.decide_by <= ctx.now(),
+    ]
+    if ctx.case:
+        where.append(tickets.c.case_ids.any(ctx.case["id"]))
+    n = 0
+    for t in await tx.all(tx.select(tickets, *where)):
+        dec = t["decision"] or {}
+        if not dec.get("inventory_item_id"):
+            continue
+        await inv_service.release_for_decision(
+            tx,
+            t["id"],
+            new_status="expired",
+            reason="owner approval timed out",
+            now=ctx.now(),
+        )
+        t = await ticket_service.transition(
+            tx,
+            ctx.services,
+            t,
+            "expired",
+            by="engine",
+            result={"answer": "expired", "reason": "No response from property owner by deadline"},
+        )
+        await tx.execute(
+            tx.update(
+                pending_calls,
+                pending_calls.c.ref_id == t["id"],
+                pending_calls.c.resolved_at.is_(None),
+            ).values(
+                resolved_at=ctx.now(),
+                outcome={"answer": "expired", "reason": "owner approval timed out"},
+            )
+        )
+        team = (
+            await vendor_store.pm_team_for_unit(tx, ctx.services, t["unit_id"])
+            if t["unit_id"]
+            else "property_management_de"
+        )
+        await ticket_service.create(
+            tx,
+            ctx.services,
+            type="handover",
+            title=f"Follow up on extra {dec.get('inventory_item_name') or 'item'} (owner did not reply)",
+            brief={"body": t["title"], "expired_decision_ticket_id": t["id"]},
+            owner_type="team",
+            owner_ref=team,
+            case_id=t["case_id"],
+            need_id=t["need_id"],
+            unit_id=t["unit_id"],
+            reservation_id=t["reservation_id"],
+            goal_key=f"inventory:timeout:{t['id']}",
+        )
+        await ticket_service.notify_sessions(tx, ctx.services, t, "expired", by="engine")
+        n += 1
+    return n
+
+
 async def apply_without_model(
     ctx: ToolCtx, batch: list[Row], resumed: list[dict[str, Any]]
 ) -> bool:
@@ -257,10 +326,19 @@ async def apply_without_model(
     text = "\n".join(e["text"] or "" for e in batch)
     if len(batch) == 1 and await _report_completed_job(ctx, batch[0]):
         return True
+    if "checkout" in kinds and ctx.case and ctx.case["reservation_id"]:
+        from app.inventory import service as inv_service
+
+        async with services.db.tx() as tx:
+            await inv_service.return_stay_reusables(
+                tx, ctx.case["reservation_id"], now=services.now()
+            )
     if "timer" in kinds:
         async with services.db.tx() as tx:
             if await _expire_offers(tx, ctx):
                 return True  # the expiry is a ticket update; the next turn re-plans
+            if await _expire_inventory_approvals(tx, ctx):
+                return False  # let this turn inform the guest right away
     if kinds <= {"ticket_update"} and not resumed:
         handled_all = True
         saw_decline = False
@@ -625,6 +703,15 @@ async def _proofs(tx: Tx, ctx: ToolCtx, need: Row) -> set[str]:
     if need["fault_id"]:
         f = await tx.get(faults, need["fault_id"])
         if f and f["status"] == "closed":
+            seen.add("staff_note")
+    if need["situation_type"] == "inventory_request":
+        from app.db.models import inventory_allocations
+
+        if await tx.count(
+            inventory_allocations,
+            inventory_allocations.c.need_id == need["id"],
+            inventory_allocations.c.status.in_(("fulfilled", "returned")),
+        ):
             seen.add("staff_note")
     return seen
 

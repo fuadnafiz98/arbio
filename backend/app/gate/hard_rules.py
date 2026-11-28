@@ -290,6 +290,53 @@ async def check(ctx: ToolCtx, tx: Tx, name: str, args: Any) -> RuleResult:
         if not t:
             return RuleResult("pay_out needs a decided decision ticket", 4)
 
+    # Extra inventory validation: must exist, be scoped to the guest's flat/property, extra, available, and in stock.
+    if name == "request_extra_inventory":
+        from app.db.models import inventory_allocations, inventory_items
+        from app.inventory import service as inv_service
+
+        item_id = a.get("item_id")
+        item = await tx.get(inventory_items, int(item_id)) if item_id else None
+        if item is None:
+            return RuleResult(f"Unknown inventory item {item_id}", 10)
+        uid = a.get("unit_id") or (ctx.case["unit_id"] if ctx.case else None)
+        if uid and not await inv_service.item_in_unit_scope(tx, item, uid):
+            return RuleResult(f"{item['name']} is not available for this flat", 10)
+        if item["inventory_type"] != "extra":
+            return RuleResult(
+                f"{item['name']} is already in the room; no extra approval needed", 10
+            )
+        if item["status"] != "available":
+            return RuleResult(f"{item['name']} is currently {item['status'].replace('_', ' ')}", 10)
+        qty = int(a.get("quantity") or 1)
+        alloc_id = a.get("allocation_id")
+        if not alloc_id and a.get("owner_consent_ticket_id"):
+            existing_hold = await tx.first(
+                tx.select(
+                    inventory_allocations,
+                    inventory_allocations.c.decision_ticket_id == int(a["owner_consent_ticket_id"]),
+                    inventory_allocations.c.status == "held",
+                )
+            )
+            alloc_id = existing_hold["id"] if existing_hold else None
+        nights_from = nights_to = None
+        rid = a.get("reservation_id") or (ctx.case["reservation_id"] if ctx.case else None)
+        if rid and item["category"] == "reusable":
+            rsv = await tx.get(reservations, rid)
+            if rsv:
+                nights_from, nights_to = rsv["arrival_date"], rsv["departure_date"]
+        avail = await inv_service.effective_available(
+            tx,
+            item,
+            nights_from=nights_from,
+            nights_to=nights_to,
+            ignore_allocation_id=int(alloc_id) if alloc_id else None,
+        )
+        if avail < qty:
+            return RuleResult(
+                f"Not enough stock for {item['name']} (requested {qty}, available {avail})", 10
+            )
+
     # Rule 6: no move or cancellation without a decision, the guest's yes and a hold first.
     if name in ("move_reservation", "cancel_reservation"):
         rsv = await tx.get(reservations, a.get("reservation_id"))

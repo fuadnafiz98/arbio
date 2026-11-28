@@ -746,6 +746,9 @@ async def cancel_reservation(
             holds, holds.c.for_reservation == reservation_id, holds.c.status == "active"
         ).values(status="released", released_at=now, reason="stay cancelled")
     )
+    from app.inventory import service as inv_service
+
+    await inv_service.return_stay_reusables(tx, reservation_id, now=now)
     services.bus.publish(
         "case.updated",
         case_id,

@@ -301,10 +301,13 @@ class _Loader:
         await self._conversations()
         await self._checkin_guides(unit_raws)
 
-        # Statuses for every credential, then facts and the search index.
+        # Statuses for every credential, then facts, inventory, and the search index.
         for h in await self._handles():
             await vault_store.recompute_handle(self.tx, h)
         await self._facts(unit_docs, kn_rows, props)
+        from app.inventory.seed import seed_inventory
+
+        self.count("inventory_items", await seed_inventory(self.tx))
         await self._index(unit_docs, kn_rows, props)
         return self.counts
 

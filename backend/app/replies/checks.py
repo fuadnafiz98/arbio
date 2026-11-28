@@ -28,6 +28,7 @@ NON_FACT_KEYS = {
     "handover",
     "compensation_pending",
     "unknown_finding_out",
+    "inventory_pending_approval",
 }
 # Params that name who said something or where to look, not the claim itself.
 NON_CLAIM_PARAMS = {"source", "owner", "url", "team", "by", "at", "handle", "kind", "location"}

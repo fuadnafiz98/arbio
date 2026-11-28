@@ -199,6 +199,27 @@
       "decision": "notify",
       "undo_window_seconds": 3600
     },
+    "tool:request_extra_inventory": {
+      "decision": "allow",
+      "rules": [
+        {
+          "when": {
+            "eq": {
+              "requires_approval": true
+            },
+            "missing": [
+              "owner_consent_ticket_id"
+            ]
+          },
+          "decision": "ask",
+          "approver": {
+            "type": "property_manager",
+            "ref": "{owner}"
+          },
+          "reason": "Extra inventory item requires property owner approval"
+        }
+      ]
+    },
     "tool:move_reservation": {
       "decision": "ask",
       "approver": {
@@ -363,6 +384,9 @@
       "decision": "allow"
     },
     "knowledge_fix:decide": {
+      "decision": "allow"
+    },
+    "inventory:edit": {
       "decision": "allow"
     }
   },

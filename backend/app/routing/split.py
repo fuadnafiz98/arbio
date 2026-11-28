@@ -200,8 +200,9 @@ def offline_split(text: str, playbooks: list[PlaybookBody]) -> list[NeedDraft]:
         "double_booking_move": 4,
         "planned_change": 5,
         "late_checkout_early_checkin": 6,
-        "compensation_request": 7,
-        "guest_question": 8,
+        "inventory_request": 7,
+        "compensation_request": 8,
+        "guest_question": 9,
     }
     for pb in sorted(playbooks, key=lambda p: order.get(p.id, 50)):
         if pb.id in FAULT_ONLY:
@@ -229,6 +230,76 @@ def offline_split(text: str, playbooks: list[PlaybookBody]) -> list[NeedDraft]:
         and drafts["something_broken"].thing in ("door", "lock_battery", None)
     ):
         drafts.pop("something_broken")
+    if "dirty_flat" in drafts and "inventory_request" in drafts:
+        dirty_hits = set(drafts["dirty_flat"].matched)
+        # Asking for extra/more towels without any cleanliness complaint is an inventory request, not a dirty flat.
+        if dirty_hits == {"towels"} and not re.search(
+            r"\bonly\s+\d+\s+towels|\btoo few towels|\bno towels|\bmissing towels", low
+        ):
+            drafts.pop("dirty_flat")
+        else:
+            drafts.pop("inventory_request")
+    if "inventory_request" in drafts and any(
+        k in drafts
+        for k in (
+            "cannot_get_in",
+            "building_outage",
+            "something_broken",
+            "late_checkout_early_checkin",
+            "double_booking_move",
+            "planned_change",
+        )
+    ):
+        drafts.pop("inventory_request")
+    if "inventory_request" in drafts and "guest_question" in drafts:
+        generic_inv = {
+            "do you have",
+            "is there a ",
+            "is there an ",
+            "can we get",
+            "could we get",
+            "could we have",
+            "can i have",
+            "can i get",
+            "haben sie noch",
+            "haben sie ein",
+            "haben sie eine",
+            "gibt es ein",
+            "gibt es eine",
+        }
+        inv_hits = set(drafts["inventory_request"].matched)
+        gq_hits = set(drafts["guest_question"].matched)
+        # Keep guest_question for non-inventory topics (wifi, parking, luggage, pets, late arrival, garage).
+        if inv_hits <= generic_inv or (
+            gq_hits
+            & {
+                "wifi password",
+                "wlan passwort",
+                "what is the wifi",
+                "password",
+                "check-out time",
+                "check out time",
+                "parking",
+                "parken",
+                "pets",
+                "dog",
+                "hund",
+                "late arrival",
+                "arrive late",
+                "arriving late",
+                "flight",
+                "delayed",
+                "verspätet",
+                "spät ankommen",
+                "ritardo",
+                "arriveremo",
+                "remote",
+                "garage",
+            }
+        ):
+            drafts.pop("inventory_request")
+        else:
+            drafts.pop("guest_question")
     if "guest_question" in drafts and len(drafts) > 1:
         drafts.pop("guest_question")
     if (

@@ -393,6 +393,82 @@ holds = sa.Table(
     sa.Column("released_at", TS),
 )
 
+# --------------------------------------------------------------------------- inventory
+
+INVENTORY_TYPES = ("in_room", "extra")
+INVENTORY_STATUSES = ("available", "out_of_order", "out_of_stock", "unavailable")
+INVENTORY_CATEGORIES = ("consumable", "reusable", "fixed")
+INVENTORY_DELIVERY_MODES = ("in_room", "self_pickup", "staff_delivery")
+ACTIVE_ALLOCATION_STATUSES = ("held", "approved", "fulfilled")
+
+inventory_items = sa.Table(
+    "inventory_items",
+    metadata,
+    _id(),
+    _org(),
+    sa.Column("scope_type", sa.Text, nullable=False),  # unit | building | property
+    sa.Column("scope_id", sa.Text, nullable=False),
+    sa.Column("inventory_type", sa.Text, nullable=False),  # in_room | extra
+    sa.Column("name", sa.Text, nullable=False),
+    sa.Column("slug", sa.Text, nullable=False),
+    sa.Column("aliases", ARRAY(sa.Text), nullable=False, server_default="{}"),
+    sa.Column("category", sa.Text, nullable=False, server_default="reusable"),
+    sa.Column("quantity_total", sa.Integer, nullable=False, server_default="1"),
+    sa.Column("quantity_available", sa.Integer, nullable=False, server_default="1"),
+    sa.Column("status", sa.Text, nullable=False, server_default="available"),
+    sa.Column("location", sa.Text),
+    sa.Column("instructions", sa.Text),
+    sa.Column("delivery_mode", sa.Text, nullable=False, server_default="in_room"),
+    sa.Column("requires_approval", sa.Boolean, nullable=False, server_default=sa.false()),
+    sa.Column("fee_eur", sa.Numeric(10, 2)),
+    sa.Column("notes", sa.Text),
+    sa.Column("source", sa.Text, nullable=False, server_default="pack"),
+    _created(),
+    sa.Column("updated_at", TS, nullable=False, server_default=sa.func.now()),
+    sa.UniqueConstraint(
+        "organisation_id",
+        "scope_type",
+        "scope_id",
+        "slug",
+        "inventory_type",
+        name="uq_inventory_items_scope_slug_type",
+    ),
+)
+sa.Index(
+    "ix_inventory_items_scope",
+    inventory_items.c.organisation_id,
+    inventory_items.c.scope_type,
+    inventory_items.c.scope_id,
+)
+
+inventory_allocations = sa.Table(
+    "inventory_allocations",
+    metadata,
+    _id(),
+    _org(),
+    sa.Column(
+        "item_id",
+        sa.BigInteger,
+        sa.ForeignKey("inventory_items.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    ),
+    sa.Column("case_id", sa.BigInteger, index=True),
+    sa.Column("need_id", sa.BigInteger),
+    sa.Column("reservation_id", sa.Text, index=True),
+    sa.Column("unit_id", sa.Text),
+    sa.Column("quantity", sa.Integer, nullable=False, server_default="1"),
+    sa.Column("status", sa.Text, nullable=False, server_default="held"),
+    sa.Column("nights", DATERANGE),
+    sa.Column("decision_ticket_id", sa.BigInteger, index=True),
+    sa.Column("delivery_ticket_id", sa.BigInteger),
+    sa.Column("fee_eur", sa.Numeric(10, 2)),
+    sa.Column("note", sa.Text),
+    _created(),
+    sa.Column("updated_at", TS, nullable=False, server_default=sa.func.now()),
+    sa.Column("released_at", TS),
+)
+
 credentials = sa.Table(
     "credentials",
     metadata,
@@ -1155,6 +1231,8 @@ ENGINE_TABLES = (
     facts,
     fact_sources,
     holds,
+    inventory_items,
+    inventory_allocations,
     reservation_changes,
     payouts,
     assist_items,

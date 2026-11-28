@@ -218,6 +218,64 @@ PHRASES: dict[str, dict[str, list[str]]] = {
         "en": ["Please note: {what} changes from {from}."],
         "de": ["Bitte beachten Sie: {what} ändert sich ab {from}."],
     },
+    "inventory_in_room": {
+        "en": [
+            "Yes, {item} is available in your apartment ({location}).",
+            "Yes, {item} is already available in your apartment.",
+        ],
+        "de": [
+            "Ja, {item} ist in Ihrer Wohnung vorhanden ({location}).",
+            "Ja, {item} ist bereits in Ihrer Wohnung vorhanden.",
+        ],
+    },
+    "inventory_pending_approval": {
+        "en": [
+            "We have {item} available on request and are checking with the property owner for approval. We will update you by {by}.",
+            "We have {item} available on request and are checking with the property owner for approval.",
+        ],
+        "de": [
+            "Wir haben {item} auf Anfrage verfügbar und holen gerade die Freigabe des Eigentümers ein. Wir melden uns bis {by} bei Ihnen.",
+            "Wir haben {item} auf Anfrage verfügbar und holen gerade die Freigabe des Eigentümers ein.",
+        ],
+    },
+    "inventory_approved_pickup": {
+        "en": [
+            "Good news: the property owner approved your request for {item}. You can find it at {location}.",
+            "Good news: the property owner approved your request for {item}.",
+        ],
+        "de": [
+            "Gute Nachrichten: Der Eigentümer hat Ihre Anfrage für {item} freigegeben. Sie finden es hier: {location}.",
+            "Gute Nachrichten: Der Eigentümer hat Ihre Anfrage für {item} freigegeben.",
+        ],
+    },
+    "inventory_approved_delivery": {
+        "en": [
+            "Good news: the property owner approved your request for {item}, and we are arranging delivery to your apartment."
+        ],
+        "de": [
+            "Gute Nachrichten: Der Eigentümer hat Ihre Anfrage für {item} freigegeben, und wir organisieren die Lieferung in Ihre Wohnung."
+        ],
+    },
+    "inventory_declined": {
+        "en": [
+            "Unfortunately, the property owner could not approve {item} ({reason}).",
+            "Unfortunately, the property owner could not approve {item} at this time.",
+        ],
+        "de": [
+            "Leider konnte der Eigentümer {item} nicht freigeben ({reason}).",
+            "Leider konnte der Eigentümer {item} derzeit nicht freigeben.",
+        ],
+    },
+    "inventory_unavailable": {
+        "en": [
+            "Unfortunately, {item} is currently not available ({reason}).",
+            "Unfortunately, {item} is currently out of stock.",
+        ],
+        "de": [
+            "Leider ist {item} derzeit nicht verfügbar ({reason}).",
+            "Leider ist {item} derzeit nicht vorrätig.",
+        ],
+    },
     "tip": {"en": ["{text}"], "de": ["{text}"]},
     "custom": {"en": ["{text}"], "de": ["{text}"]},
 }

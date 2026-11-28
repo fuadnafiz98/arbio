@@ -48,11 +48,12 @@ async def load(
 ) -> dict[str, Any]:
     from app.replay.pack_loader import load_pack
 
-    out = await load_pack(services, Path(pack_path) if pack_path else None, branch=branch)
-    if sweep:
-        out["startup_sweep"] = await startup_sweep(services)
-    services.bus.publish("clock.advanced", None, "pack loaded", services.now(), Audience())
-    return out
+    async with services.db.activity(exclusive=True):
+        out = await load_pack(services, Path(pack_path) if pack_path else None, branch=branch)
+        if sweep:
+            out["startup_sweep"] = await startup_sweep(services)
+        services.bus.publish("clock.advanced", None, "pack loaded", services.now(), Audience())
+        return out
 
 
 async def startup_sweep(services: Any) -> dict[str, Any]:
@@ -188,6 +189,13 @@ async def advance(
     by_minutes: int | None = None,
     to_next_event: bool = False,
 ) -> dict[str, Any]:
+    async with services.db.activity():
+        return await _advance(services, to=to, by_minutes=by_minutes, to_next_event=to_next_event)
+
+
+async def _advance(
+    services: Any, *, to: datetime | None, by_minutes: int | None, to_next_event: bool
+) -> dict[str, Any]:
     if not services.clock.simulated:
         raise ValueError("The clock is real; SIM_MODE is off")
     tl = await timeline(services)
@@ -241,13 +249,16 @@ async def advance(
 
 async def reset(services: Any) -> dict[str, Any]:
     """Clear engine tables, keep the pack, and reload it at the snapshot."""
-    async with services.db.tx() as tx:
-        row = await tx.get(sim_state, tx.org)
-    out = await load(
-        services, pack_path=row["pack_path"] if row else None, branch=row["branch"] if row else None
-    )
-    await services.analytics.truncate()
-    return out
+    async with services.db.activity(exclusive=True):
+        async with services.db.tx() as tx:
+            row = await tx.get(sim_state, tx.org)
+        out = await load(
+            services,
+            pack_path=row["pack_path"] if row else None,
+            branch=row["branch"] if row else None,
+        )
+        await services.analytics.truncate()
+        return out
 
 
 async def state(services: Any) -> dict[str, Any]:

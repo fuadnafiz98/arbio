@@ -127,6 +127,22 @@ async def build(
             {k: f[k] for k in ("id", "subject", "attribute", "value", "status")}
             for f in await facts_for(tx, subjects)
         ]
+        from app.inventory import service as inv_service
+
+        inv_rows = await inv_service.list_inventory(tx, unit_id=unit_id)
+        pack["inventory"] = [
+            {
+                "id": it["id"],
+                "name": it["name"],
+                "inventory_type": it["inventory_type"],
+                "status": it["status"],
+                "quantity_available": it["quantity_available"],
+                "location": it["location"],
+                "delivery_mode": it["delivery_mode"],
+                "requires_approval": it["requires_approval"],
+            }
+            for it in inv_rows
+        ]
     pack["faults"] = await fault_lines(tx, unit_id)
     if query:
         pack["knowledge"] = await search(tx, query, unit_id=unit_id, limit=4)

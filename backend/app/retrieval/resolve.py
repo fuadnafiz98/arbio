@@ -64,7 +64,14 @@ async def resolve_unit(tx: Tx, unit_id: str) -> dict[str, Any] | None:
         "technical": prof.get("technical"),
         "wifi": {k: v for k, v in (prof.get("wifiDetails") or {}).items() if k != "password"},
         "equipment": [
-            {"name": e["name"], "status": e["status"], "note": e.get("statusNote")}
+            {
+                "name": e["name"],
+                "status": e["status"],
+                "note": e.get("statusNote"),
+                "location": e.get("location"),
+                "availability_type": e.get("availabilityType"),
+                "is_on_demand": bool(e.get("isOnDemand")),
+            }
             for e in unit["raw"].get("equipmentAndAmenities") or []
         ],
         "check_in_steps": sorted(

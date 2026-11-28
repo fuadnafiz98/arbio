@@ -1,0 +1,88 @@
+{
+  "id": "inventory_request",
+  "title": "Guest asks whether an item or extra amenity is available",
+  "scope": "reservation",
+  "owner_team": "guest_comm_de_at",
+  "urgency": "normal",
+  "signals": [
+    "extra towel",
+    "extra towels",
+    "more towels",
+    "additional towel",
+    "spare towel",
+    "another towel",
+    "extra pillow",
+    "extra pillows",
+    "more pillows",
+    "extra blanket",
+    "extra blankets",
+    "more blankets",
+    "hair dryer",
+    "hairdryer",
+    "ironing board",
+    "coffee capsules",
+    "electric heater",
+    "dog bowl",
+    "do you have",
+    "is there a ",
+    "is there an ",
+    "can we get",
+    "could we get",
+    "could we have",
+    "can i have",
+    "can i get",
+    "zusätzliche handtücher",
+    "extra handtuch",
+    "extra handtücher",
+    "extra kissen",
+    "extra decke",
+    "haben sie noch",
+    "haben sie ein",
+    "haben sie eine",
+    "gibt es ein",
+    "gibt es eine",
+    "fön",
+    "föhn",
+    "bügeleisen"
+  ],
+  "guidance": "Always call check_inventory first. If match_status is 'in_room_available', answer directly with the item's location. If 'extra_available', call request_extra_inventory so stock is held and property owner approval is requested when required; tell the guest we are checking with the property owner and give an update time. After approval, convey the pickup location or delivery plan (asking entry consent if the flat is occupied). If 'out_of_order' or 'out_of_stock', answer honestly. If 'not_found', do not guess: tell the guest we are finding out and open a handover ticket.",
+  "gather": [
+    "get_stay",
+    "check_inventory"
+  ],
+  "steps": [
+    {
+      "id": "check_and_answer",
+      "goal": "Check inventory and answer in-room items directly, or request owner approval for extra items",
+      "tools": [
+        "check_inventory",
+        "request_extra_inventory",
+        "message_guest",
+        "make_promise",
+        "open_tickets"
+      ],
+      "why": "In-room items are answered immediately; extra items need owner approval before being promised"
+    },
+    {
+      "id": "deliver_or_convey",
+      "goal": "Convey the owner's decision to the guest and arrange pickup or delivery if approved",
+      "tools": [
+        "message_guest",
+        "ask_guest_consent",
+        "open_tickets",
+        "make_promise"
+      ],
+      "why": "Once decided, tell the guest clearly and respect entry consent if delivery enters an occupied flat"
+    }
+  ],
+  "never": [
+    "Promise an extra item before the property owner approves it",
+    "Claim an out-of-order or out-of-stock item is available"
+  ],
+  "proof": {
+    "any_of": [
+      "guest_confirms",
+      "staff_note"
+    ]
+  }
+}

@@ -864,8 +864,10 @@ async def _route_stay_event(tx: Tx, services: Any, batch: list[Row], routed: Rou
         )
     if ev["kind"] == "checkout":
         # The departure clean can start now; the vendor is told.
+        from app.inventory import service as inv_service
         from app.tickets.service import by_goal_key, notify_sessions
 
+        await inv_service.return_stay_reusables(tx, rid, now=services.now())
         clean = await by_goal_key(tx, f"reservation:{rid}:departure_clean")
         if clean:
             await notify_sessions(tx, services, clean, "guest_left", by="system")
