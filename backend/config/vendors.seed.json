@@ -1,0 +1,153 @@
+{
+  "_note": "Structured hours, trades and areas for the pack's vendors, checked by hand against people.json and the job history. Weekday 1 is Monday. valid_on limits a row to a date range [from, to).",
+  "trades": [
+    {"slug": "cleaning", "title": "Cleaning"},
+    {"slug": "heating", "title": "Heating"},
+    {"slug": "plumbing", "title": "Plumbing"},
+    {"slug": "electrical", "title": "Electrical"},
+    {"slug": "appliance", "title": "Appliance repair"},
+    {"slug": "pest_control", "title": "Pest control"},
+    {"slug": "painting", "title": "Painting"},
+    {"slug": "locksmith", "title": "Locksmith"},
+    {"slug": "handyman", "title": "Small on-site jobs"}
+  ],
+  "vendors": [
+    {
+      "pack_ref": "b70fe5232d0d2703da973a5d",
+      "name": "Haustechnik Kowalczyk",
+      "legal_name": "Haustechnik Kowalczyk GmbH",
+      "internal": false,
+      "languages": ["de", "pl"],
+      "base_city": "Berlin",
+      "max_parallel_jobs": 2,
+      "services": [
+        {"trade": "heating", "skills": ["gas_boiler"], "lead_time_days": 0},
+        {"trade": "plumbing", "skills": [], "lead_time_days": 0}
+      ],
+      "areas": [{"city": "Berlin", "postcodes": null}],
+      "hours": [
+        {"weekdays": [1, 2, 3, 4, 5], "from": "07:00", "to": "16:00", "mode": "regular"},
+        {"weekdays": [6, 7], "from": "08:00", "to": "20:00", "mode": "emergency", "callout_eur": 180, "price_note": "weekend surcharge, 180 EUR call-out plus hours"}
+      ]
+    },
+    {
+      "pack_ref": "dd54e7d341657b56b714fe19",
+      "name": "ElektroBlitz Berlin",
+      "internal": false,
+      "languages": ["de"],
+      "base_city": "Berlin",
+      "max_parallel_jobs": 2,
+      "services": [
+        {"trade": "electrical", "skills": [], "lead_time_days": 0},
+        {"trade": "appliance", "skills": ["washing_machine", "router"], "lead_time_days": 0}
+      ],
+      "areas": [{"city": "Berlin", "postcodes": null}],
+      "hours": [{"weekdays": [1, 2, 3, 4, 5], "from": "08:00", "to": "17:00", "mode": "regular"}]
+    },
+    {
+      "pack_ref": "7e44e81f4cea178f780ffa7e",
+      "name": "Installateur Wagner",
+      "internal": false,
+      "languages": ["de"],
+      "base_city": "Wien",
+      "max_parallel_jobs": 2,
+      "services": [
+        {"trade": "plumbing", "skills": [], "lead_time_days": 0},
+        {"trade": "heating", "skills": ["gas_boiler"], "lead_time_days": 0},
+        {"trade": "appliance", "skills": [], "lead_time_days": 0}
+      ],
+      "areas": [{"city": "Wien", "postcodes": null}],
+      "hours": [
+        {"weekdays": [1, 2, 3, 4, 5], "from": "07:30", "to": "16:30", "mode": "regular"},
+        {"weekdays": [6], "from": "08:00", "to": "12:00", "mode": "regular"}
+      ]
+    },
+    {
+      "pack_ref": "b3fe432284c07932b6246f6e",
+      "name": "Schädlingsfrei Wien",
+      "internal": false,
+      "languages": ["de", "en"],
+      "base_city": "Wien",
+      "max_parallel_jobs": 1,
+      "notes": "Bed bug treatment needs two visits, 14 days apart.",
+      "services": [{"trade": "pest_control", "skills": ["bed_bugs"], "lead_time_days": 2}],
+      "areas": [{"city": "Wien", "postcodes": null}],
+      "hours": [{"weekdays": [1, 2, 3, 4, 5], "from": "08:00", "to": "17:00", "mode": "regular"}]
+    },
+    {
+      "pack_ref": "2aec7d45f8cb75e49400c780",
+      "name": "CleanCrew Berlin",
+      "internal": false,
+      "languages": ["de", "en", "uk", "ro"],
+      "base_city": "Berlin",
+      "max_parallel_jobs": 4,
+      "services": [{"trade": "cleaning", "skills": ["departure_clean", "towels", "linen"], "lead_time_days": 0}],
+      "areas": [{"city": "Berlin", "postcodes": null}],
+      "hours": [{"weekdays": [1, 2, 3, 4, 5, 6, 7], "from": "10:00", "to": "18:00", "mode": "regular"}],
+      "workers": [
+        {"pack_ref": "85ff793cc76fd28735c18e50", "name": "Olena Shevchenko", "languages": ["uk", "ru", "de"], "weekdays": [1, 2, 4, 5, 6, 7]},
+        {"pack_ref": "3a288164bbcbdc8fa39232ae", "name": "Ana Popescu", "languages": ["ro", "en"], "weekdays": [4, 5, 6, 7, 1]}
+      ]
+    },
+    {
+      "pack_ref": "fb7bdca5867c9faacdfdf684",
+      "name": "Sauber & Co Wien",
+      "internal": false,
+      "languages": ["de", "hr", "en"],
+      "base_city": "Wien",
+      "max_parallel_jobs": 4,
+      "services": [{"trade": "cleaning", "skills": ["departure_clean", "towels", "linen"], "lead_time_days": 0}],
+      "areas": [{"city": "Wien", "postcodes": null}],
+      "hours": [{"weekdays": [1, 2, 3, 4, 5, 6, 7], "from": "09:00", "to": "17:00", "mode": "regular"}],
+      "workers": [
+        {"pack_ref": "cf8458c19b94de7ab8332c21", "name": "Mirela Kovač", "languages": ["hr", "de", "en"], "weekdays": [1, 3, 4, 5, 6, 7]},
+        {"pack_ref": "66b335dbe52ba3a59b34dc0b", "name": "Dario Lukić", "languages": ["hr", "de"], "weekdays": [6, 7]}
+      ]
+    },
+    {
+      "pack_ref": null,
+      "name": "Malermeister Kunz",
+      "status": "incomplete",
+      "internal": false,
+      "languages": ["de"],
+      "base_city": "Berlin",
+      "notes": "Named on one past job (anti mould paint, 16.10.2026). No contact in the pack.",
+      "services": [{"trade": "painting", "skills": ["anti_mould"], "lead_time_days": 3}],
+      "areas": [{"city": "Berlin", "postcodes": null}],
+      "hours": []
+    },
+    {
+      "pack_ref": "field-ops-berlin",
+      "name": "Arbio Field Ops Berlin",
+      "internal": true,
+      "languages": ["de", "en", "fr"],
+      "base_city": "Berlin",
+      "max_parallel_jobs": 2,
+      "notes": "Arbio's own on-site team. Has a car and the spare keys box.",
+      "services": [{"trade": "handyman", "skills": ["lock_batteries", "spare_keys", "on_site_check", "key_box_check", "electric_heater"], "lead_time_days": 0}],
+      "areas": [{"city": "Berlin", "postcodes": null}],
+      "hours": [
+        {"weekdays": [1, 2, 3, 4, 5], "from": "08:00", "to": "18:00", "mode": "regular"},
+        {"weekdays": [6, 7], "from": "07:00", "to": "23:59", "mode": "regular", "valid_on": ["2026-11-28", "2026-11-30"], "price_note": "on call this weekend"}
+      ],
+      "workers": [
+        {"pack_ref": "ee1603d1d91df0af67ac0065", "name": "Sophie Wendt", "languages": ["de", "en", "fr"], "weekdays": [1, 2, 3, 4, 5, 6, 7]}
+      ]
+    },
+    {
+      "pack_ref": "field-ops-vienna",
+      "name": "Arbio Field Ops Vienna",
+      "internal": true,
+      "languages": ["de", "en", "hr"],
+      "base_city": "Wien",
+      "max_parallel_jobs": 2,
+      "notes": "Not reachable on weekends.",
+      "services": [{"trade": "handyman", "skills": ["on_site_check", "smoke_detector", "spare_keys"], "lead_time_days": 0}],
+      "areas": [{"city": "Wien", "postcodes": null}],
+      "hours": [{"weekdays": [1, 2, 3, 4, 5], "from": "08:00", "to": "18:00", "mode": "regular"}],
+      "workers": [
+        {"pack_ref": "01f71cca89fc6c9d72a79c46", "name": "Stefan Huber", "languages": ["de", "en", "hr"], "weekdays": [1, 2, 3, 4, 5]}
+      ]
+    }
+  ]
+}

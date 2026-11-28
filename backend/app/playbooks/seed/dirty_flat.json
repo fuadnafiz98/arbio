@@ -1,0 +1,72 @@
+{
+  "id": "dirty_flat",
+  "title": "Flat not clean on arrival",
+  "scope": "reservation",
+  "owner_team": "guest_comm_de_at",
+  "urgency": "high",
+  "signals": [
+    "not clean",
+    "dirty",
+    "trash",
+    "rubbish",
+    "not made",
+    "towels",
+    "hair in",
+    "schmutzig",
+    "dreckig",
+    "müll",
+    "beds in"
+  ],
+  "guidance": "Apologise, ask for photos, bring the cleaning vendor back the same day, follow up with the vendor about the clean marked finished, and decide compensation by rule.",
+  "gather": [
+    "get_stay",
+    "get_jobs",
+    "get_facts"
+  ],
+  "trade": "cleaning",
+  "steps": [
+    {
+      "goal": "Bring the cleaning vendor back the same day for what is missing",
+      "tools": [
+        "find_vendors",
+        "open_tickets"
+      ],
+      "why": "Quick clean is the first of three outcomes"
+    },
+    {
+      "goal": "Follow up with the cleaning vendor about the clean marked finished",
+      "tools": [
+        "open_tickets"
+      ],
+      "why": "The clean was marked finished and was not"
+    },
+    {
+      "goal": "Tell the guest when the flat will be ready",
+      "tools": [
+        "message_guest",
+        "make_promise"
+      ],
+      "why": "Never ask a guest to wait without telling them until when"
+    },
+    {
+      "goal": "Decide compensation by rule",
+      "tools": [
+        "request_money_decision"
+      ],
+      "needs": [
+        "decision:money"
+      ],
+      "why": "Compensation depends on how bad and how long"
+    }
+  ],
+  "never": [
+    "Blame the guest"
+  ],
+  "update_guest_every_minutes": 60,
+  "proof": {
+    "all_of": [
+      "photo",
+      "guest_confirms"
+    ]
+  }
+}

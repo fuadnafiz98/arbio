@@ -1,0 +1,174 @@
+"""The tool registry (plan section 10).
+
+A tool is a name, a Pydantic argument model, a kind (``read`` or ``change``) and an
+async function ``run(ctx, tx, args) -> dict``. Read tools run directly; changing tools
+go through the gate. The registered set must equal the closed list in ``names.py``.
+
+``permission`` builds the resource and context sent to the permission port for a
+changing call; ``decision`` describes the decision ticket an ``ask`` turns into.
+"""
+
+import hashlib
+import json
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from pydantic import BaseModel, ValidationError
+
+from app.db.session import Row, Tx
+from app.tools.names import ALL_TOOLS, CHANGE_TOOLS, READ_TOOLS
+
+RunFn = Callable[["ToolCtx", Tx, Any], Awaitable[dict[str, Any]]]
+PermFn = Callable[["ToolCtx", Tx, Any], Awaitable[tuple[dict[str, Any], dict[str, Any]]]]
+DecisionFn = Callable[["ToolCtx", Tx, Any, Any], Awaitable[dict[str, Any]]]
+
+
+class ToolError(Exception):
+    """Returned to the model as a tool result, so it can try another way (section 8)."""
+
+
+@dataclass
+class Tool:
+    name: str
+    kind: str  # read | change
+    args: type[BaseModel]
+    run: RunFn
+    description: str
+    group: str
+    permission: PermFn | None = None
+    decision: DecisionFn | None = None
+    claims_nights: bool = False
+
+
+@dataclass
+class ToolCtx:
+    """What a tool may know about the turn that calls it."""
+
+    services: Any
+    session: Row
+    case: Row | None = None
+    fault: Row | None = None
+    event: Row | None = None
+    need: Row | None = None
+    mode: str = "agent"  # agent | assist
+    force_ask: bool = False
+    situation_type: str | None = None
+    actor: dict[str, Any] = field(default_factory=dict)
+    context_items: list[dict[str, Any]] = field(default_factory=list)
+    resumed_ticket: Row | None = None
+    turn_messages: list[int] = field(default_factory=list)
+
+    @property
+    def session_id(self) -> int:
+        return int(self.session["id"])
+
+    @property
+    def case_id(self) -> int | None:
+        return int(self.case["id"]) if self.case else None
+
+    @property
+    def fault_id(self) -> int | None:
+        return int(self.fault["id"]) if self.fault else None
+
+    @property
+    def reservation_id(self) -> str | None:
+        return self.case["reservation_id"] if self.case else None
+
+    def now(self):
+        return self.services.now()
+
+    def idem_key(self, tool: str, args: BaseModel) -> str:
+        """Event id + tool + a hash of the arguments (section 8)."""
+        body = json.dumps(args.model_dump(mode="json"), sort_keys=True, default=str)
+        event_id = self.event["id"] if self.event else "none"
+        digest = hashlib.sha256(f"{event_id}|{tool}|{body}".encode()).hexdigest()[:20]
+        return f"s{self.session_id}:e{event_id}:{tool}:{digest}"
+
+
+class Registry:
+    def __init__(self) -> None:
+        self.tools: dict[str, Tool] = {}
+
+    def register(
+        self,
+        name: str,
+        args: type[BaseModel],
+        *,
+        description: str,
+        group: str,
+        permission: PermFn | None = None,
+        decision: DecisionFn | None = None,
+        claims_nights: bool = False,
+    ) -> Callable[[RunFn], RunFn]:
+        if name not in ALL_TOOLS:
+            raise ValueError(f"{name} is not in the closed tool list")
+        kind = "read" if name in READ_TOOLS else "change"
+
+        def deco(fn: RunFn) -> RunFn:
+            self.tools[name] = Tool(
+                name, kind, args, fn, description, group, permission, decision, claims_nights
+            )
+            return fn
+
+        return deco
+
+    def get(self, name: str) -> Tool:
+        if name not in self.tools:
+            raise ToolError(f"Unknown tool {name}")
+        return self.tools[name]
+
+    def validate(self, name: str, raw: dict[str, Any]) -> BaseModel:
+        tool = self.get(name)
+        try:
+            return tool.args.model_validate(raw or {})
+        except ValidationError as exc:
+            problems = "; ".join(
+                f"{'.'.join(map(str, e['loc']))}: {e['msg']}"
+                for e in exc.errors(include_input=False)
+            )
+            raise ToolError(f"Invalid arguments for {name}: {problems}") from exc
+
+    def for_session(self, mode: str = "agent", subject_type: str = "case") -> list[Tool]:
+        """In person mode the conversation is read-only; back-office tools still run."""
+        tools = list(self.tools.values())
+        if mode == "assist":
+            guest_facing = {"message_guest", "ask_clarifying_question", "send_credential"}
+            tools = [t for t in tools if t.name not in guest_facing]
+        return tools
+
+    def missing(self) -> set[str]:
+        return set(ALL_TOOLS) - set(self.tools)
+
+
+registry = Registry()
+
+
+def load_all() -> Registry:
+    """Import every tool module so each registers itself."""
+    from app.tools import (  # noqa: F401
+        guest,
+        knowledge,
+        money,
+        playbook,
+        promises,
+        reads,
+        resources,
+        scheduling,
+        stays,
+        work,
+    )
+
+    return registry
+
+
+__all__ = [
+    "CHANGE_TOOLS",
+    "READ_TOOLS",
+    "Registry",
+    "Tool",
+    "ToolCtx",
+    "ToolError",
+    "registry",
+    "load_all",
+]

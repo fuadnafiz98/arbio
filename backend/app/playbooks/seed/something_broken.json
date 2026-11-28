@@ -1,0 +1,107 @@
+{
+  "id": "something_broken",
+  "title": "Something in the flat is broken",
+  "scope": "unit",
+  "owner_team": "property_management_de",
+  "urgency": "high",
+  "signals": [
+    "does not work",
+    "doesn't work",
+    "broken",
+    "defekt",
+    "kaputt",
+    "not working",
+    "funktioniert nicht",
+    "no hot water",
+    "boiler",
+    "f.28",
+    "leak",
+    "washing machine",
+    "smoke detector",
+    "rauchmelder",
+    "piept",
+    "beeps",
+    "wifi is down",
+    "router",
+    "mould",
+    "mold",
+    "schimmel",
+    "bed bug",
+    "bites",
+    "internet has been down",
+    "internet is down",
+    "no internet",
+    "internet does not work",
+    "internet light",
+    "kein internet"
+  ],
+  "guidance": "Try a remote fix with the guest first and write down what was tried. A job closed is not a problem fixed: proof comes from the vendor's report and the guest.",
+  "gather": [
+    "get_stay",
+    "get_unit",
+    "get_jobs",
+    "get_facts",
+    "search_knowledge"
+  ],
+  "steps": [
+    {
+      "goal": "Link to an open job for the same goal, or open a repair job with the right vendor",
+      "tools": [
+        "get_jobs",
+        "find_vendors",
+        "open_tickets",
+        "assign_vendor"
+      ],
+      "why": "One open job per goal; the vendor is chosen from the directory"
+    },
+    {
+      "goal": "Tell the guest honestly what is known and when they hear next",
+      "tools": [
+        "message_guest",
+        "make_promise"
+      ],
+      "why": "Never let the guest wait without a time"
+    },
+    {
+      "goal": "Get consent before anyone enters an occupied flat",
+      "tools": [
+        "ask_guest_consent"
+      ],
+      "needs": [
+        "guest_consent:entry"
+      ],
+      "why": "Nobody enters if the guest says no"
+    },
+    {
+      "goal": "Ask the owner when the repair is above the threshold",
+      "tools": [
+        "open_tickets"
+      ],
+      "needs": [
+        "owner_consent"
+      ],
+      "why": "Consent in writing above the agreed budget"
+    },
+    {
+      "goal": "Decide compensation if the guest lost use of the flat",
+      "tools": [
+        "request_money_decision"
+      ],
+      "needs": [
+        "decision:money"
+      ],
+      "why": "Fix first, compensate second"
+    }
+  ],
+  "never": [
+    "Promise a repair date before the vendor accepted",
+    "Say equipment works when a record says it is out of order"
+  ],
+  "update_guest_every_minutes": 60,
+  "proof": {
+    "all_of": [
+      "vendor_done_proven",
+      "guest_confirms"
+    ]
+  }
+}

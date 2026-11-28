@@ -1,0 +1,180 @@
+"""One call signature for every model call (plan section 14).
+
+``await router.ask(tier, prompt, tools=None, schema=None)``. Model ids come only from
+``LLM_TIER{1,2,3}_MODEL``. Responses are cached in ``llm_cache`` so replays are cheap
+and repeatable, and every call is logged to ClickHouse ``llm_calls``.
+
+When no model is configured for a tier (no key, or ``LLM_ENABLED=false``), the caller's
+``offline`` function answers instead: a deterministic policy that follows the playbook
+steps in code. It is logged as tier 0 with model ``offline-policy``.
+"""
+
+import hashlib
+import json
+import time
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from pydantic import BaseModel
+from sqlalchemy.dialects.postgresql import insert
+
+from app.db.models import llm_cache
+from app.llm import gemini
+from app.llm.types import ModelOutput, ModelUnavailable, Prompt, ToolCall
+
+OfflineFn = Callable[[], Awaitable[ModelOutput]]
+
+
+class Router:
+    def __init__(self, services: Any):
+        self.services = services
+
+    @property
+    def settings(self):
+        return self.services.settings
+
+    def model_for(self, tier: int) -> str | None:
+        if not self.settings.llm_enabled or not self.settings.gemini_api_key:
+            return None
+        return self.settings.model_ids.get(tier)
+
+    def available(self, tier: int) -> bool:
+        return self.model_for(tier) is not None
+
+    def tiers_from(self, tier: int) -> list[int]:
+        return [t for t in (1, 2, 3) if t >= tier and self.available(t)]
+
+    async def ask(
+        self,
+        tier: int,
+        prompt: Prompt,
+        *,
+        tools: list[Any] | None = None,
+        schema: type[BaseModel] | None = None,
+        offline: OfflineFn | None = None,
+        session_id: int = 0,
+        case_id: int = 0,
+        purpose: str = "turn",
+        use_cache: bool = True,
+    ) -> ModelOutput:
+        tried: list[str] = []
+        for t in self.tiers_from(tier):
+            model = self.model_for(t)
+            assert model is not None
+            for attempt in range(2):  # one retry, then one tier up (section 8)
+                try:
+                    out = await self._call(t, model, prompt, tools, schema, use_cache)
+                except Exception as exc:  # provider errors vary; the harness falls back
+                    tried.append(f"{model}:{type(exc).__name__}")
+                    continue
+                self._log(out, session_id, case_id, purpose, attempt)
+                return out
+        if offline is not None:
+            started = time.monotonic()
+            out = await offline()
+            out.offline = True
+            self._log(out, session_id, case_id, purpose, 0, started)
+            return out
+        raise ModelUnavailable(", ".join(tried) or "no model configured")
+
+    async def _call(
+        self,
+        tier: int,
+        model: str,
+        prompt: Prompt,
+        tools: list[Any] | None,
+        schema: type[BaseModel] | None,
+        use_cache: bool,
+    ) -> ModelOutput:
+        key = hashlib.sha256(
+            json.dumps(
+                {
+                    "model": model,
+                    "prompt": prompt.key_material(),
+                    "tools": [t.name for t in tools or []],
+                    "schema": schema.__name__ if schema else None,
+                },
+                sort_keys=True,
+                default=str,
+            ).encode()
+        ).hexdigest()
+        db = self.services.db
+        if use_cache:
+            async with db.tx() as tx:
+                hit = await tx.get(llm_cache, key)
+            if hit:
+                return _from_cache(hit["response"], tier, schema)
+        started = time.monotonic()
+        api_key = self.settings.gemini_api_key.get_secret_value()
+        out = await gemini.generate(api_key, model, tier, prompt, tools, schema)
+        out.raw["_latency_ms"] = int((time.monotonic() - started) * 1000)
+        async with db.tx() as tx:
+            await tx.execute(
+                insert(llm_cache)
+                .values(organisation_id=tx.org, key=key, response=_to_cache(out))
+                .on_conflict_do_nothing()
+            )
+        return out
+
+    def _log(
+        self,
+        out: ModelOutput,
+        session_id: int,
+        case_id: int,
+        purpose: str,
+        retries: int,
+        started: float | None = None,
+    ) -> None:
+        latency = out.raw.get("_latency_ms") or (
+            int((time.monotonic() - started) * 1000) if started else 0
+        )
+        analytics = self.services.analytics
+        if analytics is None:
+            return
+        analytics.log(
+            "llm_calls",
+            {
+                "session_id": session_id,
+                "case_id": case_id,
+                "at": self.services.now(),
+                "tier": 0 if out.offline else out.tier,
+                "model": out.model,
+                "purpose": purpose,
+                "tokens_in": out.tokens_in,
+                "tokens_out": out.tokens_out,
+                "latency_ms": latency,
+                "cache_hit": int(out.cached),
+                "retries": retries,
+            },
+        )
+
+
+def _to_cache(out: ModelOutput) -> dict[str, Any]:
+    return {
+        "text": out.text,
+        "tool_calls": [{"name": c.name, "args": c.args, "id": c.id} for c in out.tool_calls],
+        "model": out.model,
+        "tokens_in": out.tokens_in,
+        "tokens_out": out.tokens_out,
+        "raw": out.raw,
+    }
+
+
+def _from_cache(body: dict[str, Any], tier: int, schema: type[BaseModel] | None) -> ModelOutput:
+    data = None
+    if schema and body.get("text"):
+        data = schema.model_validate(json.loads(body["text"]))
+    return ModelOutput(
+        text=body.get("text"),
+        tool_calls=[ToolCall(**c) for c in body.get("tool_calls", [])],
+        model=body["model"],
+        tier=tier,
+        tokens_in=body.get("tokens_in", 0),
+        tokens_out=body.get("tokens_out", 0),
+        raw=body.get("raw", {}),
+        cached=True,
+        data=data,
+    )
+
+
+__all__ = ["Router", "ModelOutput", "ModelUnavailable", "Prompt", "ToolCall"]

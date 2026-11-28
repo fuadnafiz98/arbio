@@ -1,0 +1,20 @@
+{
+  "_note": "Structured staff shifts from the sentences in people.json. Weekday 1 is Monday. valid_on is [from, to). Times are Europe/Berlin local.",
+  "timezone": "Europe/Berlin",
+  "shifts": [
+    {"sub": "80204b2637f39f058f9823c3", "name": "Lena Hartmann", "team": "guest_comm_de_at", "weekdays": [6, 7], "from": "07:00", "to": "15:00", "valid_on": ["2026-11-28", "2026-11-30"]},
+    {"sub": "ce9f5895823b3860b75d7bc8", "name": "Tomás Ribeiro", "team": "guest_comm_de_at", "weekdays": [1, 2, 3, 4, 5, 6, 7], "from": "15:00", "to": "23:00"},
+    {"sub": "919ae209cf23eb045146fd17", "name": "Aylin Demir", "team": "guest_comm_de_at", "weekdays": [1, 2, 3, 4, 5], "from": "07:00", "to": "15:00"},
+    {"sub": "17f8847be6bf83c9f64c669a", "name": "Marek Nowak", "team": "guest_comm_de_at", "weekdays": [5, 6, 7], "from": "23:00", "to": "07:00", "on_call": true, "role": "night_phone"},
+    {"sub": "8f743b3dd2a2a18bd68c8663", "name": "Jonas Albrecht", "team": "property_management_de", "weekdays": [1, 2, 3, 4, 5], "from": "08:00", "to": "18:00"},
+    {"sub": "ee1603d1d91df0af67ac0065", "name": "Sophie Wendt", "team": "property_management_de", "weekdays": [1, 2, 3, 4, 5], "from": "08:00", "to": "18:00"},
+    {"sub": "ee1603d1d91df0af67ac0065", "name": "Sophie Wendt", "team": "property_management_de", "weekdays": [6, 7], "from": "00:00", "to": "23:59", "on_call": true, "valid_on": ["2026-11-28", "2026-11-30"]},
+    {"sub": "0f4b0b0bd3d1d4ea1f71edbf", "name": "Katharina Gruber", "team": "property_management_at", "weekdays": [1, 2, 3, 4, 5], "from": "08:00", "to": "18:00"},
+    {"sub": "0f4b0b0bd3d1d4ea1f71edbf", "name": "Katharina Gruber", "team": "property_management_at", "weekdays": [6, 7], "from": "08:00", "to": "22:00", "on_call": true, "valid_on": ["2026-11-28", "2026-11-30"]},
+    {"sub": "01f71cca89fc6c9d72a79c46", "name": "Stefan Huber", "team": "property_management_at", "weekdays": [1, 2, 3, 4, 5], "from": "08:00", "to": "18:00"},
+    {"sub": "326e4d325e96b1ed479694dd", "name": "Priya Menon", "team": "guest_experience", "weekdays": [1, 2, 3, 4, 5], "from": "09:00", "to": "18:00"},
+    {"sub": "b98583a0916569eacd8924b7", "name": "Felix Brandt", "team": "central_ops", "weekdays": [6], "from": "09:00", "to": "17:00", "valid_on": ["2026-11-28", "2026-11-29"]},
+    {"sub": "b98583a0916569eacd8924b7", "name": "Felix Brandt", "team": "central_ops", "weekdays": [1, 2, 3, 4, 5], "from": "08:00", "to": "20:00"},
+    {"sub": "b70a98b6b1274b9dba32e5ec", "name": "Nadia Rossi", "team": "finops", "weekdays": [1, 2, 3, 4, 5], "from": "09:00", "to": "17:00"}
+  ]
+}

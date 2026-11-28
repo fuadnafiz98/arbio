@@ -1,0 +1,73 @@
+{
+  "id": "double_booking_move",
+  "title": "Double booking: move one guest",
+  "scope": "reservation",
+  "owner_team": "central_ops",
+  "urgency": "high",
+  "signals": [
+    "double booking",
+    "someone is living here",
+    "other people's things"
+  ],
+  "guidance": "Check both guests' full stays. Find a replacement in Arbio's order: same building and same type, same building equal or better, nearby same category, anywhere in the city; it must fit the same number of guests. Hold it before saying anything. The guest gets one option and an honest apology. No answer is not a yes.",
+  "gather": [
+    "get_stay",
+    "find_availability",
+    "get_facts"
+  ],
+  "steps": [
+    {
+      "goal": "Hold the replacement that covers every night",
+      "tools": [
+        "find_availability",
+        "hold_unit"
+      ],
+      "why": "Hold before offer"
+    },
+    {
+      "goal": "Ask the guest whether they are happy to move",
+      "tools": [
+        "ask_guest_consent"
+      ],
+      "needs": [
+        "decision:move",
+        "hold_placed"
+      ],
+      "why": "Central Ops decides who moves; then the guest's own yes"
+    },
+    {
+      "goal": "Commit the move",
+      "tools": [
+        "move_reservation"
+      ],
+      "needs": [
+        "decision:move",
+        "guest_consent:move",
+        "hold_placed"
+      ],
+      "why": "Re-plans cleans, access and the check-in message"
+    },
+    {
+      "goal": "Cancel and refund if the guest says no",
+      "tools": [
+        "cancel_reservation",
+        "request_money_decision",
+        "pay_out"
+      ],
+      "needs": [
+        "decision:money"
+      ],
+      "why": "A refusal means a full refund"
+    }
+  ],
+  "never": [
+    "Treat silence as a yes",
+    "Split a group without their agreement"
+  ],
+  "proof": {
+    "any_of": [
+      "stay_changed",
+      "payout_sent"
+    ]
+  }
+}

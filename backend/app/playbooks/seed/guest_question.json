@@ -1,0 +1,68 @@
+{
+  "id": "guest_question",
+  "title": "A question the records answer",
+  "scope": "reservation",
+  "owner_team": "guest_comm_de_at",
+  "urgency": "normal",
+  "signals": [
+    "wifi password",
+    "wlan passwort",
+    "what is the wifi",
+    "password",
+    "check-out time",
+    "check out time",
+    "parking",
+    "parken",
+    "pets",
+    "dog",
+    "hund",
+    "baby cot",
+    "travel cot",
+    "high chair",
+    "seggiolone",
+    "lettino",
+    "late arrival",
+    "arrive late",
+    "arriving late",
+    "flight",
+    "delayed",
+    "verspätet",
+    "spät ankommen",
+    "ritardo",
+    "arriveremo",
+    "remote",
+    "garage"
+  ],
+  "guidance": "Answer from confirmed facts only. A credential goes to a verified guest as a handle. Ask whether it worked.",
+  "gather": [
+    "get_stay",
+    "get_facts",
+    "search_knowledge"
+  ],
+  "steps": [
+    {
+      "goal": "Answer from confirmed facts",
+      "tools": [
+        "message_guest",
+        "send_credential"
+      ],
+      "why": "Most questions have an answer in the records"
+    },
+    {
+      "goal": "Find out what no record says",
+      "tools": [
+        "open_tickets",
+        "message_guest"
+      ],
+      "why": "An unknown fact is found out and written back"
+    }
+  ],
+  "never": [
+    "State a fact that is not confirmed"
+  ],
+  "proof": {
+    "any_of": [
+      "guest_confirms"
+    ]
+  }
+}

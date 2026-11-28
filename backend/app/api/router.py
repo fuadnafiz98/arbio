@@ -1,0 +1,54 @@
+"""All API routers, mounted under /api/v1 (plan section 24)."""
+
+from fastapi import APIRouter
+
+from app.api import (
+    admin,
+    cases,
+    events,
+    facts,
+    feedback,
+    findings,
+    guest,
+    metrics,
+    playbooks,
+    property,
+    replies,
+    sim,
+    stream,
+    tasks,
+    tickets,
+    uploads,
+    vendor,
+    vendors,
+    voice,
+)
+from app.api.ui.router import router as ui_router
+from app.api.ui.voice import socket_router
+
+api_router = APIRouter()
+for module in (
+    events,
+    uploads,
+    guest,
+    vendor,
+    vendors,
+    property,
+    admin,
+    cases,
+    tickets,
+    replies,
+    playbooks,
+    tasks,
+    findings,
+    facts,
+    feedback,
+    metrics,
+    stream,
+    voice,
+    sim,
+):
+    api_router.include_router(module.router)
+
+api_router.include_router(ui_router)
+api_router.include_router(socket_router)

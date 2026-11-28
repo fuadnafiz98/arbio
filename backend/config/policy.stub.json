@@ -1,0 +1,415 @@
+{
+  "_note": "What the permission stub answers from (plan sections 11 and 25.6). Levels: allow, notify, ask, deny. Rules are tried in order; the first whose 'when' holds wins. '{pm_team}' is the Property Management team of the flat's city. Limits are placeholders until Arbio confirms them.",
+  "policy_version": "stub-2026-11-28.1",
+  "default": {
+    "decision": "allow"
+  },
+  "pm_team_by_city": {
+    "Berlin": "property_management_de",
+    "Wien": "property_management_at"
+  },
+  "team_limits_eur": {
+    "guest_comm_de_at": 100,
+    "guest_experience": 500,
+    "finops": 5000,
+    "property_management_de": 300,
+    "property_management_at": 300,
+    "central_ops": 0
+  },
+  "money_approvers": [
+    {
+      "up_to_eur": 100,
+      "team": "guest_comm_de_at"
+    },
+    {
+      "up_to_eur": 500,
+      "team": "guest_experience"
+    },
+    {
+      "up_to_eur": 100000,
+      "team": "finops"
+    }
+  ],
+  "actions": {
+    "tool:message_guest": {
+      "decision": "allow"
+    },
+    "tool:ask_clarifying_question": {
+      "decision": "allow"
+    },
+    "tool:ask_guest_consent": {
+      "decision": "allow",
+      "rules": [
+        {
+          "when": {
+            "in": {
+              "kind": [
+                "move",
+                "cancel"
+              ]
+            },
+            "missing": [
+              "decision_ticket_id"
+            ]
+          },
+          "decision": "ask",
+          "approver": {
+            "type": "team",
+            "ref": "central_ops"
+          },
+          "reason": "Moving or cancelling a stay needs a person"
+        }
+      ]
+    },
+    "tool:send_credential": {
+      "decision": "allow",
+      "rules": [
+        {
+          "when": {
+            "not_in": {
+              "payment_state": [
+                "paid"
+              ]
+            }
+          },
+          "decision": "notify",
+          "undo_window_seconds": 0,
+          "reason": "Stay is not paid; a person is told"
+        },
+        {
+          "when": {
+            "eq": {
+              "identity_verified": false
+            }
+          },
+          "decision": "notify",
+          "undo_window_seconds": 0,
+          "reason": "Identity not verified in the booking; a person is told"
+        }
+      ]
+    },
+    "tool:open_tickets": {
+      "decision": "allow",
+      "rules": [
+        {
+          "when": {
+            "gt": {
+              "surcharge_eur": 0
+            }
+          },
+          "decision": "ask",
+          "approver": {
+            "type": "team",
+            "ref": "{pm_team}"
+          },
+          "reason": "Extra cost for a vendor needs a person"
+        },
+        {
+          "when": {
+            "gt": {
+              "amount_eur": 300
+            }
+          },
+          "decision": "ask",
+          "approver": {
+            "type": "property_manager",
+            "ref": "{owner}"
+          },
+          "reason": "Above the property's consent threshold"
+        }
+      ]
+    },
+    "tool:assign_vendor": {
+      "decision": "allow",
+      "rules": [
+        {
+          "when": {
+            "gt": {
+              "surcharge_eur": 0
+            }
+          },
+          "decision": "ask",
+          "approver": {
+            "type": "team",
+            "ref": "{pm_team}"
+          },
+          "reason": "Extra cost for a vendor needs a person"
+        }
+      ]
+    },
+    "tool:move_job": {
+      "decision": "notify",
+      "undo_window_seconds": 1800,
+      "rules": [
+        {
+          "when": {
+            "present": [
+              "joint_case_ids"
+            ]
+          },
+          "decision": "ask",
+          "approver": {
+            "type": "team",
+            "ref": "guest_comm_de_at"
+          },
+          "reason": "The move affects another stay: one decision for both cases"
+        },
+        {
+          "when": {
+            "eq": {
+              "situation_type": "late_checkout_early_checkin"
+            },
+            "gt": {
+              "minutes_moved": 120
+            }
+          },
+          "decision": "ask",
+          "approver": {
+            "type": "team",
+            "ref": "{pm_team}"
+          }
+        }
+      ]
+    },
+    "tool:hold_job": {
+      "decision": "notify",
+      "undo_window_seconds": 1800
+    },
+    "tool:cancel_job": {
+      "decision": "notify",
+      "undo_window_seconds": 1800
+    },
+    "tool:contact_outside": {
+      "decision": "allow"
+    },
+    "tool:propose_vendor": {
+      "decision": "allow"
+    },
+    "tool:hold_unit": {
+      "decision": "allow"
+    },
+    "tool:release_hold": {
+      "decision": "allow"
+    },
+    "tool:set_access_window": {
+      "decision": "notify",
+      "undo_window_seconds": 1800
+    },
+    "tool:hold_automatic_message": {
+      "decision": "notify",
+      "undo_window_seconds": 3600
+    },
+    "tool:move_reservation": {
+      "decision": "ask",
+      "approver": {
+        "type": "team",
+        "ref": "central_ops"
+      },
+      "reason": "Moving a guest needs a person",
+      "rules": [
+        {
+          "when": {
+            "present": [
+              "decision_ticket_id"
+            ]
+          },
+          "decision": "allow"
+        }
+      ]
+    },
+    "tool:cancel_reservation": {
+      "decision": "ask",
+      "approver": {
+        "type": "team",
+        "ref": "central_ops"
+      },
+      "reason": "Cancelling a stay needs a person",
+      "rules": [
+        {
+          "when": {
+            "present": [
+              "decision_ticket_id"
+            ]
+          },
+          "decision": "allow"
+        }
+      ]
+    },
+    "tool:request_money_decision": {
+      "decision": "ask",
+      "approver": {
+        "type": "team",
+        "ref": "guest_comm_de_at"
+      },
+      "reason": "Compensation needs a person; Guest Communication decides within its limit, the remainder goes to Guest Experience"
+    },
+    "tool:pay_out": {
+      "decision": "allow"
+    },
+    "tool:make_promise": {
+      "decision": "allow"
+    },
+    "tool:start_playbook": {
+      "decision": "allow"
+    },
+    "tool:advance_step": {
+      "decision": "allow"
+    },
+    "tool:switch_playbook": {
+      "decision": "allow"
+    },
+    "tool:propose_playbook_change": {
+      "decision": "allow"
+    },
+    "tool:schedule_task": {
+      "decision": "allow"
+    },
+    "tool:reschedule_next_run": {
+      "decision": "allow"
+    },
+    "tool:cancel_task": {
+      "decision": "allow"
+    },
+    "tool:propose_knowledge_fix": {
+      "decision": "allow"
+    },
+    "tool:mark_fact_disputed": {
+      "decision": "allow"
+    },
+    "reply:send": {
+      "decision": "allow",
+      "rules": [
+        {
+          "when": {
+            "eq": {
+              "audience": "property_manager"
+            },
+            "not_prefix": {
+              "actor_team": "property_management"
+            }
+          },
+          "decision": "deny",
+          "reason": "Only Property Management releases updates to a property manager"
+        }
+      ]
+    },
+    "decision:undo": {
+      "decision": "allow"
+    },
+    "ticket:decide": {
+      "decision": "allow"
+    },
+    "ticket:reassign": {
+      "decision": "allow"
+    },
+    "ticket:create": {
+      "decision": "allow"
+    },
+    "case:takeover": {
+      "decision": "allow"
+    },
+    "vendor:edit": {
+      "decision": "allow",
+      "rules": [
+        {
+          "when": {
+            "not_prefix": {
+              "actor_team": "property_management"
+            },
+            "ne": {
+              "actor_team": "central_ops"
+            }
+          },
+          "decision": "deny",
+          "reason": "Vendors are managed by Property Management or Central Ops"
+        }
+      ]
+    },
+    "vendor:approve": {
+      "decision": "allow",
+      "rules": [
+        {
+          "when": {
+            "not_prefix": {
+              "actor_team": "property_management"
+            }
+          },
+          "decision": "deny",
+          "reason": "Only Property Management approves a vendor"
+        }
+      ]
+    },
+    "playbook:activate": {
+      "decision": "allow",
+      "rules": [
+        {
+          "when": {
+            "ne_field": {
+              "actor_team": "owner_team"
+            }
+          },
+          "decision": "deny",
+          "reason": "Only the playbook's owner team activates a version"
+        }
+      ]
+    },
+    "playbook:trial": {
+      "decision": "allow"
+    },
+    "task:edit": {
+      "decision": "allow"
+    },
+    "fact:resolve": {
+      "decision": "allow"
+    },
+    "knowledge_fix:decide": {
+      "decision": "allow"
+    }
+  },
+  "properties": {
+    "prp-0efd576848a5": {
+      "managers": [
+        {
+          "sub": "7744564f62565b04b93a2314",
+          "name": "Lindenhof Grundbesitz GmbH (Frau Weiß)"
+        }
+      ],
+      "consent_threshold_eur": 300,
+      "entry_rule": "announce_visits",
+      "preferred_contact": "email"
+    },
+    "prp-2907a8a99479": {
+      "managers": [
+        {
+          "sub": "2fcb089de60880a30459fbe0",
+          "name": "Mehmet Aksoy"
+        }
+      ],
+      "consent_threshold_eur": 300,
+      "entry_rule": "announce_visits",
+      "preferred_contact": "whatsapp"
+    },
+    "prp-2a58d584daf5": {
+      "managers": [
+        {
+          "sub": "8010cbefd890b6cb1e5d6c81",
+          "name": "Sabine Reiter"
+        }
+      ],
+      "consent_threshold_eur": 300,
+      "entry_rule": "announce_visits",
+      "preferred_contact": "email"
+    },
+    "prp-6ba760f356ae": {
+      "managers": [
+        {
+          "sub": "e4119220d341b665fcde965e",
+          "name": "Herbert Lechner"
+        }
+      ],
+      "consent_threshold_eur": 0,
+      "entry_rule": "owner_first",
+      "preferred_contact": "phone"
+    }
+  }
+}

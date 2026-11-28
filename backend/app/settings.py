@@ -1,0 +1,105 @@
+from pathlib import Path
+from typing import Literal
+from uuid import UUID
+
+from pydantic import Field, HttpUrl, PostgresDsn, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import URL, make_url
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=(BACKEND_DIR.parent / ".env", BACKEND_DIR / ".env"),
+        env_ignore_empty=True,
+        extra="ignore",
+        hide_input_in_errors=True,
+    )
+
+    database_url: PostgresDsn | None = Field(default=None, repr=False)
+    pghost: str = "localhost"
+    pgport: int = Field(default=5432, ge=1, le=65535)
+    pguser: str = "arbio"
+    pgpassword: SecretStr | None = None
+    pgdatabase: str = "arbio"
+    pgsslmode: str | None = None
+    clickhouse_url: HttpUrl | None = Field(default=None, repr=False)
+    organisation_id: UUID = UUID("7f3c2a10-5b8e-4c61-9d2f-0a1b2c3d4e5f")
+    sim_mode: bool = False
+    langfuse_public_key: SecretStr | None = None
+    langfuse_secret_key: SecretStr | None = None
+    langfuse_base_url: HttpUrl = HttpUrl("https://cloud.langfuse.com")
+    langfuse_tracing_enabled: bool = True
+
+    # Identity and the three out-of-scope services (plan section 25).
+    auth_mode: Literal["dev", "jwt"] = "dev"
+    ui_staff_sub: str = "80204b2637f39f058f9823c3"
+    auth_base_url: HttpUrl | None = None
+    permission_base_url: HttpUrl | None = None
+    notification_base_url: HttpUrl | None = None
+    service_client_id: str | None = None
+    service_client_secret: SecretStr | None = None
+    webhook_secret: SecretStr | None = None
+
+    # Credentials are stored encrypted with this key. Derived from a fixed dev value
+    # when unset, which is acceptable only for the invented demo pack.
+    credential_key: SecretStr | None = None
+
+    # Models. Defaults can be overridden via environment; an empty tier or missing key
+    # falls back to the offline policy.
+    gemini_api_key: SecretStr | None = None
+    llm_tier1_model: str | None = "gemini-4-hydrogen"
+    llm_tier2_model: str | None = "gemini-4-neon"
+    llm_tier3_model: str | None = "gemini-4-carbon"
+    llm_enabled: bool = True
+    # The deterministic policy that answers when no model is configured. Off means
+    # "the model is switched off": nothing is drafted and deadlines are left to the checks.
+    offline_policy: bool = True
+
+    gemini_live_model: str | None = "gemini-3.8-live"
+    gemini_transcribe_model: str | None = "gemini-4-hydrogen"
+    gemini_tts_model: str | None = "gemini-3.8-flash-lite-tts"
+    gemini_tts_voice: str = "Kore"
+
+    tavily_api_key: SecretStr | None = None
+    gradium_api_key: SecretStr | None = None
+    gradium_base_url: str = "wss://eu.api.gradium.ai/api/speech"
+
+    pack_path: Path = BACKEND_DIR / "data" / "pack"
+    config_path: Path = BACKEND_DIR / "config"
+    upload_dir: Path = BACKEND_DIR / ".uploads"
+    run_background: bool = True
+    clickhouse_enabled: bool = True
+
+    def port_mode(self, port: Literal["auth", "permission", "notification"]) -> str:
+        url = {
+            "auth": self.auth_base_url,
+            "permission": self.permission_base_url,
+            "notification": self.notification_base_url,
+        }[port]
+        return "http" if url else "stub"
+
+    @property
+    def model_ids(self) -> dict[int, str | None]:
+        return {1: self.llm_tier1_model, 2: self.llm_tier2_model, 3: self.llm_tier3_model}
+
+    @property
+    def async_database_url(self) -> URL:
+        if self.database_url is not None:
+            url = make_url(str(self.database_url))
+            if url.drivername not in {"postgres", "postgresql", "postgresql+asyncpg"}:
+                raise ValueError("DATABASE_URL must use PostgreSQL with asyncpg")
+            if "sslmode" in url.query:
+                ssl = url.query["sslmode"]
+                url = url.difference_update_query(["sslmode"]).update_query_dict({"ssl": ssl})
+            return url.set(drivername="postgresql+asyncpg")
+        return URL.create(
+            "postgresql+asyncpg",
+            host=self.pghost,
+            port=self.pgport,
+            username=self.pguser,
+            password=self.pgpassword.get_secret_value() if self.pgpassword else None,
+            database=self.pgdatabase,
+            query={"ssl": self.pgsslmode} if self.pgsslmode else {},
+        )

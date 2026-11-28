@@ -1,0 +1,89 @@
+"""Stay tools: move and cancel a reservation through the mock booking adapter.
+
+Hard rule 6: a decision, the guest's own yes and an active hold covering every night
+must all exist; the call names them by id.
+"""
+
+from typing import Any
+
+from pydantic import BaseModel
+
+from app.db.session import Tx
+from app.tools.registry import ToolCtx, ToolError, registry
+
+
+class MoveReservation(BaseModel):
+    reservation_id: str
+    to_unit_id: str
+    hold_id: int
+    consent_ticket_id: int | None = None
+    decision_ticket_id: int | None = None
+
+
+async def _decision(ctx: ToolCtx, tx: Tx, args: Any, answer: Any) -> dict[str, Any]:
+    return {
+        "kind": "choice",
+        "title": f"Move stay {args.reservation_id}?",
+        "options": [{"id": "approve", "label": "Yes, move"}, {"id": "reject", "label": "No"}],
+    }
+
+
+@registry.register(
+    "move_reservation",
+    MoveReservation,
+    description="Commit a move to the held flat. Re-plans both flats' cleans, sets access, holds the old check-in message and queues the new one.",
+    group="stay",
+    decision=_decision,
+)
+async def move_reservation(ctx: ToolCtx, tx: Tx, args: MoveReservation) -> dict[str, Any]:
+    from app.stays.changes import StayChangeRefused
+    from app.stays.changes import move_reservation as move
+
+    if not args.decision_ticket_id or not args.consent_ticket_id:
+        raise ToolError("A move needs a decided decision ticket and the guest's consent ticket")
+    try:
+        return await move(
+            tx,
+            ctx.services,
+            reservation_id=args.reservation_id,
+            to_unit_id=args.to_unit_id,
+            hold_id=args.hold_id,
+            decision_ticket_id=args.decision_ticket_id,
+            consent_ticket_id=args.consent_ticket_id,
+            case_id=ctx.case_id,
+        )
+    except StayChangeRefused as exc:
+        raise ToolError(str(exc)) from exc
+
+
+class CancelReservation(BaseModel):
+    reservation_id: str
+    reason: str
+    consent_ticket_id: int | None = None
+    decision_ticket_id: int | None = None
+
+
+@registry.register(
+    "cancel_reservation",
+    CancelReservation,
+    description="Cancel a stay after a decision (and the guest's yes where they asked for it). The refund is a separate pay_out.",
+    group="stay",
+    decision=_decision,
+)
+async def cancel_reservation(ctx: ToolCtx, tx: Tx, args: CancelReservation) -> dict[str, Any]:
+    from app.stays.changes import StayChangeRefused
+    from app.stays.changes import cancel_reservation as cancel
+
+    if not args.decision_ticket_id:
+        raise ToolError("A cancellation needs a decided decision ticket")
+    try:
+        return await cancel(
+            tx,
+            ctx.services,
+            reservation_id=args.reservation_id,
+            decision_ticket_id=args.decision_ticket_id,
+            case_id=ctx.case_id,
+            reason=args.reason,
+        )
+    except StayChangeRefused as exc:
+        raise ToolError(str(exc)) from exc

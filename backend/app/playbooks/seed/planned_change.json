@@ -1,0 +1,46 @@
+{
+  "id": "planned_change",
+  "title": "Planned change to access or the building",
+  "scope": "property",
+  "owner_team": "property_management_de",
+  "urgency": "normal",
+  "signals": [
+    "new code",
+    "neuer code",
+    "code changes",
+    "türcode",
+    "planned work",
+    "wartungsarbeiten"
+  ],
+  "guidance": "Every stay that crosses the change hears about it before it matters, with the new details sent through the verified channel.",
+  "gather": [
+    "get_stay",
+    "get_facts"
+  ],
+  "steps": [
+    {
+      "goal": "Tell each affected guest before the change",
+      "tools": [
+        "message_guest",
+        "send_credential"
+      ],
+      "why": "A guest outside a locked door at night is the failure"
+    },
+    {
+      "goal": "Hold and replace check-in guides that carry the old details",
+      "tools": [
+        "hold_automatic_message"
+      ],
+      "why": "Automatic messages repeat old codes"
+    }
+  ],
+  "never": [
+    "Write a code into a message; use the handle"
+  ],
+  "proof": {
+    "any_of": [
+      "guest_confirms",
+      "staff_note"
+    ]
+  }
+}
