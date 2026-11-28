@@ -90,10 +90,20 @@ async def _from_clickhouse(services: Any, rate: float) -> dict[str, Any] | None:
         "SELECT task_id, any(handler) AS handler, count() AS runs, sum(findings) AS findings "
         "FROM task_runs_log GROUP BY task_id ORDER BY task_id"
     )
+    lanes = await analytics.query(
+        "SELECT lane, count() AS n FROM decision_log "
+        "WHERE lane IN ('rule', 'constrained', 'open') GROUP BY lane"
+    )
     if tiers is None or replies is None or tasks is None:
         return None
     total = int((replies[0] if replies else {}).get("total") or 0)
     edited = int((replies[0] if replies else {}).get("edited") or 0)
+    lane_counts = {"rule": 0, "constrained": 0, "open": 0}
+    if lanes:
+        for r in lanes:
+            if r.get("lane") in lane_counts:
+                lane_counts[r["lane"]] = int(r.get("n") or 0)
+    lane_total = sum(lane_counts.values())
     return {
         "cost_per_case": _cost([(int(r["case_id"]), int(r["tokens"])) for r in per_case], rate),
         "tier_mix": _tiers([(int(r["tier"]), int(r["calls"]), int(r["tokens"])) for r in tiers]),
@@ -114,6 +124,15 @@ async def _from_clickhouse(services: Any, rate: float) -> dict[str, Any] | None:
             }
             for r in tasks
         ],
+        "lane_share": {
+            "total": lane_total,
+            "counts": lane_counts,
+            "shares": {
+                k: round(v / lane_total, 3) if lane_total else 0.0 for k, v in lane_counts.items()
+            },
+        }
+        if lanes is not None
+        else None,
     }
 
 
@@ -309,7 +328,11 @@ async def summary(
             body, source = ch, "clickhouse"
         body["first_answer"] = await _first_answers(tx, services)
         body["closed_without_staff"] = await _closed_without_staff(tx)
-        body["lane_share"] = await _lane_share(tx)
+        lane_source = (
+            "clickhouse" if ch is not None and body.get("lane_share") is not None else "postgres"
+        )
+        if body.get("lane_share") is None:
+            body["lane_share"] = await _lane_share(tx)
     return jsonable(
         {
             "source": source,
@@ -320,7 +343,7 @@ async def summary(
                 "findings_per_task": source,
                 "first_answer": "postgres",
                 "closed_without_staff": "postgres",
-                "lane_share": "postgres",
+                "lane_share": lane_source,
             },
             **body,
         }

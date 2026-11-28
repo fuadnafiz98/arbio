@@ -7,7 +7,7 @@ import pytest
 from app import tracing
 from app.llm import gemini
 from app.llm.router import Router
-from app.llm.types import ModelOutput, Prompt, Turn
+from app.llm.types import ModelOutput, Prompt, ToolCall, Turn
 from app.replay import situations
 from app.settings import Settings
 
@@ -94,12 +94,75 @@ async def test_router_traces_each_provider_attempt_with_usage_and_sanitized_erro
             "name": "llm.split",
             "as_type": "generation",
             "model": settings.llm_tier1_model,
-            "metadata": {"tier": 1, "attempt": attempt, "session_id": 14, "case_id": 23, "lane": ""},
+            "metadata": {
+                "tier": 1,
+                "attempt": attempt,
+                "session_id": 14,
+                "case_id": 23,
+                "lane": "",
+            },
+            "input": [
+                {"role": "system", "content": "Answer the guest."},
+                {"role": "user", "content": "private guest message"},
+            ],
         }
+    # The provider error text stays out of the trace; the prompt is sent as input only.
     failed.update.assert_called_once_with(level="ERROR", status_message="ValueError")
-    succeeded.update.assert_called_once_with(usage_details={"input": 30, "output": 10})
+    succeeded.update.assert_called_once_with(
+        output="private reply", usage_details={"input": 30, "output": 10}
+    )
     failed.end.assert_called_once_with()
     succeeded.end.assert_called_once_with()
+
+
+@pytest.mark.anyio
+async def test_router_omits_content_when_capture_is_off(monkeypatch):
+    settings = Settings(
+        _env_file=None,
+        gemini_api_key="test-key",
+        llm_cache_mode="off",
+        langfuse_capture_content=False,
+    )
+    tracer = MagicMock()
+    reply = ModelOutput("private reply", [], settings.llm_tier1_model, 1, 5, 2)
+    monkeypatch.setattr(gemini, "generate", AsyncMock(return_value=reply))
+    router = Router(SimpleNamespace(settings=settings, langfuse=tracer, db=None, analytics=None))
+
+    await router.ask(1, Prompt(system="s", turns=[Turn(role="user", text="private guest message")]))
+
+    assert tracer.start_observation.call_args.kwargs["input"] is None
+    generation = tracer.start_observation.return_value
+    generation.update.assert_called_once_with(output=None, usage_details={"input": 5, "output": 2})
+    assert "private" not in str(tracer.mock_calls)
+
+
+def test_prompt_view_renders_tools_and_hides_media():
+    prompt = Prompt(
+        system="sys",
+        turns=[
+            Turn(role="user", text="photo of the leak", images=[(b"x" * 2048, "image/jpeg")]),
+            Turn(role="model", tool_calls=[ToolCall(name="lookup", args={"unit": 4}, id="c1")]),
+            Turn(role="tool", tool_name="lookup", tool_call_id="c1", tool_result={"ok": True}),
+        ],
+    )
+    assert tracing.prompt_view(prompt) == [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "photo of the leak\n[image/jpeg, 2.0 KB]"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {"name": "lookup", "arguments": {"unit": 4}},
+                }
+            ],
+        },
+        {"role": "tool", "name": "lookup", "tool_call_id": "c1", "content": {"ok": True}},
+    ]
+    out = ModelOutput(None, [ToolCall(name="lookup", args={}, id="c2")], "m", 1)
+    assert tracing.output_view(out)["tool_calls"][0]["function"]["name"] == "lookup"
 
 
 def test_replay_traces_counts_and_hides_error_inputs(tmp_path, monkeypatch):

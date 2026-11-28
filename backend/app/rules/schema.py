@@ -29,13 +29,18 @@ RULE_KINDS = (
     "done",
     "rank",
 )
-RuleKind = Literal[
-    "gather", "require", "never", "do", "say", "wait", "escalate", "done", "rank"
-]
+RuleKind = Literal["gather", "require", "never", "do", "say", "wait", "escalate", "done", "rank"]
 RuleStatus = Literal["draft", "shadow", "active", "retired"]
 
 COMPARATORS = ("is", "in", "lt", "gt", "lte", "gte")
-BUILDING_HEATING_WORDS = ("boiler room", "central heating", "zentralheizung", "building heating", "lift", "building wiring")
+BUILDING_HEATING_WORDS = (
+    "boiler room",
+    "central heating",
+    "zentralheizung",
+    "building heating",
+    "lift",
+    "building wiring",
+)
 
 
 class RuleIn(BaseModel):
@@ -135,15 +140,21 @@ def _conflicts_hard_rule(rule: RuleIn) -> list[str]:
             errors.append("hard rule 3: rule cannot send a credential over voice")
         for leaf in leaves:
             if leaf.get("fact") == "guest.verified" and leaf.get("is") is False:
-                errors.append("hard rule 3: rule cannot send_credential when guest.verified is false")
+                errors.append(
+                    "hard rule 3: rule cannot send_credential when guest.verified is false"
+                )
             if leaf.get("fact") == "backup_key.code_status" and leaf.get("is") == "conflicting":
-                errors.append("hard rule 7: rule cannot send_credential when backup_key.code_status is conflicting")
+                errors.append(
+                    "hard rule 7: rule cannot send_credential when backup_key.code_status is conflicting"
+                )
 
     # Hard rule 9: no vendor/team job touching building heating/hot water/lift/wiring.
     if rule.kind == "do" and tool in ("open_tickets", "assign_vendor"):
         blob = json.dumps(args).lower()
         if any(w in blob for w in BUILDING_HEATING_WORDS):
-            errors.append("hard rule 9: rule cannot dispatch a vendor or colleague to building systems")
+            errors.append(
+                "hard rule 9: rule cannot dispatch a vendor or colleague to building systems"
+            )
 
     # Ranking bands cannot be changed by rules (section 7 & 15).
     if rule.kind == "rank":
@@ -212,7 +223,11 @@ def validate_rule(
     elif parsed.kind == "require":
         if not then.get("waiting_for"):
             errors.append("require rule requires then.waiting_for")
-        if then.get("action") and then["action"] not in ("start_verification", "ask_consent", "open_fact_check"):
+        if then.get("action") and then["action"] not in (
+            "start_verification",
+            "ask_consent",
+            "open_fact_check",
+        ):
             if then["action"] not in ALL_TOOLS:
                 errors.append(f"require rule references unknown action {then['action']!r}")
     elif parsed.kind == "say":
@@ -226,7 +241,12 @@ def validate_rule(
             errors.append("escalate rule requires then.team or then.reason")
     elif parsed.kind == "done":
         next_step = then.get("next_step")
-        if next_step and next_step != "close" and playbook_steps is not None and next_step not in playbook_steps:
+        if (
+            next_step
+            and next_step != "close"
+            and playbook_steps is not None
+            and next_step not in playbook_steps
+        ):
             errors.append(f"done rule references unknown next_step {next_step!r}")
 
     errors.extend(_conflicts_hard_rule(parsed))

@@ -43,6 +43,31 @@ async def place_hold(
     )
     if other:
         if other["for_case"] == case_id and other["for_reservation"] == reservation_id:
+            old = other["nights"]
+            new_start = min(old.lower, start) if old and old.lower else start
+            new_end = max(old.upper, end) if old and old.upper else end
+            if old and (new_start < old.lower or new_end > old.upper):
+                extended = Range(new_start, new_end, bounds="[)")
+                try:
+                    async with tx.conn.begin_nested():
+                        updated = await tx.set(holds, other["id"], nights=extended)
+                        if updated:
+                            return updated
+                except IntegrityError as exc:
+                    if isinstance(
+                        getattr(exc.orig, "__cause__", None), ExclusionViolationError
+                    ) or "one_hold_per_night" in str(exc):
+                        clash = await tx.first(
+                            tx.select(
+                                holds,
+                                holds.c.unit_id == unit_id,
+                                holds.c.status == "active",
+                                holds.c.id != other["id"],
+                                holds.c.nights.overlaps(extended),
+                            )
+                        )
+                        raise HoldConflict(clash) from exc
+                    raise
             return other
         raise HoldConflict(other)
     try:

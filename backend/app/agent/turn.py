@@ -92,9 +92,7 @@ def pick_tier(
     return tier
 
 
-async def _load(
-    services: Any, session_id: int
-) -> tuple[Row, Row | None, Row | None, list[Row]]:
+async def _load(services: Any, session_id: int) -> tuple[Row, Row | None, Row | None, list[Row]]:
     async with services.db.tx() as tx:
         s = await tx.get(agent_sessions, session_id)
         assert s is not None
@@ -239,11 +237,12 @@ async def _evaluate_item_rules(
     reply: TurnReply,
     *,
     confidence: float = 1.0,
-) -> tuple[Lane, str | None, list[str] | None, set[str], list[int]]:
+) -> tuple[Lane, str | None, list[str] | None, set[str], list[int], bool, FactSnapshot]:
     """Run deterministic rules for one work item until waiting, done, or dropping to a model lane.
 
-    Returns ``(final_lane, current_step_id, step_tools, forbidden_tools, fired_rule_ids)``.
+    Returns ``(final_lane, current_step_id, step_tools, forbidden_tools, fired_rule_ids, handled, snap)``.
     """
+    from app.db.models import scheduled_tasks
     from app.playbooks import store as playbook_store
 
     pb_id = item["playbook_id"] if "playbook_id" in item else None
@@ -253,34 +252,39 @@ async def _evaluate_item_rules(
     min_conf = getattr(ctx.services.settings, "classify_min_confidence", 0.6)
 
     if not pb_id or not pb_ver_id:
-        return Lane.OPEN, None, None, set(), []
+        return Lane.OPEN, None, None, set(), [], False, snap
 
     async with ctx.services.db.tx() as tx:
         got = await playbook_store.version(tx, pb_ver_id)
         if got is None:
-            return Lane.OPEN, None, None, set(), []
+            return Lane.OPEN, None, None, set(), [], False, snap
         _, body = got
         all_rules = await rule_store.active_rules_for(tx, pb_id, ruleset_seq=seq)
 
     step_ids = [s.step_id(i) for i, s in enumerate(body.steps)]
     steps_by_id = {s.step_id(i): s for i, s in enumerate(body.steps)}
-    cur_step = (
-        (item["step_id"] if item_type == "need" else item["step"])
-        or (step_ids[0] if step_ids else "step_0")
+    cur_step = (item["step_id"] if item_type == "need" else item["step"]) or (
+        step_ids[0] if step_ids else "step_0"
     )
     set_aside: set[int] = set()
     fired_ids: list[int] = []
     forbidden: set[str] = set()
     last_lane = Lane.CONSTRAINED
+    handled = False
+    did_rule_work = False
 
     # Advance done rules & evaluate matching rules in a bounded loop.
-    for _ in range(4):
+    for _ in range(6):
         if not budget.ok():
             break
         cur_step, closed, done_ids = evaluator.advance_while_done(
             step_ids, cur_step, all_rules, snap, ruleset_seq=seq
         )
         fired_ids.extend(done_ids)
+        if closed:
+            last_lane = Lane.RULE
+            handled = True
+            break
         step_obj = steps_by_id.get(cur_step)
         step_rules = [r for r in all_rules if r.get("step") == cur_step]
 
@@ -304,6 +308,9 @@ async def _evaluate_item_rules(
                 reply.must_not_say.append(mns)
 
         if lane is not Lane.RULE or ev_res.action is None:
+            if did_rule_work and done_ids:
+                last_lane = Lane.RULE
+                handled = True
             break
 
         act = ev_res.action
@@ -313,9 +320,13 @@ async def _evaluate_item_rules(
 
         if act.kind == "gather" and act.tool:
             before_hash = snap.snapshot_hash()
+            hydrated = await _hydrate_args(act.tool, act.args, ctx, snap)
+            if hydrated is None:
+                set_aside.add(act.rule_id)
+                continue
             try:
                 tool = registry.get(act.tool)
-                args_model = registry.validate(act.tool, _hydrate_args(act.args, ctx, snap))
+                args_model = registry.validate(act.tool, hydrated)
                 await gate.run_read(ctx, tool, args_model)
                 budget.used_reads += 1
             except ToolError:
@@ -335,14 +346,25 @@ async def _evaluate_item_rules(
             continue
 
         if act.kind == "require":
-            # Waiting on a prerequisite (e.g., guest verification); record waiting_on and stop.
+            # Waiting on a prerequisite (e.g., guest verification); trigger action if named.
             if item_type == "need":
                 async with ctx.services.db.tx() as tx:
                     await tx.set(needs, item["id"], waiting_on=ev_res.waiting_for)
+            if act.then.get("action") == "start_verification" and ctx.reservation_id:
+                try:
+                    await ctx.services.auth.start_verification(
+                        ctx.reservation_id, "release_credentials"
+                    )
+                except Exception:
+                    log.warning("start_verification failed in require rule", exc_info=True)
             set_aside.add(act.rule_id)
+            did_rule_work = True
             break
 
         if act.kind == "escalate":
+            next_step = act.then.get("next_step")
+            if isinstance(next_step, str) and next_step in steps_by_id:
+                cur_step = next_step
             if ctx.case is not None and ctx.mode == "agent":
                 async with ctx.services.db.tx() as tx:
                     c = await tx.get(cases, ctx.case["id"])
@@ -355,14 +377,42 @@ async def _evaluate_item_rules(
                             team=act.then.get("team") or "guest_comm_de_at",
                         )
             set_aside.add(act.rule_id)
+            did_rule_work = True
+            handled = True
             break
 
         if act.kind == "wait":
+            minutes = int(act.then.get("minutes") or 15)
+            wake_at = ctx.now() + timedelta(minutes=max(5, minutes))
+            async with ctx.services.db.tx() as tx:
+                await tx.insert(
+                    scheduled_tasks,
+                    {
+                        "name": f"wait rule {act.rule_id}",
+                        "handler": "wake_session",
+                        "params": {
+                            "session_id": ctx.session_id,
+                            "case_id": ctx.case_id,
+                            "fault_id": ctx.fault_id,
+                            "note": act.why or f"Resume after wait rule {act.rule_id}",
+                        },
+                        "schedule_kind": "once",
+                        "schedule_value": wake_at.isoformat(),
+                        "next_run_at": wake_at,
+                        "case_id": ctx.case_id,
+                        "fault_id": ctx.fault_id,
+                        "created_by": "agent",
+                        "max_runs": 1,
+                        "reason": act.why or "wait rule",
+                    },
+                )
             set_aside.add(act.rule_id)
+            did_rule_work = True
+            handled = True
             break
 
         if act.kind == "do" and act.tool:
-            hydrated = _hydrate_args(act.args, ctx, snap)
+            hydrated = await _hydrate_args(act.tool, act.args, ctx, snap)
             if hydrated is None:
                 set_aside.add(act.rule_id)
                 continue
@@ -376,11 +426,15 @@ async def _evaluate_item_rules(
             budget.used_calls += 1
             set_aside.add(act.rule_id)
             if verdict.status == "pending_approval":
+                did_rule_work = True
+                handled = True
                 break
             if verdict.status == "refused":
                 # Section 8: if the gate refuses its action, set rule aside and drop to constrained.
                 last_lane = Lane.CONSTRAINED
+                handled = False
                 break
+            did_rule_work = True
             async with ctx.services.db.tx() as tx:
                 snap = await build_snapshot(
                     tx, ctx.services, case=ctx.case, need=ctx.need, fault=ctx.fault, event=ctx.event
@@ -414,15 +468,54 @@ async def _evaluate_item_rules(
 
     step_obj = steps_by_id.get(cur_step)
     step_tools = list(step_obj.tools) if step_obj else None
-    return last_lane, cur_step, step_tools, forbidden, fired_ids
+    return last_lane, cur_step, step_tools, forbidden, fired_ids, handled, snap
 
 
-def _hydrate_args(raw: dict[str, Any], ctx: ToolCtx, snap: FactSnapshot) -> dict[str, Any] | None:
-    """Fill runtime ids (unit_id, reservation_id) into a rule's argument template."""
+async def _hydrate_args(
+    tool_name: str, raw: dict[str, Any], ctx: ToolCtx, snap: FactSnapshot
+) -> dict[str, Any] | None:
+    """Fill runtime ids (unit_id, reservation_id, top-ranked vendor) into a rule's argument template."""
     args = dict(raw or {})
-    if args.get("auto_vendor"):
-        # Complex ticket construction with vendor matching is handled by the policy/model if needed.
-        return None
+    if args.get("auto_vendor") and tool_name == "open_tickets":
+        unit_id = args.get("unit_id") or snap.meta.get("unit_id")
+        trade = args.get("trade")
+        if not unit_id or not trade:
+            return None
+        from app.vendors import match as vendor_match
+
+        now = ctx.now()
+        async with ctx.services.db.tx() as tx:
+            found = await vendor_match.find_vendors(
+                tx,
+                ctx.services,
+                trade=trade,
+                skills=list(args.get("skills") or []),
+                unit_id=unit_id,
+                window_from=now,
+                window_to=now + timedelta(hours=8),
+            )
+        candidates = found.get("candidates") or []
+        if not candidates:
+            return None
+        top = candidates[0]
+        avail = top.get("availability") or {}
+        surcharge = avail.get("callout_eur") if avail.get("mode") == "emergency" else None
+        spec: dict[str, Any] = {
+            "type": "fact_check" if args.get("proof_type") == "reading" else "job",
+            "title": args.get("title") or f"{trade} job",
+            "body": args.get("body") or args.get("title") or f"{trade} job",
+            "owner_type": "vendor",
+            "vendor_id": top["vendor_id"],
+            "vendor_reason": "top_ranked_rule",
+            "trade": trade,
+            "skills": list(args.get("skills") or []),
+            "unit_id": unit_id,
+            "proof_type": args.get("proof_type") or "staff_note",
+            "candidates": candidates[:5],
+        }
+        if surcharge:
+            spec["surcharge_eur"] = surcharge
+        return {"tickets": [spec]}
     if "reservation_id" not in args and snap.meta.get("reservation_id"):
         if "kind" in args and args["kind"] in ("door_code", "backup_key", "key_box", "wifi"):
             args["reservation_id"] = snap.meta["reservation_id"]
@@ -455,7 +548,7 @@ async def run_turn(
     confidence: float = 1.0,
 ) -> dict[str, Any]:
     from app.agent.offline import OfflinePolicy
-    from app.agent.rules import apply_without_model, end_of_turn
+    from app.agent.rules import apply_without_model, end_of_turn, request_missing_entry_consent
 
     async with sessions.lease(services, session_id):
         s, case, fault, open_needs = await _load(services, session_id)
@@ -552,26 +645,36 @@ async def run_turn(
             if case is not None
             else ([("fault", fault)] if fault is not None else [])
         )
+        unhandled_items: list[tuple[str, Row, Lane, str | None, list[str] | None]] = []
         for item_type, item in work_items:
             if item_type == "need":
                 ctx.need = item
                 ctx.situation_type = item["situation_type"]
-            lane, step_id, tools_for_step, forb, fired = await _evaluate_item_rules(
+            lane, step_id, tools_for_step, forb, fired, handled, snap = await _evaluate_item_rules(
                 ctx, item_type, item, snap, budget, turn_reply, confidence=confidence
             )
-            active_lane = lane
-            current_step_id = step_id
-            step_tools = tools_for_step
             forbidden_tools |= forb
             ctx.rule_ids = sorted(set(ctx.rule_ids) | set(fired))
-        if need is not None:
+            if not handled:
+                unhandled_items.append((item_type, item, lane, step_id, tools_for_step))
+            elif current_step_id is None:
+                active_lane = lane
+                current_step_id = step_id
+                step_tools = tools_for_step
+
+        if unhandled_items:
+            first_type, first_item, active_lane, current_step_id, step_tools = unhandled_items[0]
+            if first_type == "need":
+                ctx.need = first_item
+                ctx.situation_type = first_item["situation_type"]
+        elif need is not None:
             ctx.need = need
             ctx.situation_type = need["situation_type"]
         ctx.lane = active_lane.value
         ctx.force_ask = active_lane is Lane.OPEN
 
         # Log rule gap when constrained lane runs with no matching rule (section 8).
-        if active_lane is Lane.CONSTRAINED and work_items:
+        if active_lane is Lane.CONSTRAINED and unhandled_items:
             await sessions.append(
                 services,
                 session_id,
@@ -586,100 +689,112 @@ async def run_turn(
                 event_id=batch[-1]["id"],
             )
 
-        policy = OfflinePolicy(ctx, batch, resumed)
-        tier = pick_tier(batch, case, need, lane=active_lane)
-        if ctx.situation_type and tier < 3 and await _tier_up(services, ctx.situation_type):
-            tier += 1  # feedback: the smaller model keeps getting this situation wrong (section 23)
-        if not services.llm.tiers_from(tier) and not services.settings.offline_policy:
-            await sessions.append(
-                services,
-                session_id,
-                "model",
-                text="No model available; the case waits for a person.",
-            )
-            await end_of_turn(ctx, budget, changed=False)
-            return {"model": False, "unavailable": True}
-
-        prompt = None
-        if services.llm.available(tier):
-            prompt = await _prompt(services, ctx, batch)
-        last_results: list[dict[str, Any]] = []
+        skip_model = bool(work_items) and not unhandled_items and active_lane is Lane.RULE
         last_tool_name: str | None = None
-        while budget.ok():
+        if not skip_model:
+            policy = OfflinePolicy(ctx, batch, resumed)
+            tier = pick_tier(batch, case, ctx.need, lane=active_lane)
+            if ctx.situation_type and tier < 3 and await _tier_up(services, ctx.situation_type):
+                tier += (
+                    1  # feedback: the smaller model keeps getting this situation wrong (section 23)
+                )
+            if not services.llm.tiers_from(tier) and not services.settings.offline_policy:
+                await sessions.append(
+                    services,
+                    session_id,
+                    "model",
+                    text="No model available; the case waits for a person.",
+                )
+                await end_of_turn(ctx, budget, changed=False)
+                return {"model": False, "unavailable": True}
 
-            async def offline(results: list[dict[str, Any]] = last_results) -> ModelOutput:
-                return await policy.next(results)
+            prompt = None
+            if services.llm.available(tier):
+                prompt = await _prompt(services, ctx, batch)
+            last_results: list[dict[str, Any]] = []
+            while budget.ok():
 
-            if prompt is None:
-                from app.llm.types import Prompt
+                async def offline(results: list[dict[str, Any]] = last_results) -> ModelOutput:
+                    return await policy.next(results)
 
-                prompt = Prompt(system="offline", turns=[])
-            allowed_tools = registry.for_session(
-                mode,
-                lane=active_lane.value if services.llm.available(tier) else None,
-                step_tools=step_tools if services.llm.available(tier) else None,
-                forbidden=forbidden_tools,
-            )
-            out = await services.llm.ask(
-                tier,
-                prompt,
-                tools=allowed_tools,
-                force_tool=services.llm.available(tier),
-                offline=offline,
-                session_id=session_id,
-                case_id=case["id"] if case else 0,
-                lane=active_lane.value,
-            )
-            budget.used_tokens += out.tokens_in + out.tokens_out
-            await sessions.append(
-                services,
-                session_id,
-                "model",
-                text=out.text,
-                raw={
-                    **{k: v for k, v in out.raw.items() if not k.startswith("_")},
-                    "tool_calls": [{"name": c.name, "args": c.args} for c in out.tool_calls],
-                },
-                model=out.model,
-                tier=0 if out.offline else out.tier,
-                tokens_in=out.tokens_in,
-                tokens_out=out.tokens_out,
-            )
-            if not out.tool_calls:
-                break
-            if any(c.name == "finish_turn" for c in out.tool_calls):
-                break
-            last_tool_name = out.tool_calls[0].name
-            last_results = await _run_calls(ctx, out.tool_calls, budget)
-            if ctx.marked_not_fit:
-                active_lane = Lane.OPEN
-                ctx.lane = Lane.OPEN.value
-                ctx.force_ask = True
-            if not out.offline:
-                from app.llm.gemini import model_turn
-                from app.llm.types import Turn
+                if prompt is None:
+                    from app.llm.types import Prompt
 
-                prompt.turns.append(model_turn(out))
-                for call, res in zip(out.tool_calls, last_results, strict=False):
-                    prompt.turns.append(
-                        Turn(
-                            role="tool",
-                            tool_name=call.name,
-                            tool_call_id=call.id or None,
-                            tool_result=res,
+                    prompt = Prompt(system="offline", turns=[])
+                allowed_tools = registry.for_session(
+                    mode,
+                    lane=active_lane.value if services.llm.available(tier) else None,
+                    step_tools=step_tools if services.llm.available(tier) else None,
+                    forbidden=forbidden_tools,
+                )
+                out = await services.llm.ask(
+                    tier,
+                    prompt,
+                    tools=allowed_tools,
+                    force_tool=services.llm.available(tier),
+                    offline=offline,
+                    session_id=session_id,
+                    case_id=case["id"] if case else 0,
+                    lane=active_lane.value,
+                )
+                budget.used_tokens += out.tokens_in + out.tokens_out
+                await sessions.append(
+                    services,
+                    session_id,
+                    "model",
+                    text=out.text,
+                    raw={
+                        **{k: v for k, v in out.raw.items() if not k.startswith("_")},
+                        "tool_calls": [{"name": c.name, "args": c.args} for c in out.tool_calls],
+                    },
+                    model=out.model,
+                    tier=0 if out.offline else out.tier,
+                    tokens_in=out.tokens_in,
+                    tokens_out=out.tokens_out,
+                )
+                if not out.tool_calls:
+                    break
+                if any(c.name == "finish_turn" for c in out.tool_calls):
+                    break
+                last_tool_name = out.tool_calls[0].name
+                last_results = await _run_calls(ctx, out.tool_calls, budget)
+                if ctx.marked_not_fit:
+                    active_lane = Lane.OPEN
+                    ctx.lane = Lane.OPEN.value
+                    ctx.force_ask = True
+                if not out.offline:
+                    from app.llm.gemini import model_turn
+                    from app.llm.types import Turn
+
+                    prompt.turns.append(model_turn(out))
+                    for call, res in zip(out.tool_calls, last_results, strict=False):
+                        prompt.turns.append(
+                            Turn(
+                                role="tool",
+                                tool_name=call.name,
+                                tool_call_id=call.id or None,
+                                tool_result=res,
+                            )
                         )
-                    )
-                if any(r.get("status") == "pending_approval" for r in last_results):
-                    break  # a turn never blocks; the decision wakes the session later
+                    if any(r.get("status") == "pending_approval" for r in last_results):
+                        break  # a turn never blocks; the decision wakes the session later
 
         # Shadow rule evaluation (plan section 15): log agreement without acting.
         if ctx.situation_type and current_step_id:
+            staged_text = " ".join(p.text_en or "" for p in turn_reply.points).strip() or None
             async with services.db.tx() as tx:
                 await rule_store.evaluate_shadow_rules(
-                    tx, services, ctx.situation_type, current_step_id, snap, actual_tool=last_tool_name
+                    tx,
+                    services,
+                    ctx.situation_type,
+                    current_step_id,
+                    snap,
+                    actual_tool=last_tool_name,
+                    actual_reply=staged_text,
                 )
 
         # Phase B: send ONE merged reply from the staged brief (re-checks cases.mode under row lock).
+        await request_missing_entry_consent(ctx)
         ctx.staged_reply = None
         if turn_reply.has_content:
             await _flush_staged_reply(ctx, turn_reply)
@@ -691,7 +806,7 @@ async def run_turn(
             from app.agent.summarise import maybe_summarise
 
             await maybe_summarise(services, session_id)
-        return {"model": True, "calls": budget.used_calls, "lane": active_lane.value}
+        return {"model": not skip_model, "calls": budget.used_calls, "lane": active_lane.value}
 
 
 async def _tier_up(services: Any, situation_type: str) -> bool:
@@ -784,13 +899,17 @@ async def _prompt(services: Any, ctx: ToolCtx, batch: list[Row]):
             playbook = got[1].model_dump() if got else None
         s = await tx.get(agent_sessions, ctx.session_id)
         history = [dict(r) for r in await sessions.last_turns(tx, ctx.session_id, 20)]
+    from app.api.uploads import load_attachment_images
+
     ctx.context_items = context_items(pack)
+    all_attachments = [a for e in batch for a in (e["attachments"] or [])]
     return assemble(
         playbook=playbook,
         pack=pack,
         summary=s["summary"],
         history=history,
         event_text="\n".join(e["text"] or "" for e in batch),
+        images=load_attachment_images(services, all_attachments),
     )
 
 

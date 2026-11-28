@@ -102,7 +102,9 @@ def _scrub(services: Services, text: str | None) -> str | None:
 
 
 def _iso(value: Any) -> str | None:
-    return value.isoformat() if isinstance(value, datetime) else jsonable(value)
+    from app.timeutil import format_utc
+
+    return format_utc(value) if isinstance(value, datetime) else jsonable(value)
 
 
 def _case_head(case: Row) -> dict[str, Any]:
@@ -1076,6 +1078,11 @@ async def run_proposed_action(
             )
         )
     services.bus.publish(
-        "assist.updated", case_id, f"ran proposed action {tool_name}", now, Audience(), case_id=case_id
+        "assist.updated",
+        case_id,
+        f"ran proposed action {tool_name}",
+        now,
+        Audience(),
+        case_id=case_id,
     )
     return jsonable({"item_id": item_id, "tool": tool_name, **verdict.as_tool_result()})

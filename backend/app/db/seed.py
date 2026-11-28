@@ -77,11 +77,13 @@ async def seed_operational_data(
 
     playbook_rows = await tx.all(tx.select(playbooks))
     playbook_versions_by_id = {row["id"]: row["active_version_id"] for row in playbook_rows}
+    from app.playbooks.schema import Step
+
     step_ids_by_version: dict[int, list[str]] = {}
     for ver in await tx.all(tx.select(playbook_versions)):
         steps = (ver["body"] or {}).get("steps") or []
         step_ids_by_version[int(ver["id"])] = [
-            str(s.get("id") or f"step_{i}") for i, s in enumerate(steps)
+            Step.model_validate(s).step_id(i) for i, s in enumerate(steps)
         ]
     ruleset_seq = await rule_store.current_seq(tx)
     vendor_ids_by_name = {row["name"]: row["id"] for row in await tx.all(tx.select(vendors))}

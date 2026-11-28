@@ -163,7 +163,9 @@ async def run_task(services: Any, task: Any) -> dict[str, Any]:
                     task["schedule_kind"],
                     task["schedule_value"],
                     now,
-                    tz_name=task.get("schedule_tz") if hasattr(task, "get") else task["schedule_tz"],
+                    tz_name=task.get("schedule_tz")
+                    if hasattr(task, "get")
+                    else task["schedule_tz"],
                 )
         done = (
             outcome == "expired"
@@ -212,13 +214,26 @@ async def tick(services: Any) -> list[dict[str, Any]]:
     for task in await due_tasks(services):
         ran.append(await run_task(services, task))
     try:
-        from app.db.models import cases
-        from app.ranking.score import rank_linked
+        from app.db.models import OPEN_TICKET_STATUSES, cases, faults, tickets
+        from app.ranking.score import rank_linked, rank_ticket
 
         async with services.db.tx() as tx:
             open_cases = await tx.all(tx.select(cases, cases.c.status == "open"))
             for c in open_cases:
                 await rank_linked(tx, services, case_id=c["id"])
+            open_faults = await tx.all(tx.select(faults, faults.c.status == "open"))
+            for f in open_faults:
+                await rank_linked(tx, services, fault_id=f["id"])
+            unlinked_tickets = await tx.all(
+                tx.select(
+                    tickets,
+                    tickets.c.status.in_(OPEN_TICKET_STATUSES),
+                    tickets.c.case_id.is_(None),
+                    tickets.c.fault_id.is_(None),
+                )
+            )
+            for t in unlinked_tickets:
+                await rank_ticket(tx, services, t["id"])
     except Exception:
         log.exception("Rank refresh on tick failed")
     return ran

@@ -7,7 +7,7 @@ from pydantic import BaseModel
 
 from app.db.models import access_codes, conversations, locks, messages, reservations, units
 from app.db.session import Tx
-from app.gate.coordinator import HoldConflict, place_hold, release
+from app.gate.coordinator import place_hold, release
 from app.ingest.redact import make_handle
 from app.timeutil import DEFAULT_ZONE as BERLIN
 from app.tools.registry import ToolCtx, ToolError, registry
@@ -29,48 +29,30 @@ class HoldUnit(BaseModel):
     claims_nights=True,
 )
 async def hold_unit(ctx: ToolCtx, tx: Tx, args: HoldUnit) -> dict[str, Any]:
-    from app.stays.availability import is_free
+    from app.stays.availability import busy_nights
 
     if args.nights_to <= args.nights_from:
         raise ToolError("nights_to must be after nights_from")
-    if not await is_free(
+    busy = await busy_nights(
         tx,
         args.unit_id,
         args.nights_from,
         args.nights_to,
         ignore_reservation_ids=[args.reservation_id] if args.reservation_id else [],
-    ):
-        raise ToolError("The flat is not free for every one of those nights")
-    try:
-        hold = await place_hold(
-            tx,
-            unit_id=args.unit_id,
-            start=args.nights_from,
-            end=args.nights_to,
-            case_id=ctx.case_id,
-            reservation_id=args.reservation_id,
-            reason=args.reason,
-        )
-    except HoldConflict as exc:
-        from app.tickets import decisions as decision_tickets
-
-        other = exc.other
-        case_ids = [c for c in (ctx.case_id, other["for_case"] if other else None) if c]
-        ticket = await decision_tickets.request(
-            tx,
-            ctx.services,
-            kind="choice",
-            title=f"Two cases want the same nights in {args.unit_id}",
-            approver_type="team",
-            approver_ref="central_ops",
-            question="Which stay gets the flat?",
-            options=[{"id": f"case_{c}", "label": f"Case {c}"} for c in case_ids],
-            case_ids=case_ids,
-            fault_id=ctx.fault_id,
-        )
-        raise ToolError(
-            f"Those nights are held by another case; joint decision {ticket['id']} opened"
-        ) from exc
+    )
+    if any(not str(owner).startswith("hold:") for owner in busy.values()):
+        raise ToolError("The flat has a live reservation on one of those nights")
+    # Let HoldConflict bubble to gate.submit() so the joint decision is created outside
+    # the nested savepoint and attaches pending_calls for both waiting sessions.
+    hold = await place_hold(
+        tx,
+        unit_id=args.unit_id,
+        start=args.nights_from,
+        end=args.nights_to,
+        case_id=ctx.case_id,
+        reservation_id=args.reservation_id,
+        reason=args.reason,
+    )
     return {
         "hold_id": hold["id"],
         "unit_id": args.unit_id,

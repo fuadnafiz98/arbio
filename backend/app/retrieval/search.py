@@ -20,12 +20,13 @@ async def scope_ids(tx: Tx, unit_id: str | None) -> list[tuple[str, str | None]]
     unit = await tx.get(units, unit_id)
     if not unit:
         return scopes
-    scopes += [
-        ("unit", unit_id),
-        ("building", unit["building_id"]),
-        ("property", unit["property_id"]),
-        ("city", unit["city_id"]),
-    ]
+    scopes.append(("unit", unit_id))
+    if unit["building_id"]:
+        scopes.append(("building", unit["building_id"]))
+    if unit["property_id"]:
+        scopes.append(("property", unit["property_id"]))
+    if unit["city_id"]:
+        scopes.append(("city", unit["city_id"]))
     return scopes
 
 
@@ -79,14 +80,14 @@ async def search(
     tx: Tx, query: str, *, unit_id: str | None, limit: int = 5
 ) -> list[dict[str, Any]]:
     scopes = await scope_ids(tx, unit_id)
-    scope_filter = sa.or_(
-        *[
-            sa.and_(knowledge_chunks.c.scope_type == st, knowledge_chunks.c.scope_id == sid)
-            if sid
-            else knowledge_chunks.c.scope_type == st
-            for st, sid in scopes
-        ]
-    )
+    scope_clauses = [
+        knowledge_chunks.c.scope_type == "org"
+        if st == "org"
+        else sa.and_(knowledge_chunks.c.scope_type == st, knowledge_chunks.c.scope_id == sid)
+        for st, sid in scopes
+        if st == "org" or sid
+    ]
+    scope_filter = sa.or_(*scope_clauses)
     tsq = sa.func.to_tsquery("simple", _query(query))
     rank = sa.func.ts_rank(knowledge_chunks.c.tsv, tsq)
     stmt = (

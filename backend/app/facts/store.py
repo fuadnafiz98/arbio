@@ -99,7 +99,7 @@ async def sources_of(tx: Tx, fact_id: int) -> list[Row]:
     )
 
 
-async def recompute_status(tx: Tx, fact_id: int) -> Row:
+async def recompute_status(tx: Tx, fact_id: int, *, at: datetime | None = None) -> Row:
     fact = await tx.get(facts, fact_id)
     assert fact is not None
     srcs = await sources_of(tx, fact_id)
@@ -125,12 +125,26 @@ async def recompute_status(tx: Tx, fact_id: int) -> Row:
         status, value = "confirmed", authoritative[-1]["value"]
     else:
         status, value = "conflicting", None
-    row = await tx.set(facts, fact_id, status=status, value=value, updated_at=sa.func.now())
+    row = await tx.set(
+        facts,
+        fact_id,
+        status=status,
+        value=value,
+        updated_at=at if at is not None else sa.func.now(),
+    )
     assert row is not None
     return row
 
 
-async def resolve(tx: Tx, fact_id: int, value: str, *, by: str, how: str = "resolved") -> Row:
+async def resolve(
+    tx: Tx,
+    fact_id: int,
+    value: str,
+    *,
+    by: str,
+    how: str = "resolved",
+    at: datetime | None = None,
+) -> Row:
     """Confirm a value chosen by a person or read on site."""
     row = await tx.set(
         facts,
@@ -139,7 +153,7 @@ async def resolve(tx: Tx, fact_id: int, value: str, *, by: str, how: str = "reso
         value=value,
         confirmed_by=by,
         confirmed_how=how,
-        updated_at=sa.func.now(),
+        updated_at=at if at is not None else sa.func.now(),
     )
     assert row is not None
     return row

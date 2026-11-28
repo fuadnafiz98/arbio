@@ -33,6 +33,7 @@ from app.db.models import (
 from app.db.session import Tx
 from app.events.stream import Audience
 from app.gate import hard_rules
+from app.gate.coordinator import HoldConflict
 from app.ports.permission import PermissionAnswer, PermissionUnavailable
 from app.tickets import decisions as decision_tickets
 from app.tools.registry import Tool, ToolCtx, ToolError
@@ -452,6 +453,56 @@ async def submit(ctx: ToolCtx, tool: Tool, args: BaseModel, *, idem: str | None 
         try:
             async with tx.conn.begin_nested():
                 result = await tool.run(ctx, tx, args)
+        except HoldConflict as exc:
+            from app.agent import session as session_store
+
+            other = exc.other
+            other_case = other["for_case"] if other else None
+            case_ids = list(dict.fromkeys(c for c in (ctx.case_id, other_case) if c))
+            unit_ref = a.get("unit_id") or (other["unit_id"] if other else "unknown")
+            ticket = await decision_tickets.request(
+                tx,
+                services,
+                kind="choice",
+                title=f"Two cases want the same nights in {unit_ref}",
+                approver_type="team",
+                approver_ref="central_ops",
+                question="Which stay gets the flat?",
+                options=[{"id": f"case_{c}", "label": f"Case {c}"} for c in case_ids],
+                case_ids=case_ids,
+                fault_id=ctx.fault_id,
+                unit_id=unit_ref,
+                waiting=(ctx.session_id, tool.name, a, idem, None),
+            )
+            if other_case and other_case != ctx.case_id:
+                other_session = await session_store.for_subject(tx, "case", int(other_case))
+                if other_session:
+                    await decision_tickets.add_waiting(
+                        tx,
+                        ticket["id"],
+                        session_id=other_session["id"],
+                        tool="wait",
+                        args={"unit_id": unit_ref},
+                        idem_key=f"joint:{ticket['id']}:s{other_session['id']}",
+                    )
+            v = Verdict(
+                "pending_approval",
+                reason="Those nights are held by another case; joint decision opened",
+                decision_ticket_id=ticket["id"],
+                level="ask",
+            )
+            v.decision_id = await _record(
+                tx,
+                ctx,
+                tool.name,
+                a,
+                verdict="pending_approval",
+                level="ask",
+                answer=answer,
+                result={"decision_ticket_id": ticket["id"], "joint_case_ids": case_ids},
+            )
+            await _append_result(tx, ctx, tool.name, idem, v)
+            return v
         except ToolError as exc:
             v = Verdict("refused", reason=str(exc), level=level)
             v.decision_id = await _record(
@@ -535,7 +586,7 @@ async def check_resume_freshness(
 
     now = services.now()
 
-    # 1. Hold freshness: if the call relies on a hold, it must still be active and not contested.
+    # 1. Hold freshness: if the call relies on a hold, it must still be active and not taken by a booking.
     hold_id = args.get("hold_id")
     if hold_id:
         h = await tx.get(holds, int(hold_id))
@@ -544,18 +595,42 @@ async def check_resume_freshness(
             return f"the hold expired or is no longer active ({status})"
         if args.get("to_unit_id") and h["unit_id"] != args["to_unit_id"]:
             return "the hold does not match the target flat"
+        rng = h["nights"]
+        if rng and rng.lower and rng.upper:
+            from app.stays.availability import is_free
 
-    # 2. Stay freshness: guest hasn't checked out or cancelled before a move/entry.
+            rsv_skip = [args["reservation_id"]] if args.get("reservation_id") else []
+            if not await is_free(
+                tx,
+                h["unit_id"],
+                rng.lower,
+                rng.upper,
+                ignore_reservation_ids=rsv_skip,
+                ignore_hold_ids=[h["id"]],
+            ):
+                return "another booking took the held nights"
+
+    # 2. Stay freshness: guest hasn't checked out or cancelled before a move/cancel/entry.
     rid = args.get("reservation_id") or ticket["reservation_id"]
-    if rid and tool_name in ("move_reservation", "open_tickets", "assign_vendor"):
+    if rid and tool_name in (
+        "move_reservation",
+        "cancel_reservation",
+        "open_tickets",
+        "assign_vendor",
+    ):
         rsv = await tx.get(reservations, rid)
         if rsv and rsv["lifecycle_state"] in ("post_checkout", "completed", "cancelled"):
-            if tool_name == "move_reservation":
-                return f"the guest stay is already {rsv['lifecycle_state']}"
+            return f"the guest stay is already {rsv['lifecycle_state']}"
 
     # 3. Vendor slot freshness: planned_at has not passed and vendor is not on time off.
-    planned_raw = args.get("planned_at")
-    if planned_raw:
+    slot_checks: list[tuple[Any, Any]] = [(args.get("planned_at"), args.get("vendor_id"))]
+    if tool_name == "open_tickets" and isinstance(args.get("tickets"), list):
+        for spec in args["tickets"]:
+            if isinstance(spec, dict):
+                slot_checks.append((spec.get("planned_at"), spec.get("vendor_id")))
+    for planned_raw, vid in slot_checks:
+        if not planned_raw:
+            continue
         try:
             planned = (
                 planned_raw
@@ -564,7 +639,6 @@ async def check_resume_freshness(
             )
             if planned < now:
                 return "the offered vendor slot has already passed"
-            vid = args.get("vendor_id")
             if vid:
                 offs = await tx.all(
                     tx.select(vendor_time_off, vendor_time_off.c.vendor_id == int(vid))
@@ -576,7 +650,29 @@ async def check_resume_freshness(
         except (TypeError, ValueError):
             pass
 
-    # 4. Fact status freshness: a brief or fact referenced must not have turned conflicting.
+    # 4. Repeat decider authorization check when resuming a staff/admin decision.
+    decided_by = ticket["decided_by"] if "decided_by" in ticket else None
+    if decided_by and ticket["owner_type"] == "team":
+        res = ticket["result"] if isinstance(ticket["result"], dict) else {}
+        try:
+            check_res = await services.permission.check_decider(
+                decided_by,
+                "ticket:decide",
+                {
+                    "ticket_id": ticket["id"],
+                    "kind": ticket["kind"],
+                    "owner_team": ticket["owner_ref"],
+                    "at": now.isoformat(),
+                },
+                res,
+                step_up=True,
+            )
+            if not check_res.valid:
+                return f"decider no longer authorized ({check_res.reason or 'denied'})"
+        except PermissionUnavailable:
+            return "permission service unavailable during resume check"
+
+    # 5. Fact status freshness: a brief or fact referenced must not have turned conflicting.
     problem = await _fact_status_problem(tx, args)
     if problem:
         return problem

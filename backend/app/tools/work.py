@@ -6,6 +6,7 @@ trade, covers the flat's location (section 11). A choice that costs extra, such 
 weekend call-out, becomes a decision for a person (section 18).
 """
 
+import re
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
@@ -17,7 +18,11 @@ from app.ingest.goal_keys import action_of, slugify, thing_of, trade_for, unit_g
 from app.tickets import service as ticket_service
 from app.tools.registry import ToolCtx, ToolError, registry
 
-PM_TEAM = {"Berlin": "property_management_de", "Wien": "property_management_at"}
+PM_TEAM = {
+    "Berlin": "property_management_de",
+    "Wien": "property_management_at",
+    "Vienna": "property_management_at",
+}
 
 
 class TicketSpec(BaseModel):
@@ -86,30 +91,87 @@ async def _guest_free_text(tx: Tx, reservation_id: str | None, text: str) -> str
         return text
     r = await tx.get(reservations, reservation_id)
     if r and r["guest_last_name"]:
-        text = text.replace(r["guest_last_name"], "").replace(
-            r["guest_name"] or "\0", r["guest_first_name"] or "the guest"
-        )
+        if r["guest_name"]:
+            text = re.sub(
+                re.escape(r["guest_name"]),
+                r["guest_first_name"] or "the guest",
+                text,
+                flags=re.IGNORECASE,
+            )
+        text = re.sub(re.escape(r["guest_last_name"]), "", text, flags=re.IGNORECASE)
+        text = re.sub(r"\s{2,}", " ", text).strip()
     return text
+
+
+async def _live_surcharge(
+    tx: Tx,
+    ctx: ToolCtx,
+    *,
+    vendor_id: int | None,
+    trade: str | None,
+    planned_at: datetime | None,
+    worker_id: int | None = None,
+) -> float:
+    if not vendor_id:
+        return 0.0
+    from app.vendors.availability import free_in_window
+
+    start = planned_at or ctx.now()
+    avail = await free_in_window(
+        tx,
+        vendor_id,
+        start,
+        start + timedelta(hours=2),
+        worker_id=worker_id,
+        trade=trade,
+        now=ctx.now(),
+    )
+    if avail.get("mode") == "emergency" and avail.get("callout_eur"):
+        return float(avail["callout_eur"])
+    return 0.0
 
 
 async def _open_permission(
     ctx: ToolCtx, tx: Tx, args: OpenTickets
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    spec = args.tickets[0]
-    surcharge = max((t.surcharge_eur or 0) for t in args.tickets)
-    amount = max((t.amount_eur or t.budget_ceiling_eur or 0) for t in args.tickets)
-    unit_id = (
-        spec.unit_id
-        or (ctx.case["unit_id"] if ctx.case else None)
-        or (ctx.fault["scope_id"] if ctx.fault and ctx.fault["scope"] == "unit" else None)
-    )
+    surcharge = 0.0
+    amount = 0.0
+    first_unit: str | None = None
+    first_vendor: int | None = None
+    first_trade: str | None = None
+    for spec in args.tickets:
+        uid = (
+            spec.unit_id
+            or (ctx.case["unit_id"] if ctx.case else None)
+            or (ctx.fault["scope_id"] if ctx.fault and ctx.fault["scope"] == "unit" else None)
+        )
+        if first_unit is None and uid:
+            first_unit = uid
+        if first_vendor is None and spec.vendor_id:
+            first_vendor = spec.vendor_id
+        trade = spec.trade or (trade_for(spec.title) if spec.owner_type == "vendor" else None)
+        if first_trade is None and trade:
+            first_trade = trade
+        spec_surcharge = float(spec.surcharge_eur or 0)
+        if spec.owner_type == "vendor" and spec.vendor_id and not args.decision_ticket_id:
+            live = await _live_surcharge(
+                tx,
+                ctx,
+                vendor_id=spec.vendor_id,
+                trade=trade,
+                planned_at=spec.planned_at,
+                worker_id=spec.worker_id,
+            )
+            spec_surcharge = max(spec_surcharge, live)
+        surcharge = max(surcharge, spec_surcharge)
+        amount = max(amount, float(spec.amount_eur or spec.budget_ceiling_eur or 0))
     return (
-        {"unit_id": unit_id, "city": await _unit_city(tx, unit_id)},
+        {"unit_id": first_unit, "city": await _unit_city(tx, first_unit)},
         {
             "surcharge_eur": surcharge if not args.decision_ticket_id else 0,
             "amount_eur": amount,
-            "vendor_id": spec.vendor_id,
-            "trade": spec.trade,
+            "vendor_id": first_vendor,
+            "trade": first_trade,
         },
     )
 
@@ -188,6 +250,10 @@ async def open_tickets(ctx: ToolCtx, tx: Tx, args: OpenTickets) -> dict[str, Any
             v = await tx.get(vendors, spec.vendor_id)
             if not v:
                 raise ToolError(f"ticket {i}: unknown vendor")
+            if v["status"] != "active":
+                raise ToolError(
+                    f"ticket {i}: vendor {v['name']} fails the vendor checks: not_active"
+                )
             trade = spec.trade or trade_for(spec.title)
             if unit_id:
                 from app.vendors.match import vendor_problems
@@ -213,13 +279,20 @@ async def open_tickets(ctx: ToolCtx, tx: Tx, args: OpenTickets) -> dict[str, Any
                     "check" if spec.type == "fact_check" else action_of(spec.title),
                 )
         depends = list(spec.depends_on) + [ids[j] for j in spec.depends_on_index if j < len(ids)]
+        rsv_for_scrub = spec.reservation_id or (ctx.case["reservation_id"] if ctx.case else None)
+        scrubbed_title = (
+            await _guest_free_text(tx, rsv_for_scrub, spec.title)
+            if owner_type == "vendor"
+            else spec.title
+        )
+        scrubbed_checklist = (
+            [await _guest_free_text(tx, rsv_for_scrub, c) for c in spec.checklist]
+            if owner_type == "vendor"
+            else spec.checklist
+        )
         brief = {
-            "body": await _guest_free_text(
-                tx,
-                spec.reservation_id or (ctx.case["reservation_id"] if ctx.case else None),
-                spec.body or spec.title,
-            ),
-            "checklist": spec.checklist,
+            "body": await _guest_free_text(tx, rsv_for_scrub, spec.body or spec.title),
+            "checklist": scrubbed_checklist,
         }
         if spec.handle:
             brief["handle"] = spec.handle
@@ -239,7 +312,7 @@ async def open_tickets(ctx: ToolCtx, tx: Tx, args: OpenTickets) -> dict[str, Any
             tx,
             services,
             type="job" if spec.type == "fact_check" else spec.type,
-            title=spec.title,
+            title=scrubbed_title,
             owner_type=owner_type,
             owner_ref=owner_ref,
             case_id=ctx.case_id,
@@ -331,13 +404,24 @@ async def _assign_permission(
     ctx: ToolCtx, tx: Tx, args: AssignVendor
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     t = await tx.get(tickets, args.ticket_id)
+    surcharge = float(args.surcharge_eur or 0)
+    if not args.decision_ticket_id:
+        live = await _live_surcharge(
+            tx,
+            ctx,
+            vendor_id=args.vendor_id,
+            trade=t["trade"] if t else None,
+            planned_at=args.planned_at or (t["planned_at"] if t else None),
+            worker_id=args.worker_id,
+        )
+        surcharge = max(surcharge, live)
     return (
         {
             "unit_id": t["unit_id"] if t else None,
             "city": await _unit_city(tx, t["unit_id"] if t else None),
         },
         {
-            "surcharge_eur": (args.surcharge_eur or 0) if not args.decision_ticket_id else 0,
+            "surcharge_eur": surcharge if not args.decision_ticket_id else 0,
             "vendor_id": args.vendor_id,
             "trade": t["trade"] if t else None,
         },
@@ -360,6 +444,8 @@ async def assign_vendor(ctx: ToolCtx, tx: Tx, args: AssignVendor) -> dict[str, A
     v = await tx.get(vendors, args.vendor_id)
     if not v:
         raise ToolError("Unknown vendor")
+    if v["status"] != "active":
+        raise ToolError(f"Vendor {v['name']} fails the vendor checks: not_active")
     if t["unit_id"] and t["trade"]:
         from app.vendors.match import vendor_problems
 

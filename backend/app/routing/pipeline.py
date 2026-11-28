@@ -341,7 +341,8 @@ async def _route_guest_message(tx: Tx, services: Any, batch: list[Row], routed: 
             idem_key=f"event:{b['id']}",
         )
     bodies = await playbook_store.bodies(tx)
-    outcome = await read_message(services, text, bodies)
+    all_attachments = [a for b in batch for a in (b["attachments"] or [])]
+    outcome = await read_message(services, text, bodies, attachments=all_attachments)
     drafts, language, flags, observations = (
         outcome.drafts,
         outcome.language,
@@ -365,7 +366,7 @@ async def _route_guest_message(tx: Tx, services: Any, batch: list[Row], routed: 
     }
     from app.routing.split import language_of
 
-    written = language_of(text, default="")
+    written = language_of(text, default="") or (language if language else "")
     if written:
         values["language"] = written  # reply in the language the guest writes in
     if {"health", "legal"} & set(flags) and case["mode"] == "agent" and "danger" not in flags:
@@ -376,7 +377,9 @@ async def _route_guest_message(tx: Tx, services: Any, batch: list[Row], routed: 
         from app.routing.danger import screen_danger
 
         sess = await ensure_session(tx, "case", case["id"])
-        case = await screen_danger(tx, services, case, text, event_id=ev["id"], session_id=sess["id"])
+        case = await screen_danger(
+            tx, services, case, text, event_id=ev["id"], session_id=sess["id"]
+        )
     else:
         # Step 5: Rank the case and its linked tickets and faults (section 7).
         from app.ranking.score import rank_linked
@@ -636,6 +639,19 @@ async def _route_world(tx: Tx, services: Any, batch: list[Row], routed: Routed) 
     """Phone calls, emails, vendor notes, cleaning, partner updates."""
     ev = batch[0]
     now = services.now()
+    if (ev["refs"] or {}).get("linked_by_hand"):
+        linked_cid = (ev["refs"] or {}).get("case_id")
+        linked_fid = (ev["refs"] or {}).get("fault_id")
+        if linked_cid:
+            case = await tx.get(cases, int(linked_cid))
+            if case:
+                await _case_target(tx, routed, case)
+                return
+        if linked_fid:
+            fault = await tx.get(faults, int(linked_fid))
+            if fault:
+                await _fault_target(tx, routed, fault)
+                return
     sender = await _sender(tx, ev["by_name"])
     await _set_event(tx, ev, sender_type=sender["type"], vendor_id=sender.get("vendor_id"))
     text = ev["text"] or ""
@@ -971,6 +987,9 @@ async def link_event(
             refs["reservationResourceId"] = case["reservation_id"]
         refs["case_id"] = case_id
     if fault_id:
+        fault = await tx.get(faults, fault_id)
+        if not fault:
+            raise LookupError("fault")
         refs["fault_id"] = fault_id
     refs["linked_by_hand"] = True
     await tx.execute(

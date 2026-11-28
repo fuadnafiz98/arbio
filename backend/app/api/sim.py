@@ -35,8 +35,15 @@ async def sim_load(
 ) -> dict[str, Any]:
     _sim_on(services)
     body = body or LoadBody()
-    if body.pack_path and not body.pack_path.startswith(str(services.settings.pack_path.parent)):
-        raise ApiError(400, "bad_pack_path", "The pack must be inside the configured data folder")
+    if body.pack_path:
+        import anyio
+
+        allowed_root = await anyio.Path(services.settings.pack_path.parent).resolve()
+        resolved = await anyio.Path(body.pack_path).resolve()
+        if not resolved.is_relative_to(allowed_root):
+            raise ApiError(
+                400, "bad_pack_path", "The pack must be inside the configured data folder"
+            )
     out = await sim.load(services, pack_path=body.pack_path, branch=body.branch)
     async with services.db.tx() as tx:
         from app.db.models import findings

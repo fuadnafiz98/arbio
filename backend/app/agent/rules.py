@@ -7,6 +7,7 @@ who is owed a reply gets one, a next wake is scheduled, stuck cases go to a pers
 """
 
 import re
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -36,7 +37,9 @@ from app.events.stream import Audience
 from app.faults import service as fault_service
 from app.playbooks import store as playbook_store
 from app.playbooks.schema import Proof
+from app.replies.brief import Brief, Point
 from app.routing.devices import record_proof
+from app.routing.split import extract_observations, is_followup
 from app.timeutil import DEFAULT_ZONE as BERLIN
 from app.tools.registry import ToolCtx
 
@@ -56,7 +59,7 @@ THANKS = re.compile(
 
 
 async def _guest_confirms(tx: Tx, case: Row, text: str) -> bool:
-    if not CONFIRMS.search(text):
+    if not CONFIRMS.search(text) or extract_observations(text).get("guest.says_fixed") is False:
         return False
     rows = await tx.all(tx.select(needs, needs.c.case_id == case["id"], needs.c.status == "open"))
     for n in rows:
@@ -83,6 +86,13 @@ async def _expire_offers(tx: Tx, ctx: ToolCtx) -> int:
         excluded = sorted(
             set(t["excluded_vendor_ids"] or []) | ({vendor_id} if vendor_id else set())
         )
+        from app.vendors import store as vendor_store
+
+        team = (
+            await vendor_store.pm_team_for_unit(tx, ctx.services, t["unit_id"])
+            if t["unit_id"]
+            else "property_management_de"
+        )
         t = await ticket_service.transition(
             tx,
             ctx.services,
@@ -90,7 +100,7 @@ async def _expire_offers(tx: Tx, ctx: ToolCtx) -> int:
             "open",
             by="engine",
             owner_type="team",
-            owner_ref="property_management_de",
+            owner_ref=team,
             excluded_vendor_ids=excluded,
         )
         await ticket_service.add_update(
@@ -119,7 +129,13 @@ async def _reoffer_declined_ticket(tx: Tx, ctx: ToolCtx, ticket_id: int) -> bool
     from app.vendors import store as vendor_store
 
     t = await tx.get(tickets, ticket_id)
-    if t is None or t["type"] != "job" or t["status"] != "open" or not t["trade"] or not t["unit_id"]:
+    if (
+        t is None
+        or t["type"] != "job"
+        or t["status"] != "open"
+        or not t["trade"]
+        or not t["unit_id"]
+    ):
         return False
     excluded = list(t["excluded_vendor_ids"] or [])
     if len(excluded) >= 2:
@@ -130,6 +146,7 @@ async def _reoffer_declined_ticket(tx: Tx, ctx: ToolCtx, ticket_id: int) -> bool
     window_end = window_start + timedelta(hours=8)
     found = await vendor_match.find_vendors(
         tx,
+        ctx.services,
         trade=t["trade"],
         skills=list(t["skills"] or []),
         unit_id=t["unit_id"],
@@ -170,7 +187,10 @@ async def _reoffer_declined_ticket(tx: Tx, ctx: ToolCtx, ticket_id: int) -> bool
                 {
                     "id": "regular",
                     "label": f"{top['name']} at next regular slot ({avail.get('next_regular')})",
-                    "args": {"vendor_id": top["vendor_id"], "planned_at": avail.get("next_regular")},
+                    "args": {
+                        "vendor_id": top["vendor_id"],
+                        "planned_at": avail.get("next_regular"),
+                    },
                 },
             ],
             case_ids=list(t["case_ids"] or ([t["case_id"]] if t["case_id"] else [])),
@@ -203,6 +223,28 @@ async def _reoffer_declined_ticket(tx: Tx, ctx: ToolCtx, ticket_id: int) -> bool
         body={"offered_to_vendor_id": top["vendor_id"], "reason": "auto_next_candidate"},
         at=now,
     )
+    await tx.insert(
+        scheduled_tasks,
+        {
+            "name": f"wake: check offer ticket {t['id']}",
+            "handler": "wake_session",
+            "params": {
+                "session_id": ctx.session_id,
+                "case_id": ctx.case_id,
+                "fault_id": ctx.fault_id,
+                "note": f"Check whether {top['name']} accepted ticket {t['id']}",
+                "ticket_id": t["id"],
+            },
+            "schedule_kind": "once",
+            "schedule_value": answer_by.isoformat(),
+            "next_run_at": answer_by,
+            "case_id": ctx.case_id,
+            "fault_id": ctx.fault_id,
+            "created_by": "agent",
+            "max_runs": 1,
+            "reason": "auto-reoffer answer_by deadline",
+        },
+    )
     return True
 
 
@@ -212,6 +254,8 @@ async def apply_without_model(
     services = ctx.services
     kinds = {e["kind"] for e in batch}
     text = "\n".join(e["text"] or "" for e in batch)
+    if len(batch) == 1 and await _report_completed_job(ctx, batch[0]):
+        return True
     if "timer" in kinds:
         async with services.db.tx() as tx:
             if await _expire_offers(tx, ctx):
@@ -223,7 +267,7 @@ async def apply_without_model(
             for e in batch:
                 refs = e["refs"] or {}
                 what = refs.get("what")
-                if what in ("declined", "expired") and refs.get("ticket_id"):
+                if what in ("declined", "expired", "handed_back") and refs.get("ticket_id"):
                     saw_decline = True
                     if not await _reoffer_declined_ticket(tx, ctx, int(refs["ticket_id"])):
                         handled_all = False
@@ -262,6 +306,17 @@ async def apply_without_model(
                     return True
                 if confirmed and len(text) < 80:
                     return False  # a short "it works" still gets a short reply
+                if (
+                    not confirmed
+                    and all(
+                        is_followup((e["text"] or "").lower(), standalone=True)
+                        and not e["attachments"]
+                        for e in batch
+                    )
+                    and extract_observations(text).get("guest.says_fixed") is not False
+                    and await _answer_repair_status(tx, ctx, batch[-1]["id"])
+                ):
+                    return True
             if kinds <= {"arrival", "checkout", "automation", "device_event"} and not resumed:
                 return not await _needs_attention(tx, ctx)
             if kinds <= {"ticket_update"} and not resumed:
@@ -294,6 +349,175 @@ async def apply_without_model(
                     return False
                 return f["family"] != "internet" or not (kinds & {"finding"})
     return False
+
+
+async def _answer_repair_status(tx: Tx, ctx: ToolCtx, event_id: int) -> bool:
+    """Status requests can be answered from the repair proof while the guest checks the result."""
+    if not ctx.reservation_id:
+        return False
+    open_needs = await tx.all(
+        tx.select(needs, needs.c.case_id == ctx.case_id, needs.c.status == "open")
+    )
+    if not open_needs or not all(
+        need["situation_type"] == "something_broken"
+        and "vendor_done_proven" in (need["proof_seen"] or [])
+        and "guest_confirms" not in (need["proof_seen"] or [])
+        for need in open_needs
+    ):
+        return False
+    from app.tools.guest import send_brief
+
+    await send_brief(
+        ctx,
+        tx,
+        Brief(
+            kind="update",
+            need_ids=[need["id"] for need in open_needs],
+            points=[
+                Point(
+                    key="repair_confirmation_pending",
+                    text_en="The repair visit is complete. Could you confirm whether the repair solved the problem?",
+                    need_id=need["id"],
+                )
+                for need in open_needs
+            ],
+        ),
+        idem_key=f"repair-status:c{ctx.case_id}:e{event_id}",
+    )
+    return True
+
+
+async def request_missing_entry_consent(ctx: ToolCtx) -> None:
+    """Prompt for guest consent when a vendor job was left on hold."""
+    if ctx.mode != "agent" or not ctx.reservation_id:
+        return
+    from app.gate import gate
+    from app.tools.guest import AskConsent, Then
+    from app.tools.registry import registry
+
+    async with ctx.services.db.tx() as tx:
+        case = await tx.get(cases, ctx.case_id)
+        if not case or case["mode"] != "agent":
+            return
+        jobs = await tx.all(
+            tx.select(
+                tickets,
+                tickets.c.case_id == ctx.case_id,
+                tickets.c.reservation_id == ctx.reservation_id,
+                tickets.c.type == "job",
+                tickets.c.owner_type == "vendor",
+                tickets.c.status == "on_hold",
+                tickets.c.brief["waiting_for"].as_string() == "guest consent to enter",
+            )
+        )
+        if not jobs:
+            return
+        assignment = tickets.c.decision["then"]
+        requested = await tx.scalars(
+            tx.select_cols(tickets, assignment["args"]["ticket_id"].as_string()).where(
+                tickets.c.reservation_id == ctx.reservation_id,
+                tickets.c.kind == "guest_consent",
+                tickets.c.decision["consent_kind"].as_string() == "entry",
+                assignment["tool"].as_string() == "assign_vendor",
+            )
+        )
+        need_rows = await tx.all(tx.select(needs, needs.c.case_id == ctx.case_id))
+    already_requested = set(requested)
+    needs_by_id = {need["id"]: need for need in need_rows}
+    for job in jobs:
+        if str(job["id"]) in already_requested:
+            continue
+        question = f"May a technician enter the flat for {job['title']}?"
+        result = await gate.submit(
+            replace(ctx, need=needs_by_id.get(job["need_id"])),
+            registry.get("ask_guest_consent"),
+            AskConsent(
+                kind="entry",
+                question=question,
+                then=Then(
+                    tool="assign_vendor",
+                    args={
+                        "ticket_id": job["id"],
+                        "vendor_id": int(job["owner_ref"]),
+                        "worker_id": job["worker_id"],
+                        "vendor_reason": job["vendor_reason"] or "Selected for the job",
+                    },
+                ),
+                send_message=False,
+            ),
+            idem=f"job-entry-consent:{job['id']}",
+        )
+        if result.status == "done" and result.result.get("consent_ticket_id"):
+            need_id = job["need_id"]
+            ctx.staged_reply.add_brief(
+                Brief(
+                    kind="consent",
+                    need_ids=[need_id] if need_id else [],
+                    points=[
+                        Point(
+                            key="consent_request",
+                            params={"question": question},
+                            text_en=question,
+                            need_id=need_id,
+                        )
+                    ],
+                )
+            )
+
+
+async def _report_completed_job(ctx: ToolCtx, event: Row) -> bool:
+    refs = event["refs"] or {}
+    if (
+        not ctx.reservation_id
+        or event["kind"] != "ticket_update"
+        or refs.get("what") != "proven"
+        or not refs.get("ticket_id")
+    ):
+        return False
+    from app.tools.guest import send_brief
+
+    async with ctx.services.db.tx() as tx:
+        job = await tx.get(tickets, refs["ticket_id"])
+        if not job or (job["type"], job["owner_type"], job["status"]) != (
+            "job",
+            "vendor",
+            "proven",
+        ):
+            return False
+        linked_needs = await tx.all(
+            tx.select(needs, needs.c.case_id == ctx.case_id).join(
+                ticket_links,
+                sa.and_(
+                    ticket_links.c.subject_type == "need",
+                    ticket_links.c.subject_id == needs.c.id,
+                    ticket_links.c.ticket_id == job["id"],
+                ),
+            )
+        )
+        if not linked_needs:
+            return False
+        open_ids = [need["id"] for need in linked_needs if need["status"] == "open"]
+        if open_ids:
+            await send_brief(
+                ctx,
+                tx,
+                Brief(
+                    kind="update",
+                    need_ids=open_ids,
+                    points=[
+                        Point(
+                            key="vendor_completed",
+                            text_en="The technician has completed the work.",
+                            need_id=need_id,
+                            source=f"ticket:{job['id']}",
+                        )
+                        for need_id in open_ids
+                    ]
+                    + [Point(key="ask_if_solved", text_en="Please let us know if this solves it.")],
+                ),
+                idem_key=f"vendor-completed:c{ctx.case_id}:e{event['id']}",
+            )
+        return True
 
 
 async def _needs_attention(tx: Tx, ctx: ToolCtx) -> bool:
@@ -375,6 +599,8 @@ async def _proofs(tx: Tx, ctx: ToolCtx, need: Row) -> set[str]:
     )
     if jobs and all(j["status"] == "proven" for j in jobs):
         seen.add("vendor_done_proven")
+    elif jobs:
+        seen.discard("vendor_done_proven")
     for j in jobs:
         for p in j["proof"] or []:
             if p.get("kind") == "photo":

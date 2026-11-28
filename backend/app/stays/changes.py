@@ -19,6 +19,7 @@ from app.adapters import locks as lock_adapter
 from app.adapters.calendar import checkin_guide, guide_send_at
 from app.db.models import (
     OPEN_TICKET_STATUSES,
+    cases,
     conversations,
     credentials,
     holds,
@@ -37,7 +38,7 @@ from app.db.session import Row, Tx
 from app.events.stream import Audience
 from app.ingest.redact import make_handle
 from app.messages.store import conversation_for, send_outbound
-from app.stays.availability import LIVE, is_free, night_range, remaining_nights, today
+from app.stays.availability import LIVE, fits, is_free, night_range, remaining_nights, today
 from app.tickets import service as ticket_service
 from app.timeutil import DEFAULT_ZONE as BERLIN
 
@@ -605,7 +606,7 @@ async def move_reservation(
     ):
         raise StayChangeRefused("not_free", "The new flat is taken on a night of this stay")
     guests = rsv["num_guests"] or 1
-    if (to_unit["max_occupancy"] or 0) < guests:
+    if not fits(to_unit, guests):
         raise StayChangeRefused("does_not_fit", f"The new flat does not fit {guests} guests")
 
     now = services.now()
@@ -613,6 +614,11 @@ async def move_reservation(
     assert from_unit is not None
     adapter_ref = await booking.move(
         tx, services, reservation_id=reservation_id, to_unit_id=to_unit_id
+    )
+    await tx.execute(
+        tx.update(cases, cases.c.reservation_id == reservation_id, cases.c.status == "open").values(
+            unit_id=to_unit_id, updated_at=now
+        )
     )
     await tx.set(
         holds, hold_id, status="converted", released_at=now, reason="converted: stay moved"
@@ -680,6 +686,7 @@ async def cancel_reservation(
     *,
     reservation_id: str,
     decision_ticket_id: int,
+    consent_ticket_id: int | None = None,
     case_id: int | None,
     reason: str,
 ) -> dict[str, Any]:
@@ -709,6 +716,7 @@ async def cancel_reservation(
             "to_unit": None,
             "nights": night_range(start, end),
             "decision_ticket_id": decision_ticket_id,
+            "consent_ticket_id": consent_ticket_id,
             "adapter_ref": adapter_ref,
             "at": now,
         },

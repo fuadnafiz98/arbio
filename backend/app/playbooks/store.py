@@ -88,7 +88,7 @@ async def active_situation_types(tx: Tx) -> list[str]:
     rows = await tx.all(tx.select(playbooks, playbooks.c.active_version_id.isnot(None)))
     out: list[str] = []
     for r in rows:
-        for st in (r["situation_types"] or [r["id"]]):
+        for st in r["situation_types"] or [r["id"]]:
             if st not in out:
                 out.append(st)
     return out
@@ -186,10 +186,22 @@ async def set_status(tx: Tx, version_id: int, status: str, *, by: str) -> Row:
                 playbook_versions.c.status == "active",
             ).values(status="retired")
         )
+        pb_body = PlaybookBody.model_validate(row["body"])
         await tx.execute(
             tx.update(playbooks, playbooks.c.id == row["playbook_id"]).values(
-                active_version_id=version_id
+                active_version_id=version_id,
+                title=pb_body.title,
+                owner_team=pb_body.owner_team,
+                situation_types=pb_body.effective_situation_types(),
             )
+        )
+    elif status == "retired":
+        await tx.execute(
+            tx.update(
+                playbooks,
+                playbooks.c.id == row["playbook_id"],
+                playbooks.c.active_version_id == version_id,
+            ).values(active_version_id=None)
         )
     updated = await tx.set(
         playbook_versions,

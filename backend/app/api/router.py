@@ -21,7 +21,6 @@ from app.api import (
     uploads,
     vendor,
     vendors,
-    voice,
 )
 from app.api.ui.router import router as ui_router
 from app.api.ui.voice import socket_router
@@ -45,7 +44,6 @@ for module in (
     feedback,
     metrics,
     stream,
-    voice,
     sim,
 ):
     api_router.include_router(module.router)

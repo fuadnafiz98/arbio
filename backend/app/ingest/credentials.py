@@ -6,6 +6,7 @@ only by ``reveal`` at the last step: the guest's door-code screen, a vendor's
 """
 
 from datetime import UTC, datetime
+from typing import Any
 
 import sqlalchemy as sa
 
@@ -169,22 +170,78 @@ async def reveal(tx: Tx, vault: Vault, handle: str, at: datetime) -> str | None:
     return values.pop() if len(values) == 1 else None
 
 
-async def confirm_by_reading(tx: Tx, vault: Vault, handle: str, reading: str, *, by: str) -> str:
+async def confirm_by_reading(
+    tx: Tx,
+    vault: Vault,
+    handle: str,
+    reading: str,
+    *,
+    by: str,
+    services: Any = None,
+) -> str:
     """A value read on site settles a conflict: the matching rows win (section 12)."""
     fp = vault.fingerprint(reading)
     rows = await tx.all(tx.select(credentials, credentials.c.handle == handle))
     matching = [r for r in rows if r["fingerprint"] == fp]
     if not matching:
         return "no_match"
+    losers: list[str] = []
     for r in rows:
-        await tx.set(
-            credentials, r["id"], status="confirmed" if r["fingerprint"] == fp else "superseded"
-        )
+        won = r["fingerprint"] == fp
+        await tx.set(credentials, r["id"], status="confirmed" if won else "superseded")
+        if not won and r["source_ref"]:
+            losers.append(str(r["source_ref"]))
     parsed = parse_handle(handle)
     if parsed:
         fact = await fact_store.get_fact(tx, parsed[0], ATTRIBUTES.get(parsed[1], parsed[1]))
         if fact:
-            await fact_store.resolve(tx, fact["id"], handle, by=by, how="reading")
+            at = services.now() if services else None
+            await fact_store.resolve(tx, fact["id"], handle, by=by, how="reading", at=at)
+            if losers:
+                from app.db.models import knowledge_fixes
+
+                for src_ref in dict.fromkeys(losers):
+                    existing = await tx.first(
+                        tx.select(
+                            knowledge_fixes,
+                            knowledge_fixes.c.fact_id == fact["id"],
+                            knowledge_fixes.c.source_ref == src_ref,
+                            knowledge_fixes.c.status == "pending",
+                        )
+                    )
+                    if not existing:
+                        await tx.insert(
+                            knowledge_fixes,
+                            {
+                                "source_ref": src_ref,
+                                "fact_id": fact["id"],
+                                "current_text": f"Conflicting value for {fact['attribute']} in {src_ref}",
+                                "proposed_text": f"Update {fact['attribute']} to confirmed on-site reading ({handle})",
+                                "evidence": [{"confirmed_by": by, "how": "reading"}],
+                                "status": "pending",
+                            },
+                        )
+            if services is not None:
+                from app.db.models import cases, needs
+                from app.events.envelope import internal
+                from app.events.queue import enqueue
+
+                open_cases = await tx.all(
+                    tx.select(cases, cases.c.unit_id == parsed[0], cases.c.status == "open")
+                )
+                for c in open_cases:
+                    if await tx.count(needs, needs.c.case_id == c["id"], needs.c.status == "open"):
+                        await enqueue(
+                            tx,
+                            services,
+                            internal(
+                                "timer",
+                                services.now(),
+                                {"case_id": c["id"], "fact_id": fact["id"]},
+                                f"Fact {fact['attribute']} confirmed by on-site reading",
+                                dedupe=f"fact_reading:{fact['id']}:c{c['id']}",
+                            ),
+                        )
     return "confirmed"
 
 

@@ -146,7 +146,11 @@ async def build_snapshot(
             "during_stay",
         )
         f["stay.guest_in_flat"] = in_flat
-        if now < arr_dt and rsv["lifecycle_state"] not in ("during_stay", "post_checkout", "completed"):
+        if now < arr_dt and rsv["lifecycle_state"] not in (
+            "during_stay",
+            "post_checkout",
+            "completed",
+        ):
             f["stay.phase"] = "before_arrival"
         elif now >= dep_dt or rsv["lifecycle_state"] in ("post_checkout", "completed"):
             f["stay.phase"] = "after_stay"
@@ -162,7 +166,9 @@ async def build_snapshot(
                 reservations,
                 reservations.c.unit_id == rsv["unit_id"],
                 reservations.c.resource_id != rsv["resource_id"],
-                reservations.c.lifecycle_state.in_(("booked", "confirmed", "pre_checkin", "during_stay")),
+                reservations.c.lifecycle_state.in_(
+                    ("booked", "confirmed", "pre_checkin", "during_stay")
+                ),
                 reservations.c.arrival_date < rsv["departure_date"],
                 reservations.c.departure_date > rsv["arrival_date"],
             )
@@ -188,11 +194,19 @@ async def build_snapshot(
 
     # Lock facts
     if unit_id:
-        unit_locks = await tx.all(tx.select(locks, locks.c.unit_id == unit_id).order_by(locks.c.resource_id))
+        unit_locks = await tx.all(
+            tx.select(locks, locks.c.unit_id == unit_id).order_by(locks.c.resource_id)
+        )
         if unit_locks:
             primary = unit_locks[0]
-            f["lock.reachable"] = (primary["status"] or "").lower() not in ("offline", "unreachable", "error")
-            f["lock.battery_pct"] = primary["battery"] if primary["battery"] is not None else "unknown"
+            f["lock.reachable"] = (primary["status"] or "").lower() not in (
+                "offline",
+                "unreachable",
+                "error",
+            )
+            f["lock.battery_pct"] = (
+                primary["battery"] if primary["battery"] is not None else "unknown"
+            )
             meta["lock_id"] = primary["resource_id"]
         else:
             f["lock.reachable"] = "unknown"
@@ -214,20 +228,27 @@ async def build_snapshot(
         f["flat.empty"] = "unknown"
         f["backup_key.code_status"] = "unknown"
 
-    # Load DB facts for subject scopes so rules with `fact_attr` work without a deploy.
-    scopes = [s for s in (unit_id, unit["building_id"] if unit else None, unit["property_id"] if unit else None, rsv_id) if s]
+    # Load DB facts in least-to-most specific order so unit/reservation values win over property/building.
+    prop_id = unit["property_id"] if unit else None
+    bld_id = unit["building_id"] if unit else None
+    scopes = [s for s in (prop_id, bld_id, unit_id, rsv_id) if s]
     if scopes:
+        rank_map = {s: idx for idx, s in enumerate(scopes)}
         fact_rows = await tx.all(tx.select(facts, facts.c.subject.in_(scopes)).order_by(facts.c.id))
+        fact_rows.sort(key=lambda fr: (rank_map.get(fr["subject"], 99), fr["id"]))
         for fr in fact_rows:
             attr = fr["attribute"]
             val = _coerce_value(fr["value"])
-            # Store both plain attribute and scoped prefix (e.g. unit.<attr>).
             entry = {"value": val, "status": fr["status"], "subject": fr["subject"]}
             db_f[attr] = entry
-            if fr["subject"].startswith("unt-"):
+            if fr["subject"] == unit_id or fr["subject"].startswith("unt-"):
                 db_f[f"unit.{attr}"] = entry
-            elif fr["subject"].startswith("prp-"):
+            elif fr["subject"] == bld_id:
+                db_f[f"building.{attr}"] = entry
+            elif fr["subject"] == prop_id or fr["subject"].startswith("prp-"):
                 db_f[f"property.{attr}"] = entry
+            elif fr["subject"] == rsv_id or fr["subject"].startswith("rsv-"):
+                db_f[f"reservation.{attr}"] = entry
 
     # Fault facts
     active_fault = fault
@@ -236,10 +257,14 @@ async def build_snapshot(
     if active_fault is None and unit is not None:
         scope_ids = [s for s in (unit_id, unit["building_id"], unit["property_id"]) if s]
         active_fault = await tx.first(
-            tx.select(faults, faults.c.status == "open", faults.c.scope_id.in_(scope_ids)).order_by(faults.c.id.desc())
+            tx.select(faults, faults.c.status == "open", faults.c.scope_id.in_(scope_ids)).order_by(
+                faults.c.id.desc()
+            )
         )
     if active_fault is not None:
-        f["fault.open_in_building"] = active_fault["status"] == "open" and active_fault["scope"] in ("building", "property")
+        f["fault.open_in_building"] = active_fault["status"] == "open" and active_fault[
+            "scope"
+        ] in ("building", "property")
         f["fault.eta_status"] = active_fault["eta_status"] or "unknown"
         f["fault.status"] = active_fault["status"]
         f["fault.kind"] = active_fault["kind"]
@@ -273,7 +298,9 @@ async def build_snapshot(
         last_out = case["last_reply_at"]
         unanswered = bool(last_in and (last_out is None or last_out < last_in))
         f["case.guest_waiting_minutes"] = (
-            max(0.0, round((now - last_in).total_seconds() / 60.0, 1)) if unanswered and last_in else 0.0
+            max(0.0, round((now - last_in).total_seconds() / 60.0, 1))
+            if unanswered and last_in
+            else 0.0
         )
         if unanswered and last_in:
             if last_out:
@@ -338,13 +365,42 @@ async def build_snapshot(
     if active_fault is not None and not case_tickets:
         case_tickets = await tx.all(tx.select(tickets, tickets.c.fault_id == active_fault["id"]))
 
-    f["decision.move"] = _decision_state(case_tickets, kind="choice")
+    move_tickets = [
+        t
+        for t in case_tickets
+        if t["type"] == "decision"
+        and t["kind"] == "choice"
+        and (
+            t["owner_ref"] == "central_ops"
+            or "move" in (t["title"] or "").lower()
+            or "relocat" in (t["title"] or "").lower()
+        )
+    ]
+    vendor_cost_tickets = [
+        t
+        for t in case_tickets
+        if t["type"] == "decision"
+        and t["kind"] == "choice"
+        and (
+            "emergency" in (t["title"] or "").lower()
+            or "call-out" in (t["title"] or "").lower()
+            or "surcharge" in (t["title"] or "").lower()
+            or str(t["owner_ref"] or "").startswith("property_management")
+        )
+    ]
+    f["decision.move"] = _decision_state(move_tickets, kind="choice")
     f["decision.money"] = _decision_state(case_tickets, kind="amount")
-    f["decision.vendor_cost"] = _decision_state(case_tickets, kind="choice")
+    f["decision.vendor_cost"] = _decision_state(vendor_cost_tickets, kind="choice")
     f["decision.choice"] = _decision_state(case_tickets, kind="choice")
-    f["guest_consent.entry"] = _decision_state(case_tickets, kind="guest_consent", consent_kind="entry")
-    f["guest_consent.move"] = _decision_state(case_tickets, kind="guest_consent", consent_kind="move")
-    f["guest_consent.cancel"] = _decision_state(case_tickets, kind="guest_consent", consent_kind="cancel")
+    f["guest_consent.entry"] = _decision_state(
+        case_tickets, kind="guest_consent", consent_kind="entry"
+    )
+    f["guest_consent.move"] = _decision_state(
+        case_tickets, kind="guest_consent", consent_kind="move"
+    )
+    f["guest_consent.cancel"] = _decision_state(
+        case_tickets, kind="guest_consent", consent_kind="cancel"
+    )
     f["owner_consent"] = _decision_state(case_tickets, kind="owner_consent")
 
     # Unit-scoped open jobs for battery / fact-check / key return / on-site
@@ -385,7 +441,9 @@ async def build_snapshot(
     # Need/session facts
     if need is not None:
         f["step.turns"] = int(need["step_turns"] or 0)
-        f["need.minutes_open"] = max(0.0, round((now - need["created_at"]).total_seconds() / 60.0, 1))
+        f["need.minutes_open"] = max(
+            0.0, round((now - need["created_at"]).total_seconds() / 60.0, 1)
+        )
         f["need.reopened"] = int(need["reopened"] or 0)
         seen = set(need["proof_seen"] or [])
         f["lock.opened"] = "lock_opened" in seen

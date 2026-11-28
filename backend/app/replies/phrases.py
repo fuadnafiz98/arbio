@@ -74,6 +74,18 @@ PHRASES: dict[str, dict[str, list[str]]] = {
         "en": ["We have asked {who} to take care of {what}."],
         "de": ["Wir haben {who} beauftragt (Auftrag: {what})."],
     },
+    "vendor_completed": {
+        "en": ["The technician has completed the work."],
+        "de": ["Der Techniker hat die Arbeiten erledigt."],
+    },
+    "repair_confirmation_pending": {
+        "en": [
+            "The repair visit is complete. Could you confirm whether the repair solved the problem?"
+        ],
+        "de": [
+            "Der Reparaturtermin ist abgeschlossen. Können Sie bestätigen, ob das Problem behoben ist?"
+        ],
+    },
     "vendor_booked": {
         "en": ["{who} will come for {what} at {when}.", "{who} will come at {when}."],
         "de": [

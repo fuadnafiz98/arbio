@@ -467,7 +467,10 @@ async def access(claims: GuestClaims, services: Svc, reservation_id: RsvQuery = 
         rid = rsv["resource_id"]
         if not await is_verified(tx, claims, rid):
             raise ApiError(403, "not_verified", "Verify your identity first (POST /guest/verify)")
-        today = now.astimezone(BERLIN).date()
+        from app.timeutil import local_date, tz_for_unit
+
+        tz_name = await tz_for_unit(tx, rsv["unit_id"])
+        today = local_date(now, tz_name)
         if not rsv["arrival_date"] <= today <= rsv["departure_date"]:
             raise ApiError(
                 403,

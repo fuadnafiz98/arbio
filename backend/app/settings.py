@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     langfuse_secret_key: SecretStr | None = None
     langfuse_base_url: HttpUrl = HttpUrl("https://cloud.langfuse.com")
     langfuse_tracing_enabled: bool = True
+    # Send prompts and model replies with each generation. Off: only metadata and token counts.
+    langfuse_capture_content: bool = True
 
     # Identity and the three out-of-scope services (plan section 25).
     auth_mode: Literal["dev", "jwt"] = "dev"
@@ -69,8 +71,6 @@ class Settings(BaseSettings):
     gemini_tts_voice: str = "Kore"
 
     tavily_api_key: SecretStr | None = None
-    gradium_api_key: SecretStr | None = None
-    gradium_base_url: str = "wss://eu.api.gradium.ai/api/speech"
 
     pack_path: Path = BACKEND_DIR / "data" / "pack"
     config_path: Path = BACKEND_DIR / "config"

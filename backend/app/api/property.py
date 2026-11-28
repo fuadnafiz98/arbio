@@ -102,7 +102,10 @@ class Scrubber:
     def __init__(self, terms: set[str]):
         names = sorted((t for t in terms if t and len(t) >= 2), key=len, reverse=True)
         self.pattern = (
-            re.compile(r"(?<![\w@.])(" + "|".join(re.escape(t) for t in names) + r")(?![\w@])")
+            re.compile(
+                r"(?<![\w@.])(" + "|".join(re.escape(t) for t in names) + r")(?![\w@])",
+                re.IGNORECASE,
+            )
             if names
             else None
         )

@@ -11,7 +11,7 @@ from google.genai import types
 
 from app.ingest.redact import HANDLE_RE
 from app.services import Services
-from app.tracing import trace_generation
+from app.tracing import genai_contents_view, genai_response_view, trace_generation
 
 log = logging.getLogger(__name__)
 
@@ -41,17 +41,25 @@ async def _generate(
     deadline_seconds: float,
     config: types.GenerateContentConfig | None = None,
 ) -> types.GenerateContentResponse:
-    with trace_generation(services.langfuse, f"llm.{purpose}", model) as generation:
+    capture = services.settings.langfuse_capture_content
+    with trace_generation(
+        services.langfuse,
+        f"llm.{purpose}",
+        model,
+        input=genai_contents_view(contents) if capture else None,
+    ) as generation:
         async with asyncio.timeout(deadline_seconds), client(services) as api:
             result = await api.models.generate_content(
                 model=model, contents=contents, config=config
             )
-        if generation is not None and (usage := result.usage_metadata) is not None:
+        if generation is not None:
+            usage = result.usage_metadata
             generation.update(
+                output=genai_response_view(result) if capture else None,
                 usage_details={
-                    "input": usage.prompt_token_count or 0,
-                    "output": usage.candidates_token_count or 0,
-                }
+                    "input": (usage.prompt_token_count or 0) if usage else 0,
+                    "output": (usage.candidates_token_count or 0) if usage else 0,
+                },
             )
         return result
 

@@ -79,7 +79,12 @@ async def hold_covers(tx: Tx, hold_id: int | None, unit_id: str, start: date, en
     if not h or h["status"] != "active" or h["unit_id"] != unit_id:
         return False
     rng = h["nights"]
-    return rng.lower <= start and (rng.upper is None or rng.upper >= end)
+    return (
+        rng is not None
+        and rng.lower is not None
+        and rng.lower <= start
+        and (rng.upper is None or rng.upper >= end)
+    )
 
 
 async def check(ctx: ToolCtx, tx: Tx, name: str, args: Any) -> RuleResult:
@@ -93,11 +98,7 @@ async def check(ctx: ToolCtx, tx: Tx, name: str, args: Any) -> RuleResult:
 
     # Rule 3: no credential to an unverified contact; never on a call.
     if name == "send_credential":
-        if (
-            ctx.event is not None
-            and ctx.event["kind"] in ("voice_turn", "phone_call")
-            and a.get("channel") == "voice"
-        ):
+        if a.get("channel") == "voice":
             return RuleResult("A credential is never spoken; send it to the written channel", 3)
         rsv = a.get("reservation_id") or (ctx.case["reservation_id"] if ctx.case else None)
         if not rsv:
@@ -110,11 +111,29 @@ async def check(ctx: ToolCtx, tx: Tx, name: str, args: Any) -> RuleResult:
 
     # Rule 9: nobody from Arbio and no vendor touches building heating, hot water, lift, wiring.
     if name in ("open_tickets", "assign_vendor"):
-        specs = a.get("tickets") or [a]
+        if name == "assign_vendor":
+            t_row = await tx.get(tickets, a.get("ticket_id")) if a.get("ticket_id") else None
+            merged = dict(a)
+            if t_row:
+                brief = t_row["brief"] if isinstance(t_row["brief"], dict) else {}
+                merged.setdefault("unit_id", t_row["unit_id"])
+                merged.setdefault("trade", t_row["trade"])
+                merged.setdefault("title", t_row["title"])
+                merged.setdefault("body", brief.get("body"))
+                merged.setdefault("type", t_row["type"])
+                merged.setdefault("owner_type", "vendor")
+                merged.setdefault("budget_ceiling_eur", t_row["budget_ceiling_eur"])
+                if not merged.get("planned_at"):
+                    merged["planned_at"] = t_row["planned_at"]
+            specs = [merged]
+        else:
+            specs = a.get("tickets") or [a]
         for spec in specs:
             text = " ".join(str(spec.get(k) or "") for k in ("title", "body", "goal", "trade"))
             unit_id = spec.get("unit_id") or (ctx.case["unit_id"] if ctx.case else None)
-            if spec.get("type", "job") == "job" and spec.get("owner_type", "vendor") in (
+            if spec.get("type", "job") in ("job", "handover") and spec.get(
+                "owner_type", "vendor"
+            ) in (
                 "vendor",
                 "team",
             ):
@@ -123,7 +142,10 @@ async def check(ctx: ToolCtx, tx: Tx, name: str, args: Any) -> RuleResult:
                         "Building heating, hot water, lift and wiring belong to building management; use contact_outside",
                         9,
                     )
-                if unit_id and (spec.get("trade") in ("heating", "plumbing")):
+                if unit_id and (
+                    spec.get("trade") in ("heating", "plumbing")
+                    or re.search(r"\b(heating|heizung|hot water|warmwasser|boiler)\b", text, re.I)
+                ):
                     if await _building_runs_heating(tx, unit_id):
                         return RuleResult(
                             "This flat's heating and hot water are run by the building management; use contact_outside",
@@ -136,13 +158,22 @@ async def check(ctx: ToolCtx, tx: Tx, name: str, args: Any) -> RuleResult:
                 stay = await stay_live_at(tx, unit_id, when)
                 if stay:
                     consent = await decided(tx, spec.get("consent_ticket_id"), kind="guest_consent")
-                    if not _said_yes(consent) or consent["reservation_id"] != stay["resource_id"]:
+                    ckind = (consent["decision"] or {}).get("consent_kind") if consent else None
+                    if (
+                        not _said_yes(consent)
+                        or consent["reservation_id"] != stay["resource_id"]
+                        or (ckind and ckind != "entry")
+                    ):
                         return RuleResult(
                             f"The flat is occupied at {when.astimezone(BERLIN):%a %H:%M}; ask_guest_consent(kind='entry') first",
                             2,
                         )
             # Rule 5: above the property's consent threshold needs the owner's consent in writing.
-            amount = spec.get("budget_ceiling_eur") or spec.get("amount_eur")
+            amount = (
+                spec.get("budget_ceiling_eur")
+                or spec.get("amount_eur")
+                or spec.get("surcharge_eur")
+            )
             if amount and unit_id:
                 threshold, owner = await _threshold(ctx, tx, unit_id)
                 if float(amount) > threshold:
@@ -173,7 +204,12 @@ async def check(ctx: ToolCtx, tx: Tx, name: str, args: Any) -> RuleResult:
             return RuleResult("Unknown reservation", 6)
         consent = await decided(tx, a.get("consent_ticket_id"), kind="guest_consent")
         if name == "move_reservation":
-            if not _said_yes(consent) or consent["reservation_id"] != rsv["resource_id"]:
+            ckind = (consent["decision"] or {}).get("consent_kind") if consent else None
+            if (
+                not _said_yes(consent)
+                or consent["reservation_id"] != rsv["resource_id"]
+                or (ckind and ckind != "move")
+            ):
                 return RuleResult("The guest's own yes is missing (silence is never a yes)", 6)
             from app.stays.availability import remaining_nights
 
@@ -182,6 +218,13 @@ async def check(ctx: ToolCtx, tx: Tx, name: str, args: Any) -> RuleResult:
                 return RuleResult(
                     "A hold on the new flat covering every night must be placed first", 6
                 )
+        elif a.get("consent_ticket_id"):
+            if not consent or consent["reservation_id"] != rsv["resource_id"]:
+                return RuleResult("The guest consent ticket for cancellation is not decided", 6)
+            ans = (consent["result"] or {}).get("answer")
+            ckind = (consent["decision"] or {}).get("consent_kind")
+            if ans != "yes" and not (ckind == "move" and ans == "no"):
+                return RuleResult("The guest did not agree to cancellation", 6)
         if a.get("decision_ticket_id") and not await decided(tx, a.get("decision_ticket_id")):
             return RuleResult("The decision ticket is not decided", 6)
 

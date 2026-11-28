@@ -69,7 +69,9 @@ async def open_fault(
     pb_key = {
         "lock_battery": "lock_battery_low",
         "double_booking": "double_booking_move",
-    }.get(family or "") or ("planned_change" if kind in ("planned_work", "access_change") else "building_outage")
+    }.get(family or "") or (
+        "planned_change" if kind in ("planned_work", "access_change") else "building_outage"
+    )
     got = await pb_store.active(tx, pb_key)
     pb_id = got[1].id if got else None
     pb_ver_id = got[0]["id"] if got else None
@@ -200,12 +202,21 @@ async def emit_update(
                 dedupe=f"fault:{fault['id']}:{cid}:{what}:{now.isoformat()}",
             ),
         )
+    prop_ids: tuple[str, ...] = ()
+    if fault["scope"] == "property":
+        prop_ids = (fault["scope_id"],)
+    elif fault["scope"] == "unit":
+        u = await tx.get(units, fault["scope_id"])
+        prop_ids = (u["property_id"],) if u and u["property_id"] else (fault["scope_id"],)
+    elif fault["scope"] == "building":
+        u = await tx.first(tx.select(units, units.c.building_id == fault["scope_id"]))
+        prop_ids = (u["property_id"],) if u and u["property_id"] else (fault["scope_id"],)
     services.bus.publish(
         "issue.updated",
         fault["id"],
         f"{fault['symptom']}: {what}",
         now,
-        Audience(property_ids=tuple([fault["scope_id"]])),
+        Audience(property_ids=prop_ids),
     )
     return len(targets)
 
@@ -217,6 +228,9 @@ async def set_eta(
         faults, fault_id, eta_at=eta_at, eta_status=eta_status, updated_at=services.now()
     )
     assert row is not None
+    from app.ranking.score import rank_linked
+
+    await rank_linked(tx, services, fault_id=fault_id)
     await emit_update(tx, services, row, f"estimate {eta_status} by {by}")
     return row
 
