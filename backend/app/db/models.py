@@ -149,6 +149,31 @@ locks = sa.Table(
     sa.Column("raw", JSONB, nullable=False),
 )
 
+climate_devices = sa.Table(
+    "climate_devices",
+    metadata,
+    sa.Column("resource_id", sa.Text, primary_key=True),
+    _org(),
+    sa.Column("unit_id", sa.Text, nullable=False, index=True),
+    sa.Column("provider", sa.Text),
+    sa.Column("name", sa.Text, nullable=False),
+    # thermostat | floor_heating | storage_heater | ac
+    sa.Column("kind", sa.Text, nullable=False),
+    # Modes the device can run: heat, cool, eco, off.
+    sa.Column("capabilities", JSONB, nullable=False, server_default="[]"),
+    sa.Column("status", sa.Text, nullable=False, server_default="online"),
+    sa.Column("mode", sa.Text, nullable=False, server_default="eco"),
+    sa.Column("setpoint_c", sa.Float),
+    sa.Column("current_c", sa.Float),
+    # Degrees per hour the flat warms (or cools) while the device runs.
+    sa.Column("rate_c_per_h", sa.Float, nullable=False, server_default="1.5"),
+    # A program that starts later: {mode, setpoint_c, start_at, reason, by}.
+    sa.Column("scheduled", JSONB),
+    sa.Column("changed_at", TS),
+    sa.Column("last_seen_at", TS),
+    sa.Column("raw", JSONB, nullable=False, server_default="{}"),
+)
+
 access_codes = sa.Table(
     "access_codes",
     metadata,
@@ -1392,6 +1417,7 @@ PACK_TABLES = (
     reservations,
     locks,
     access_codes,
+    climate_devices,
     people,
     knowledge,
     emails,

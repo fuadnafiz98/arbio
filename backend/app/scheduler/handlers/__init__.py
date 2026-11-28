@@ -22,6 +22,7 @@ from app.scheduler.handlers import (
     unanswered,
     vendor_coverage,
     wake_session,
+    weather_watch,
 )
 
 Handler = Callable[[Any, Any], Awaitable[dict[str, Any]]]
@@ -38,6 +39,7 @@ HANDLERS: dict[str, Handler] = {
     "fault_impacts": fault_impacts.run,
     "wake_session": wake_session.run,
     "agent_check": agent_check.run,
+    "weather_watch": weather_watch.run,
 }
 
 

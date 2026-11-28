@@ -853,6 +853,178 @@ class OfflinePolicy:
                 )
                 self.news = True
 
+    async def h_weather_prep(self, need: Row) -> Gen:
+        """The weather check found a cold night, snow, ice, a storm or heat before arrival.
+
+        Decide per flat: warm it with its thermostat, ask the team to check it, send one
+        practical tip, or do nothing. Closes the need once decided.
+        """
+        if need["step"]:
+            return
+        res = yield [call("get_weather"), call("get_climate")]
+        w = res[0] if res and isinstance(res[0], dict) else {}
+        c = res[1] if res and len(res) > 1 and isinstance(res[1], dict) else {}
+        signals = set(w.get("signals") or [])
+        rid = self.ctx.case["reservation_id"]
+        arrival = datetime.fromisoformat(w["arrival_at"]) if w.get("arrival_at") else None
+        low = w.get("min_c")
+        low_txt = f"{low:.0f} °C".replace("-", "−") if low is not None else "cold"
+        city = w.get("city") or "the city"
+        # Another guest still in the flat: plan from their check-out, never before.
+        free_from = datetime.fromisoformat(c["flat_free_from"]) if c.get("flat_free_from") else None
+        devices = [d for d in c.get("devices") or [] if d.get("status") == "online"]
+        acted = False
+        notes: list[str] = []
+
+        def tip(sentence: str) -> None:
+            self.say("tip", sentence, need["id"], text=sentence)
+
+        def day_of(test) -> str:
+            """The weekday the forecast shows it, not just the arrival day."""
+            for d in w.get("days") or []:
+                if test(d):
+                    return f"{datetime.fromisoformat(d['date']):%A}"
+            return f"{local(arrival):%A}" if arrival else "your arrival day"
+
+        if "cold" in signals:
+            heaters = [d for d in devices if "heat" in (d.get("capabilities") or [])]
+            if c.get("open_heating_faults"):
+                notes.append("heating fault already open with its owner")
+            elif c.get("ready_for_arrival"):
+                notes.append("thermostat already set for arrival")
+                acted = True
+            elif heaters:
+                d = heaters[0]
+                start = datetime.fromisoformat(d["heat_from"]) if d.get("heat_from") else self.now
+                later = start > self.now + timedelta(minutes=5)
+                out = yield [
+                    call(
+                        "set_climate",
+                        device_id=d["device_id"],
+                        mode="heat",
+                        setpoint_c=21,
+                        start_at=iso(start) if later else None,
+                        reason=f"Night low {low_txt} in {city}; warm the empty flat before check-in",
+                    )
+                ]
+                r = out[0] if out else {}
+                if r.get("status") == "done":
+                    acted = True
+                    ready = datetime.fromisoformat(r["ready_at"]) if r.get("ready_at") else None
+                    notes.append(
+                        f"{d['name']} heat 21 °C from {local(start if later else self.now):%a %H:%M}"
+                    )
+                    if arrival and ready and ready > arrival + timedelta(minutes=30):
+                        tip(
+                            f"It is very cold in {city} ({low_txt} at night). We have switched the heating on for you; "
+                            f"it warms the flat slowly, so it will be fully warm by about {local(ready):%H:%M}."
+                        )
+                    elif arrival and arrival - self.now < timedelta(hours=24):
+                        tip(
+                            f"It will be cold tonight in {city} ({low_txt}), so we have switched the heating on. "
+                            "Your flat will be warm when you arrive."
+                        )
+                else:
+                    notes.append(f"thermostat refused: {r.get('reason') or r.get('error')}")
+            if not acted and not c.get("open_heating_faults"):
+                from app.routing.findings import PM_TEAM
+
+                unit = await self.unit()
+                team = PM_TEAM.get(unit["city"] if unit else "", "property_management_de")
+                due = (arrival - timedelta(hours=1)) if arrival else self.now + timedelta(hours=3)
+                out = yield [
+                    call(
+                        "open_tickets",
+                        tickets=[
+                            {
+                                "type": "fact_check",
+                                "title": f"Warm-up check before check-in, {unit['name'] if unit else 'flat'}",
+                                "body": (
+                                    f"Night low {low_txt} in {city} and no smart thermostat. Before "
+                                    f"{local(arrival):%a %H:%M} if possible: open the radiator heads in every "
+                                    "room, close the windows, and note the room temperature."
+                                    if arrival
+                                    else f"Night low {low_txt}: check the flat is warm before the guest arrives."
+                                ),
+                                "checklist": [
+                                    "Radiator heads open in every room",
+                                    "Windows and balcony door shut",
+                                    "Room temperature noted",
+                                ],
+                                "owner_type": "team",
+                                "owner_ref": team,
+                                "unit_id": unit["resource_id"] if unit else None,
+                                "reservation_id": rid,
+                                "need_id": need["id"],
+                                "due_at": iso(max(due, self.now + timedelta(minutes=30))),
+                                "proof_type": "staff_note",
+                                "goal_key": f"weather:{rid}:warm_up",
+                            }
+                        ],
+                    )
+                ]
+                if out and out[0].get("status") in ("done", "pending_approval"):
+                    acted = True
+                    notes.append(f"warm-up check for {team}")
+
+        if "heat" in signals:
+            coolers = [d for d in devices if "cool" in (d.get("capabilities") or [])]
+            if coolers:
+                d = coolers[0]
+                out = yield [
+                    call(
+                        "set_climate",
+                        device_id=d["device_id"],
+                        mode="cool",
+                        setpoint_c=24,
+                        start_at=iso(max(arrival - timedelta(hours=2), free_from or self.now))
+                        if arrival
+                        else None,
+                        reason=f"Daytime high {w.get('max_c')} °C; cool the flat before check-in",
+                    )
+                ]
+                if out and out[0].get("status") == "done":
+                    acted = True
+                    notes.append(f"{d['name']} cool 24 °C before check-in")
+
+        if "snow" in signals:
+            day = day_of(lambda d: (d.get("snow_cm") or 0) >= 1)
+            tip(
+                f"Snow is forecast in {city} on {day}. Pavements can be slippery, "
+                "so please allow a little extra time from the station."
+            )
+            acted = True
+        elif "ice" in signals:
+            day = day_of(lambda d: (d.get("min_c") or 0) <= 0 and (d.get("precip_mm") or 0) > 0)
+            tip(
+                f"Frost with some rain is forecast in {city} on {day}, so pavements may be icy. "
+                "Please take care on the way in."
+            )
+            acted = True
+        elif "storm" in signals:
+            day = day_of(lambda d: (d.get("gust_kmh") or 0) >= 65)
+            tip(
+                f"Strong wind is forecast in {city} on {day}. Please keep the windows and any "
+                "balcony door shut when you go out."
+            )
+            acted = True
+        elif "heavy_rain" in signals:
+            day = day_of(lambda d: (d.get("precip_mm") or 0) >= 15)
+            tip(f"Heavy rain is forecast in {city} on {day}; an umbrella will be useful.")
+            acted = True
+
+        summary = "; ".join(notes) or ("guest told" if acted else "nothing to do")
+
+        async def close(tx):
+            values: dict[str, Any] = {"step": 1}
+            if not any("warm-up check" in n for n in notes):
+                # Nothing left to prove: the thermostat answered, a tip went out, or no action.
+                values.update(status="met", closed_at=self.now, waiting_on=None)
+            await tx.set(needs, need["id"], **values)
+
+        await self.db(close)
+        self.summary = f"Weather: {summary}."
+
     async def h_cannot_get_in(self, need: Row) -> Gen:
         unit = await self.unit()
         res = yield [

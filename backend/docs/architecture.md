@@ -424,3 +424,34 @@ flowchart TB
 - **REST & MCP surface:** Admin endpoints live under `/api/v1/ontology/*` (`summary`, `predicates`, `systems`, `edges`, `{kind}/{id}/certify`, `discover`, `learn`, `unit/{unit_id}/effective`). A read-only JSON-RPC 2.0 MCP endpoint at `/mcp` exposes `get_system_ownership`, `list_certified_predicates`, `get_operational_edges`, and `list_disputed_items`.
 
 See [ontology tests](../tests/test_ontology.py).
+
+## 14. Weather before arrival
+
+The plan left the weather task out (section 2). It is now a protected check, `weather_watch`, that runs every three hours and in the startup sweep. It wakes the agent; the agent decides what to do.
+
+```mermaid
+flowchart LR
+  CHK["weather_watch: arrivals in the next 36 h"] --> FC["Forecast for the flat's city, first nights"]
+  FC --> SIG{"cold, ice, snow, heat, storm, heavy rain?"}
+  SIG -- no --> NONE["Nothing"]
+  SIG -- yes --> FIND["Finding, deduplicated per stay and signals"]
+  FIND --> NEED["Case need weather_prep"]
+  NEED --> AG["Agent: get_weather, get_climate"]
+  AG --> T{"Smart thermostat?"}
+  T -- yes --> SET["set_climate heat 21 °C, early enough for check-in, never before the guest in the flat leaves"]
+  T -- no --> CHECK["Warm-up check for the city's Property Management team"]
+  AG --> TIP["One tip to the guest when snow, ice or a storm changes their arrival"]
+```
+
+| Piece | Where | Notes |
+| --- | --- | --- |
+| Forecast | `app/integrations/weather.py` | `WEATHER_MODE=fixture` (default, `config/weather.fixture.json`), `live` (Open-Meteo, no key; only city coordinates are sent) or `off` |
+| Thermostats | `climate_devices`, `app/adapters/climate.py` | Mock devices from `config/climate_devices.seed.json`. Each warms the flat at its own rate, so floor heating and storage heaters must start hours ahead. A program with a later start is stored and takes over at its time |
+| Tools | `app/tools/climate.py` | `get_weather` and `get_climate` read. `set_climate` changes and goes through the gate at level `notify` with undo |
+| Hard rule 10 | `app/gate/hard_rules.py` | No climate change while another guest is in the flat. The agent plans from their check-out instead |
+| Playbook | `app/playbooks/seed/weather_prep.json` | Found by the scheduler only, never from a guest's words. Proof is a device reading, a staff note or a proven check |
+| Without a model | `h_weather_prep` in `app/agent/offline.py` | The same decisions in code |
+
+On the pack at the snapshot (Sat 10:00), the check finds four arrivals. Kanalblick Loft's slow floor heating is scheduled from the 11:00 check-out. Stadtbahn Studio's storage heaters start at Sunday's 10:00 check-out, and the guest hears the flat is fully warm by about 16:15. Hofgarten Family 7 has building heating and no thermostat, so the Vienna team gets a warm-up check. Lindenhof Studio 11 sits in a building with an open heating fault, so the agent leaves it to that fault's owner.
+
+See [weather tests](../tests/test_weather_watch.py).

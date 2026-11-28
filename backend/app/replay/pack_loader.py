@@ -21,6 +21,7 @@ from app.db.models import (
     ENGINE_TABLES,
     PACK_TABLES,
     access_codes,
+    climate_devices,
     conversations,
     credentials,
     emails,
@@ -292,6 +293,7 @@ class _Loader:
         places = await PlaceIndex.build(self.tx)
         await self._reservations()
         await self._locks(locks_doc, unit_docs, props, ancestor)
+        await self._climate_devices()
         people_docs = _read(self.pack, "people.json")
         await self._people(people_docs)
         await self._emails(places)
@@ -352,6 +354,33 @@ class _Loader:
             )
         await self.tx.insert_many(reservations, rows)
         self.count("reservations", len(rows))
+
+    async def _climate_devices(self) -> None:
+        """Mock thermostats from ``config/climate_devices.seed.json`` (weather check)."""
+        path = self.config / "climate_devices.seed.json"
+        if not path.exists():
+            return
+        known = set(self.unit_rows)
+        rows = [
+            {
+                "resource_id": d["resource_id"],
+                "unit_id": d["unit_id"],
+                "provider": d.get("provider"),
+                "name": d["name"],
+                "kind": d["kind"],
+                "capabilities": d.get("capabilities") or ["heat", "eco", "off"],
+                "status": d.get("status", "online"),
+                "mode": d.get("mode", "eco"),
+                "setpoint_c": d.get("setpoint_c"),
+                "current_c": d.get("current_c"),
+                "rate_c_per_h": d.get("rate_c_per_h", 1.5),
+                "raw": d,
+            }
+            for d in json.loads(path.read_text())["devices"]
+            if not known or d["unit_id"] in known
+        ]
+        await self.tx.insert_many(climate_devices, rows)
+        self.count("climate_devices", len(rows))
 
     async def _locks(
         self, doc: dict[str, Any], unit_docs: list[dict], props: list[dict], ancestor

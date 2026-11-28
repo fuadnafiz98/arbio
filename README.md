@@ -52,7 +52,7 @@ The engine:
 - **Gate.** Every changing tool call goes through it: hard rules, fact status, then the permission port's answer (`allow`, `notify` with undo, `ask` as a decision ticket that resumes the waiting call, `deny`).
 - **Tools.** The closed list of 42 tools, with the vendor directory and ranking, holds and a coordinator, stay moves and cancellations, and payouts on mock adapters.
 - **Replies.** Guest replies go through a brief, a draft, code checks and a critic. Credentials are scrubbed from every text and kept encrypted as handles.
-- **Supporting pieces.** Facts with statuses, scoped retrieval, playbooks as validated JSON with a propose-and-approve loop, the scheduler's eight checks plus agent tasks, takeover with a live assist panel, feedback effects, and the five ClickHouse log tables behind `/metrics/summary`.
+- **Supporting pieces.** Facts with statuses, scoped retrieval, playbooks as validated JSON with a propose-and-approve loop, the scheduler's checks plus agent tasks (including a pre-arrival weather check that can warm a flat through its thermostat), takeover with a live assist panel, feedback effects, and the five ClickHouse log tables behind `/metrics/summary`.
 
 What is real and what is a stand-in:
 

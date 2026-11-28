@@ -15,6 +15,8 @@ READ_TOOLS = (
     "read_session",
     "look_up_outside",
     "check_inventory",
+    "get_weather",
+    "get_climate",
 )
 CHANGE_TOOLS = (
     # Guest
@@ -36,6 +38,7 @@ CHANGE_TOOLS = (
     "set_access_window",
     "hold_automatic_message",
     "request_extra_inventory",
+    "set_climate",
     # Stay
     "move_reservation",
     "cancel_reservation",
