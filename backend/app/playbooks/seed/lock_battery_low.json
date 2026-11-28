@@ -1,0 +1,62 @@
+{
+  "id": "lock_battery_low",
+  "title": "Smart lock battery low",
+  "scope": "unit",
+  "owner_team": "property_management_de",
+  "urgency": "high",
+  "signals": [
+    "battery critical",
+    "battery low",
+    "batterie",
+    "lock not reachable",
+    "lock offline"
+  ],
+  "guidance": "Change the batteries before the next arrival, in daylight. Check the backup key box code on the same visit so a conflicting code is settled before anyone needs it.",
+  "gather": [
+    "get_lock_state",
+    "get_jobs",
+    "get_facts"
+  ],
+  "trade": "handyman",
+  "steps": [
+    {
+      "id": "battery_job",
+      "goal": "Open a battery job for the next on-site visit, before the next arrival",
+      "tools": [
+        "find_vendors",
+        "open_tickets"
+      ],
+      "why": "A lock under 20 % can stop reaching the keypad at any time"
+    },
+    {
+      "id": "fact_check_keybox",
+      "goal": "Ask the same visit to read the backup key box code",
+      "tools": [
+        "open_tickets"
+      ],
+      "needs": [],
+      "why": "A conflicting backup code must be settled before it is needed",
+      "when": [
+        "conflicting"
+      ]
+    },
+    {
+      "id": "recheck_lock",
+      "goal": "Re-check the lock after the planned visit",
+      "tools": [
+        "reschedule_next_run",
+        "schedule_task"
+      ],
+      "why": "Proof is a device reading, not the job being marked done"
+    }
+  ],
+  "never": [
+    "Tell a guest the lock is fine before the battery job is proven"
+  ],
+  "proof": {
+    "any_of": [
+      "device_reading",
+      "vendor_done_proven"
+    ]
+  }
+}

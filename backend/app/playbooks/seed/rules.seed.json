@@ -1,0 +1,268 @@
+[
+  {
+    "playbook_id": "cannot_get_in",
+    "step": "resend_code",
+    "kind": "gather",
+    "priority": 90,
+    "when": {"fact": "lock.reachable", "is": "unknown"},
+    "then": {"tool": "get_lock_state", "args": {}},
+    "why": "Check the live lock state before deciding whether to resend or use the backup key"
+  },
+  {
+    "playbook_id": "cannot_get_in",
+    "step": "resend_code",
+    "kind": "done",
+    "priority": 80,
+    "when": {"fact": "lock.reachable", "is": false},
+    "then": {"next_step": "backup_key"},
+    "why": "When the smart lock itself is unreachable, go straight to the backup key"
+  },
+  {
+    "playbook_id": "cannot_get_in",
+    "step": "resend_code",
+    "kind": "done",
+    "priority": 100,
+    "when": {"any_of": [{"fact": "lock.opened", "is": true}, {"fact": "guest.says_fixed", "is": true}]},
+    "then": {"next_step": "close"},
+    "why": "The guest is inside the flat"
+  },
+  {
+    "playbook_id": "cannot_get_in",
+    "step": "backup_key",
+    "kind": "require",
+    "priority": 95,
+    "when": {"fact": "guest.verified", "is": false},
+    "then": {"waiting_for": "verification", "action": "start_verification"},
+    "why": "Hard rule 3: verify the guest before releasing any backup key code"
+  },
+  {
+    "playbook_id": "cannot_get_in",
+    "step": "backup_key",
+    "kind": "say",
+    "priority": 90,
+    "when": {},
+    "then": {"must_not_say": "raw code; use the credential handle only"},
+    "why": "Credentials travel only as handles"
+  },
+  {
+    "playbook_id": "cannot_get_in",
+    "step": "backup_key",
+    "kind": "do",
+    "priority": 85,
+    "when": {
+      "all_of": [
+        {"fact": "lock.reachable", "is": false},
+        {"fact": "guest.verified", "is": true},
+        {"fact": "backup_key.code_status", "is": "confirmed"},
+        {"fact": "backup_key.sent", "is": false}
+      ]
+    },
+    "then": {"tool": "send_credential", "args": {"kind": "backup_key"}},
+    "why": "Fastest way in when the lock itself fails and the backup key code is confirmed"
+  },
+  {
+    "playbook_id": "cannot_get_in",
+    "step": "backup_key",
+    "kind": "escalate",
+    "priority": 80,
+    "when": {
+      "all_of": [
+        {"fact": "guest.verified", "is": true},
+        {"fact": "backup_key.code_status", "is": "conflicting"}
+      ]
+    },
+    "then": {"team": "property_management_de", "next_step": "person_on_site", "reason": "Conflicting key box code at lockout; send on-call person"},
+    "why": "Never guess between two conflicting key box codes"
+  },
+  {
+    "playbook_id": "cannot_get_in",
+    "step": "backup_key",
+    "kind": "done",
+    "priority": 100,
+    "when": {"any_of": [{"fact": "lock.opened", "is": true}, {"fact": "guest.says_fixed", "is": true}]},
+    "then": {"next_step": "close"},
+    "why": "The guest is inside the flat"
+  },
+  {
+    "playbook_id": "lock_battery_low",
+    "step": "battery_job",
+    "kind": "gather",
+    "priority": 90,
+    "when": {"fact": "lock.battery_pct", "is": "unknown"},
+    "then": {"tool": "get_lock_state", "args": {}},
+    "why": "Read live battery level before opening a job"
+  },
+  {
+    "playbook_id": "lock_battery_low",
+    "step": "battery_job",
+    "kind": "do",
+    "priority": 80,
+    "when": {
+      "all_of": [
+        {"fact": "lock.battery_pct", "lt": 20},
+        {"fact": "job.battery_open", "is": false},
+        {"fact": "job.battery_proven", "is": false}
+      ]
+    },
+    "then": {
+      "tool": "open_tickets",
+      "args": {
+        "auto_vendor": true,
+        "trade": "handyman",
+        "skills": ["lock_batteries"],
+        "title": "Change smart lock batteries",
+        "proof_type": "device_reading"
+      }
+    },
+    "why": "Offer the battery job to the top-ranked active handyman vendor before arrival"
+  },
+  {
+    "playbook_id": "lock_battery_low",
+    "step": "battery_job",
+    "kind": "done",
+    "priority": 70,
+    "when": {"any_of": [{"fact": "job.battery_open", "is": true}, {"fact": "job.battery_proven", "is": true}]},
+    "then": {"next_step": "fact_check_keybox"},
+    "why": "Battery job is open; check whether the key box code also needs reading"
+  },
+  {
+    "playbook_id": "lock_battery_low",
+    "step": "fact_check_keybox",
+    "kind": "do",
+    "priority": 80,
+    "when": {
+      "all_of": [
+        {"fact": "backup_key.code_status", "is": "conflicting"},
+        {"fact": "job.fact_check_open", "is": false}
+      ]
+    },
+    "then": {
+      "tool": "open_tickets",
+      "args": {
+        "auto_vendor": true,
+        "trade": "handyman",
+        "skills": ["spare_keys"],
+        "title": "Read backup key box code on site",
+        "proof_type": "reading"
+      }
+    },
+    "why": "Resolve conflicting backup key box code on the same visit"
+  },
+  {
+    "playbook_id": "lock_battery_low",
+    "step": "fact_check_keybox",
+    "kind": "done",
+    "priority": 70,
+    "when": {"any_of": [{"fact": "backup_key.code_status", "is": "confirmed"}, {"fact": "job.fact_check_open", "is": true}]},
+    "then": {"next_step": "recheck_lock"},
+    "why": "Key box code is confirmed or being checked"
+  },
+  {
+    "playbook_id": "lock_battery_low",
+    "step": "recheck_lock",
+    "kind": "done",
+    "priority": 100,
+    "when": {"fact": "job.battery_proven", "is": true},
+    "then": {"next_step": "close"},
+    "why": "Battery replacement proven by device reading"
+  },
+  {
+    "playbook_id": "building_outage",
+    "step": "inform_from_source",
+    "kind": "never",
+    "priority": 100,
+    "when": {"fact": "fault.owner_is_building", "is": true},
+    "then": {"tool": "assign_vendor"},
+    "why": "Hard rule 9: building heating and hot water belong to building management"
+  },
+  {
+    "playbook_id": "building_outage",
+    "step": "inform_from_source",
+    "kind": "say",
+    "priority": 80,
+    "when": {"fact": "fault.eta_status", "is": "claimed"},
+    "then": {"must_say": "We are checking the new estimate with the property team; it is not confirmed yet."},
+    "why": "Never state an unconfirmed estimate as fact"
+  },
+  {
+    "playbook_id": "building_outage",
+    "step": "inform_from_source",
+    "kind": "done",
+    "priority": 90,
+    "when": {"fact": "fault.status", "is": "closed"},
+    "then": {"next_step": "close"},
+    "why": "Building outage has been resolved"
+  },
+  {
+    "playbook_id": "compensation_request",
+    "step": "propose_compensation",
+    "kind": "never",
+    "priority": 100,
+    "when": {"fact": "guest.review_threat", "is": true},
+    "then": {"must_not_say": "adjusting compensation due to review", "forbid": "review_threat_payout_change"},
+    "why": "Arbio rule: a threat of a bad review never changes the compensation amount"
+  },
+  {
+    "playbook_id": null,
+    "step": null,
+    "kind": "rank",
+    "priority": 100,
+    "when": {"fact": "case.minutes_overdue", "gt": 0},
+    "then": {"weight": 40, "reason": "overdue past deadline"},
+    "why": "Overdue cases rise to the top of their band"
+  },
+  {
+    "playbook_id": null,
+    "step": null,
+    "kind": "rank",
+    "priority": 90,
+    "when": {"fact": "case.minutes_to_deadline", "lt": 15},
+    "then": {"weight": 25, "reason": "deadline within 15 minutes"},
+    "why": "Imminent deadlines rank higher"
+  },
+  {
+    "playbook_id": null,
+    "step": null,
+    "kind": "rank",
+    "priority": 85,
+    "when": {"fact": "case.vulnerable", "is": true},
+    "then": {"weight": 30, "reason": "vulnerable guest (child/elderly)"},
+    "why": "Cases with children or vulnerable guests rise inside their band"
+  },
+  {
+    "playbook_id": null,
+    "step": null,
+    "kind": "rank",
+    "priority": 80,
+    "when": {"fact": "case.unanswered_messages", "gt": 1},
+    "then": {"weight": 15, "reason": "multiple unanswered messages"},
+    "why": "Repeated unanswered messages need prompt attention"
+  },
+  {
+    "playbook_id": null,
+    "step": null,
+    "kind": "rank",
+    "priority": 75,
+    "when": {"fact": "need.reopened", "gt": 0},
+    "then": {"weight": 20, "reason": "reopened need"},
+    "why": "A fix that failed and reopened gets higher priority"
+  },
+  {
+    "playbook_id": null,
+    "step": null,
+    "kind": "rank",
+    "priority": 70,
+    "when": {"fact": "case.money_at_risk_eur", "gt": 500},
+    "then": {"weight": 10, "reason": "high stay value at risk"},
+    "why": "Higher value stays at risk weigh slightly more"
+  },
+  {
+    "playbook_id": null,
+    "step": null,
+    "kind": "rank",
+    "priority": 65,
+    "when": {"fact": "fault.impact_count", "gt": 1},
+    "then": {"weight": 20, "reason": "shared fault affecting multiple stays"},
+    "why": "Faults impacting several stays rank higher"
+  }
+]

@@ -1,0 +1,80 @@
+{
+  "id": "building_outage",
+  "title": "Building outage or building work",
+  "scope": "building",
+  "owner_team": "property_management_de",
+  "urgency": "high",
+  "signals": [
+    "no heating",
+    "heating",
+    "radiators are cold",
+    "cold shower",
+    "ice cold",
+    "hot water",
+    "warm water",
+    "heizung",
+    "warmwasser",
+    "notice in the staircase",
+    "aushang",
+    "whole building",
+    "neighbours"
+  ],
+  "guidance": "Work out first whether it is the building or only this flat. Nobody from Arbio or a vendor touches building heating, hot water, the lift or building wiring: they belong to building management. Tell every affected guest what is known, from the source, and when they hear next.",
+  "gather": [
+    "get_stay",
+    "get_unit",
+    "get_facts",
+    "search_knowledge"
+  ],
+  "steps": [
+    {
+      "id": "inform_from_source",
+      "goal": "Attach the guest to the building fault and tell them what the building management said",
+      "tools": [
+        "message_guest",
+        "make_promise"
+      ],
+      "why": "One fault, every affected guest told from the same source"
+    },
+    {
+      "id": "verify_new_estimate",
+      "goal": "Ask the owner team to confirm a new estimate a guest reports",
+      "tools": [
+        "contact_outside",
+        "open_tickets"
+      ],
+      "why": "A guest's report is a claim until the owner team confirms it"
+    },
+    {
+      "id": "interim_help",
+      "goal": "Offer help while it lasts",
+      "tools": [
+        "search_knowledge",
+        "message_guest"
+      ],
+      "why": "An electric heater or a café nearby helps while it lasts"
+    },
+    {
+      "id": "compensation",
+      "goal": "Decide compensation once the outage is over",
+      "tools": [
+        "request_money_decision"
+      ],
+      "needs": [
+        "decision:money"
+      ],
+      "why": "How long it lasted decides the amount"
+    }
+  ],
+  "never": [
+    "Send anyone to the boiler room or the building heating",
+    "State a new estimate before the owner team confirmed it"
+  ],
+  "update_guest_every_minutes": 60,
+  "proof": {
+    "any_of": [
+      "staff_note",
+      "guest_confirms"
+    ]
+  }
+}

@@ -1,0 +1,132 @@
+"""The event queue: an ``events`` table in Postgres and one worker (plan section 3).
+
+Every inbound text is scrubbed of credentials before it is stored (section 7).
+A repeated ``dedupe_key`` returns the original event and processes nothing twice.
+"""
+
+import hashlib
+import json
+from datetime import timedelta
+from typing import Any
+
+from sqlalchemy.dialects.postgresql import insert
+
+from app.db.models import events
+from app.db.session import Row, Tx
+from app.events.envelope import EventIn, queue_for
+from app.ingest.redact import Scope
+
+
+def _default_key(ev: EventIn) -> str:
+    body = json.dumps(
+        {"k": ev.kind, "at": ev.at.isoformat() if ev.at else None, "r": ev.refs, "t": ev.text},
+        sort_keys=True,
+        default=str,
+    )
+    return "auto:" + hashlib.sha256(body.encode()).hexdigest()[:24]
+
+
+async def enqueue(tx: Tx, services: Any, ev: EventIn) -> tuple[int, bool]:
+    """Store an event. Returns (event_id, duplicate)."""
+    at = ev.at or services.now()
+    key = ev.dedupe_key or _default_key(ev)
+    existing = await tx.first(tx.select(events, events.c.dedupe_key == key))
+    if existing:
+        return existing["id"], True
+    scope = Scope(
+        ev.refs.get("reservationResourceId") or ev.refs.get("reservation_id"),
+        ev.refs.get("unitResourceId") or ev.refs.get("unit_id"),
+        ev.refs.get("property_id"),
+    )
+    text, found = services.redactor.scrub(ev.text, scope)
+    if found:
+        from app.ingest import credentials as vault_store
+
+        for f in found:
+            if f.scope_type:
+                await vault_store.register(
+                    tx, services.vault, f, source_ref=f"event:{key}", source_at=at
+                )
+            services.redactor.remember(f.value, f.handle)
+    stmt = (
+        insert(events)
+        .values(
+            organisation_id=tx.org,
+            at=at,
+            kind=ev.kind,
+            queue=queue_for(ev),
+            source=ev.source,
+            sender_type=ev.sender_type,
+            by_name=ev.by,
+            refs=ev.refs,
+            text=text,
+            attachments=[a.model_dump() for a in ev.attachments],
+            dedupe_key=key,
+            status="queued",
+        )
+        .on_conflict_do_nothing(constraint="uq_events_org_dedupe")
+        .returning(events.c.id)
+    )
+    new_id = await tx.scalar(stmt)
+    if new_id is None:
+        row = await tx.first(tx.select(events, events.c.dedupe_key == key))
+        assert row is not None
+        return row["id"], True
+    services.analytics.log(
+        "event_log",
+        {
+            "organisation_id": str(tx.org),
+            "at": at,
+            "event_id": new_id,
+            "kind": ev.kind,
+            "source": ev.source,
+            "case_id": int(ev.refs.get("case_id") or 0),
+            "status": "queued",
+            "summary": (text or "")[:200],
+        },
+    )
+    tx.after_commit(services.wake.set)
+    return new_id, False
+
+
+async def claim_next(tx: Tx, now: Any, *, queue: str | None = None) -> Row | None:
+    """Take the oldest due event in ``queue`` (FIFO by at, id), skipping locked rows."""
+    where = [events.c.status == "queued", events.c.at <= now]
+    if queue is not None:
+        where.append(events.c.queue == queue)
+    stmt = (
+        tx.select(events, *where)
+        .order_by(events.c.at, events.c.id)
+        .limit(1)
+        .with_for_update(skip_locked=True)
+    )
+    row = await tx.first(stmt)
+    if row:
+        await tx.execute(tx.update(events, events.c.id == row["id"]).values(status="processing"))
+    return row
+
+
+async def claim_burst(tx: Tx, first: Row) -> list[Row]:
+    """Guest messages from one sender within 60 seconds are handled in one turn (section 7)."""
+    rsv = (first["refs"] or {}).get("reservationResourceId")
+    if first["kind"] != "guest_message" or not rsv:
+        return []
+    stmt = (
+        tx.select(
+            events,
+            events.c.status == "queued",
+            events.c.kind == "guest_message",
+            events.c.refs["reservationResourceId"].astext == rsv,
+            events.c.at <= first["at"] + timedelta(seconds=60),
+        )
+        .order_by(events.c.at, events.c.id)
+        .with_for_update(skip_locked=True)
+    )
+    rows = await tx.all(stmt)
+    for r in rows:
+        await tx.execute(tx.update(events, events.c.id == r["id"]).values(status="processing"))
+    return rows
+
+
+async def depth(tx: Tx) -> int:
+    return await tx.count(events, events.c.status == "queued")

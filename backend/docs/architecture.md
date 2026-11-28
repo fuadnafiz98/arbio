@@ -1,0 +1,333 @@
+# Backend architecture
+
+The diagrams are written in Mermaid, which GitHub renders in place.
+
+## 1. System overview
+
+One backend, two stores, one model provider for text and voice, a web search, and three out-of-scope services behind ports (plan sections 1 and 25). The frontend, `arbio-ui`, is an existing app that is not finished and is out of scope for now. The backend serves the paths it already calls.
+
+```mermaid
+flowchart TB
+  FE["arbio-ui"]
+  CLI["Scripts, tests and replay"]
+
+  subgraph BE["backend"]
+    UIL["Frontend contract layer: the paths arbio-ui calls"]
+    API["Native API and identity scope"]
+    VOI["Voice: Gemini Live sessions"]
+    INT["Intake: scrub credentials into handles"]
+    SCH["Scheduler"]
+    QL[("Live queue, first in first out")]
+    QB[("Background queue, first in first out")]
+    ROU["Routing: identify, read the message, attach"]
+    DNG["Danger screen"]
+    SNA["Fact snapshot"]
+    RAN["Ranking of cases, tickets and faults"]
+    LAN{"Lane select"}
+    RUL["Rule evaluator"]
+    MOD["Model, inside its lane"]
+    GAT["Gate: hard rules, fact status, audience, quiet hours, consent, permission"]
+    EFF["Effects: tickets, holds, stay changes, payouts, tasks"]
+    REP["Reply pipeline: one reply per turn"]
+    DIS["Dispatcher: delivery and credential handles"]
+    LEA["Learning: propose, check, backtest, shadow"]
+    ASS["Assist panel in person mode"]
+    VAULT[("Credentials")]
+  end
+
+  PG[("Postgres: records, sessions, rules")]
+  CH[("ClickHouse: logs and metrics")]
+  LLM["Gemini, three tiers"]
+  LIVE["Gemini Live"]
+  WEB["Tavily web search"]
+  AUTH["Auth service, out of scope"]
+  PERM["Permission service, out of scope"]
+  NOTI["Notification service, out of scope"]
+
+  FE -->|"REST, SSE, WebSocket"| UIL
+  CLI -->|"REST, SSE"| API
+  UIL --> API
+  UIL --> VOI
+  API --> INT --> QL
+  VOI -->|"finished sentences"| QL
+  VOI -->|"tool calls"| GAT
+  VOI --- LIVE
+  SCH -->|"findings"| QB
+  SCH -->|"timers for a case"| QL
+  QL --> ROU
+  QB --> ROU
+  ROU --> DNG --> SNA --> LAN
+  SNA --> RAN
+  SNA --> ASS
+  LAN -->|"rule lane"| RUL
+  LAN -->|"constrained or open lane"| MOD
+  RUL --> GAT
+  MOD --> GAT
+  GAT --> EFF
+  GAT --> REP --> DIS
+  EFF --> LEA --> RUL
+  INT --- VAULT
+  DIS --- VAULT
+  MOD --- LLM
+  MOD --- WEB
+  EFF --- PG
+  EFF --- CH
+  API -.->|"AuthPort"| AUTH
+  GAT -.->|"PermissionPort"| PERM
+  DIS -.->|"NotificationPort"| NOTI
+```
+
+Each port has a local stub and an HTTP client. This repo runs on the stubs.
+
+## 2. One turn
+
+What happens to one event (plan sections 7 and 8). Code owns the path; the model reads free text, writes text, and chooses an action only where no rule matches.
+
+A work item is an open need of a case, or the fault itself in a fault session.
+
+```mermaid
+sequenceDiagram
+  participant Q as Queue
+  participant W as Worker
+  participant R as Routing
+  participant S as Fact snapshot
+  participant K as Ranking
+  participant L as Lane select
+  participant E as Rule evaluator
+  participant M as Model
+  participant G as Gate
+  participant P as Reply pipeline
+  participant D as Records
+
+  Q->>W: oldest unclaimed event of this queue
+  W->>R: identify sender, attach
+  R->>M: read the message, one call, fixed lists only
+  M-->>R: needs, situation types, flags, observations
+  alt danger flag
+    R->>D: safety template, band 1, person mode, page on-call
+  end
+  R-->>W: case or fault, work items, session
+  W->>S: build snapshot from records and observations
+  W->>K: rank the case and its linked tickets and faults
+  Note over W,D: Phase A, for each work item
+  loop until waiting or out of budget
+    W->>L: pick the lane for the current step
+    alt rule lane
+      L->>E: evaluate the step's rules
+      E-->>W: next action
+    else constrained or open lane
+      L->>M: this step's tools, or all tools
+      M-->>W: one tool call
+    end
+    W->>G: submit the action
+    G-->>W: done, pending or refused
+    W->>D: commit the step and publish it
+    W->>S: rebuild snapshot
+  end
+  Note over W,D: Phase B, once per turn
+  W->>P: one reply from the staged lines
+  P->>D: re-read the case mode, then send or turn into a suggestion
+  W->>D: decision record with lane, rule ids and snapshot hash
+```
+
+A rule fires at most once per snapshot in a turn. If the gate refuses its action, the rule is set aside for that turn and the step drops to the constrained lane.
+
+## 3. Lanes
+
+How code decides who chooses the next action (plan section 8).
+
+```mermaid
+flowchart TD
+  ITEM["Work item: an open need, or a fault"] --> DANGER{"Danger flag?"}
+  DANGER -- yes --> SAFE["Safety template with 112, band 1, person mode, on-call paged"]
+  DANGER -- no --> KNOWN{"Situation type known, with enough confidence?"}
+  KNOWN -- no --> OPEN["Open lane: model, all tools, every change needs a person"]
+  KNOWN -- yes --> STEP["Playbook and current step, found by code"]
+  STEP --> MATCH{"Does a rule in this step match the snapshot?"}
+  MATCH -- yes --> RULE["Rule lane: code acts, model only fills text"]
+  MATCH -- no --> CONS["Constrained lane: model picks among this step's tools"]
+  RULE --> STALL{"Action refused, no progress, or step not done after three turns?"}
+  STALL -- yes --> CONS
+  CONS --> GAP["Turn logged as a rule gap"]
+  GAP --> PROP["Proposed rule, once three cases support it"]
+  CONS --> NOFIT{"Model calls playbook_does_not_fit?"}
+  NOFIT -- yes --> OPEN
+  OPEN --> DRAFT["Draft playbook and first rules after the case closes"]
+```
+
+| Case | Lane it mostly runs in |
+|---|---|
+| Common, with learned rules | Rule |
+| Less common, playbook with few rules | Constrained |
+| New, no playbook | Open |
+
+## 4. How a rule is learned
+
+The life of one rule (plan section 15). A rule that fails the checks is not stored.
+
+```mermaid
+stateDiagram-v2
+  [*] --> draft: proposed by the agent or by staff
+  draft --> shadow: checks and backtest pass, three cases or an admin behind it
+  shadow --> active: gather and say rules after clean shadow runs, other kinds by a person
+  active --> retired: by a person, takes effect at once for every need
+  shadow --> retired: by a person
+  retired --> [*]
+```
+
+```mermaid
+flowchart LR
+  SIG["Signals: rule gap that ended well, feedback, what a person did after takeover"] --> PRO["propose_rule"]
+  PRO --> CHK["Checks by code: known facts, tools and steps, and no conflict with a rule or a hard rule"]
+  CHK --> BT["Backtest on stored snapshots of past decisions"]
+  BT --> SH["Shadow: evaluated and logged, not acted on"]
+  SH --> ACT["Active: used by the rule evaluator"]
+  ACT --> CNT["Counters: fired, need met after, overridden"]
+  CNT --> SIG
+```
+
+A rule tests core facts from code, or any row of the facts table by attribute and status, so a new kind of rule does not always need a deploy.
+
+## 5. Ranking
+
+Rank decides what a person sees first. It never reorders either queue (plan section 7).
+
+```mermaid
+flowchart LR
+  SNAP["Fact snapshot"] --> BAND{"Band, fixed in code"}
+  BAND --> B1["1 Stuck or unsafe"]
+  BAND --> B2["2 About to be stuck"]
+  BAND --> B3["3 Problem during the stay"]
+  BAND --> B4["4 Before arrival"]
+  BAND --> B5["5 After the stay"]
+  SNAP --> SCORE["Score inside the band: sum of rank rule weights"]
+  B1 --> CRANK["Case rank with its reasons"]
+  B2 --> CRANK
+  B3 --> CRANK
+  B4 --> CRANK
+  B5 --> CRANK
+  SCORE --> CRANK
+  CRANK --> TRANK["Ticket rank: best band of its linked cases, plus its own deadlines"]
+  CRANK --> FRANK["Fault rank: best band of its impacted stays"]
+  OWN["No case linked yet: band from the ticket's own deadline"] --> TRANK
+  CRANK --> BOARD["Admin board"]
+  TRANK --> DEC["Decisions and hand-overs"]
+  TRANK --> LISTS["Vendor and property manager lists"]
+  FRANK --> BOARD
+  CRANK --> PAGE["Paging the on-call person, band 1 only"]
+  QUEUE[("Live queue")] -.->|"wait alarm assigns the case to a person"| CRANK
+```
+
+## 6. Who talks to the guest
+
+A case is in one of two modes (plan section 20).
+
+```mermaid
+stateDiagram-v2
+  [*] --> agent
+  agent --> person: an admin takes over, the agent hands over, danger is flagged, or the guest asks for a person
+  person --> agent: the admin hands back
+
+  note right of agent
+    The agent replies through the reply pipeline.
+  end note
+  note right of person
+    The agent sends nothing to the guest.
+    A reply in progress at takeover becomes a suggestion.
+    Each new event updates the assist panel.
+    Allow-level back-office work still runs.
+    Notify-level actions wait as cards for the person.
+  end note
+```
+
+## 7. The gate
+
+Every changing action passes these checks in order, and the first failure decides (plan section 11).
+
+```mermaid
+flowchart LR
+  ACT["Action from a rule or the model"] --> HR{"Hard rules"}
+  HR -- pass --> FS{"Fact status"}
+  FS -- pass --> AU{"Audience"}
+  AU -- pass --> QH{"Quiet hours"}
+  QH -- pass --> CO{"Consent"}
+  CO -- pass --> VC{"Vendor and unit-night checks"}
+  VC -- pass --> PP{"Permission port"}
+  PP -- allow --> RUN["Runs, logged"]
+  PP -- notify --> UNDO["Runs, a person can undo, delivery waits for the undo window"]
+  PP -- ask --> DT["Decision ticket, the call waits"]
+  PP -- deny --> REF["Refused, reason returned"]
+  QH -- hold --> LATER["Sent at 07:00 local time"]
+  HR -- fail --> REF
+  FS -- fail --> REF
+  AU -- fail --> REF
+  CO -- fail --> REF
+  VC -- fail --> REF
+  DT --> ANS["Decided by a person"]
+  ANS --> RECHECK{"Still valid: hard rules, facts, hold or slot, decider?"}
+  RECHECK -- yes --> RUN
+  RECHECK -- no --> STALE["Not run, session plans again"]
+```
+
+## 8. A fact in conflict
+
+Two sources disagree, for example two key box codes for one flat (plan section 12).
+
+```mermaid
+flowchart LR
+  SRC["Sources disagree"] --> CONF["Fact is conflicting: steps that need it are blocked"]
+  CONF --> T["Fact-check ticket, proof by reading on site"]
+  CONF --> ADM["An admin resolves it"]
+  CONF --> NEW["A newer authoritative source arrives"]
+  T --> OK["Fact is confirmed"]
+  ADM --> OK
+  NEW --> OK
+  OK --> FIX["Knowledge fix proposed for the losing source"]
+  OK --> WAKE["Sessions waiting on the fact are woken"]
+  CONF -->|"guest at the door before it is resolved"| PERSON["No guessing: on-call person sent, case goes to a person"]
+```
+
+## 9. Reactions in code
+
+Follow-ups that never depend on a model remembering them (plan sections 17 and 18).
+
+```mermaid
+flowchart LR
+  BLK["Ticket blocked, or its estimate changes"] --> ETA["Fault estimate updated"]
+  ETA --> PROM["Promises that cannot be kept are flagged"]
+  PROM --> WK["Linked cases woken and re-ranked"]
+  STAY["Stay moved, extended or cancelled"] --> PLAN["Cleans, access window and check-in message re-planned"]
+  DECL["Vendor declines, does not answer, or is off"] --> NEXT["Next candidate offered"]
+  NEXT --> TWO{"Two failed offers, or no candidate?"}
+  TWO -- yes --> HAND["Ticket goes to the person behind the case"]
+  BOOK["New booking lands on held nights"] --> HOLD["Hold marked contested, holding case woken"]
+```
+
+## 10. Frontend contract layer and voice
+
+How `arbio-ui` reaches the engine without being changed (`MERGE_PLAN.md`, sections 4 to 8). The layer translates shapes and holds no business logic.
+
+```mermaid
+flowchart LR
+  UI["arbio-ui, unchanged"] -->|"GET bootstrap"| MAP["Mappers: tables to the frontend's shapes"]
+  UI -->|"guest message, staff reply, consent, unlock"| ID["Identity from the call itself, dev mode only"]
+  UI -->|"GET stream"| TR["Stream translator"]
+  UI -->|"voice sessions and live socket"| CALLS["Call manager"]
+  ID --> NAT["Engine: intake, queue, gate, reply checks"]
+  NAT --> BUS(("Engine bus"))
+  BUS --> TR
+  TR --> MAP
+  MAP --> PG[("Postgres")]
+  CALLS --> BRIDGE["Gemini Live bridge"]
+  BRIDGE -->|"tool calls, short allowed list"| GATE["Gate"]
+  BRIDGE -->|"finished sentences, call summary"| SESS["Case session"]
+  BRIDGE -->|"spoken output"| RED["Redaction: a code is never spoken"]
+  CALLS -->|"handoff"| MODE["Case in person mode, call rings in the inbox"]
+  CALLS --> BUS
+```
+
+| Point | Detail |
+|---|---|
+| Paths and port | The layer serves the frontend's paths under `/api/v1` on port 4000. The native stream is `/api/v1/engine/stream` |
+| Door codes | Sent as `vault:` handles, which the frontend already shows as protected |
+| What stays in the browser | Fourteen frontend actions make no call, so the engine does not see them |

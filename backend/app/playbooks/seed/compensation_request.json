@@ -1,0 +1,65 @@
+{
+  "id": "compensation_request",
+  "title": "Compensation request",
+  "scope": "reservation",
+  "owner_team": "guest_experience",
+  "urgency": "normal",
+  "signals": [
+    "money back",
+    "refund",
+    "compensation",
+    "entschädigung",
+    "rückerstattung",
+    "% of my stay",
+    "get something back",
+    "pay for",
+    "geld zurück",
+    "parking money"
+  ],
+  "guidance": "Propose an amount from how bad the problem was and how long it lasted. Record a review threat and show it to the decider, but never let it change the amount.",
+  "gather": [
+    "get_stay",
+    "get_guest_history",
+    "get_precedents"
+  ],
+  "steps": [
+    {
+      "id": "acknowledge_with_time",
+      "goal": "Answer the guest now with when they will have a decision",
+      "tools": [
+        "message_guest",
+        "make_promise"
+      ],
+      "why": "An old promise is the worst kind of silence"
+    },
+    {
+      "id": "propose_compensation",
+      "goal": "Request a decision on the amount",
+      "tools": [
+        "request_money_decision"
+      ],
+      "needs": [
+        "decision:money"
+      ],
+      "why": "Spend needs someone who may grant it"
+    },
+    {
+      "id": "pay_and_inform",
+      "goal": "Pay what was granted and tell the guest",
+      "tools": [
+        "pay_out",
+        "message_guest"
+      ],
+      "why": "A refund alone does not close a case"
+    }
+  ],
+  "never": [
+    "Change the amount because of a review threat",
+    "Promise an amount before it is decided"
+  ],
+  "proof": {
+    "any_of": [
+      "payout_sent"
+    ]
+  }
+}

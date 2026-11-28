@@ -1,0 +1,55 @@
+{
+  "id": "late_checkout_early_checkin",
+  "title": "Late check-out or early check-in",
+  "scope": "reservation",
+  "owner_team": "guest_comm_de_at",
+  "urgency": "normal",
+  "signals": [
+    "late check-out",
+    "late checkout",
+    "stay until",
+    "bis 13 uhr",
+    "länger bleiben",
+    "early check-in",
+    "check in early",
+    "come in at",
+    "leave our bags",
+    "luggage",
+    "gepäck",
+    "früher"
+  ],
+  "guidance": "Look at the cleaning plan and the next arrival before promising anything. Answer the same day, also when the answer is no.",
+  "gather": [
+    "get_stay",
+    "get_jobs",
+    "find_availability",
+    "get_facts"
+  ],
+  "steps": [
+    {
+      "goal": "Check the clean and the next arrival",
+      "tools": [
+        "get_jobs",
+        "find_availability"
+      ],
+      "why": "A late check-out only works when the clean can move"
+    },
+    {
+      "goal": "Move the clean if both fit, and answer the guest",
+      "tools": [
+        "move_job",
+        "message_guest"
+      ],
+      "why": "Cleaning time moves with the check-out time"
+    }
+  ],
+  "never": [
+    "Promise a time before the cleaning vendor confirmed"
+  ],
+  "proof": {
+    "any_of": [
+      "guest_confirms",
+      "staff_note"
+    ]
+  }
+}

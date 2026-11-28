@@ -1,0 +1,48 @@
+{
+  "id": "default_unknown",
+  "title": "No playbook fits",
+  "scope": "reservation",
+  "owner_team": "guest_comm_de_at",
+  "urgency": "normal",
+  "signals": [],
+  "guidance": "Safety first. At most two questions, only when the answer changes the plan. Every step above allow is forced to ask. If it touches health, law, an owner or money, a person leads and the agent assists. Give an honest first reply inside the response time.",
+  "gather": [
+    "get_stay",
+    "search_knowledge",
+    "get_precedents"
+  ],
+  "steps": [
+    {
+      "goal": "Clarify only what changes the plan",
+      "tools": [
+        "ask_clarifying_question"
+      ],
+      "why": "Never ask for something the records already hold"
+    },
+    {
+      "goal": "Honest first reply: what we understood, what happens next, who, and when",
+      "tools": [
+        "message_guest",
+        "make_promise"
+      ],
+      "why": "Inside the response time"
+    },
+    {
+      "goal": "Hand the work to the team that would know",
+      "tools": [
+        "open_tickets",
+        "look_up_outside"
+      ],
+      "why": "A provisional plan, led by a person"
+    }
+  ],
+  "never": [
+    "Pretend to know"
+  ],
+  "proof": {
+    "any_of": [
+      "guest_confirms",
+      "staff_note"
+    ]
+  }
+}

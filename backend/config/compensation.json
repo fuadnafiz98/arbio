@@ -1,0 +1,16 @@
+{
+  "_note": "Placeholders until Arbio confirms them (plan section 11). Share of nightly rate per affected night.",
+  "severity_shares": {
+    "heating": 1.0,
+    "boiler": 1.0,
+    "hot_water": 0.5,
+    "pests": 1.0,
+    "mould": 0.5,
+    "internet": 0.25,
+    "dirty_flat": 0.25,
+    "washing_machine": 0.15,
+    "door": 0.5,
+    "other": 0.2
+  },
+  "review_threat_multiplier": 1.0
+}
