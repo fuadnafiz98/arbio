@@ -1,0 +1,1334 @@
+import * as React from "react"
+import { Badge } from "@workspace/ui/components/badge"
+import { Button } from "@workspace/ui/components/button"
+import { Checkbox } from "@workspace/ui/components/checkbox"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@workspace/ui/components/dialog"
+import {
+  BadgeCheckIcon,
+  BoltIcon,
+  CheckIcon,
+  CircleCheckIcon,
+  CopyIcon,
+  MailIcon,
+  PhoneIcon,
+  PlusIcon,
+  RefreshIcon,
+  SendIcon,
+  SparklesIcon,
+  TriangleAlertIcon,
+  XIcon,
+} from "@workspace/ui/components/icons"
+import { Input } from "@workspace/ui/components/input"
+import { NativeSelect, NativeSelectOption } from "@workspace/ui/components/native-select"
+import { Textarea } from "@workspace/ui/components/textarea"
+import { toast } from "@workspace/ui/components/toast"
+import { cn } from "@workspace/ui/lib/utils"
+
+import {
+  ADMIN_TEAMS,
+  buildAdminDecisions,
+  CASE_PRIORITY_META,
+  CASE_SCOPE_META,
+  CASE_STATUS_COLUMNS,
+  formatTimeShort,
+  generateCaseAgentReply,
+  getCaseReservations,
+  getCaseUnits,
+  type AdminAgentMessage,
+} from "@/components/admin/admin-helpers"
+import { TaskAiChat } from "@/components/admin/task-ai-chat"
+import {
+  formatChannelName,
+  formatDateRange,
+  getUnitPhotos,
+} from "@/components/guest/guest-helpers"
+import { useArbioStore } from "@/data/store"
+import type { CasePriority, CaseRecord, CaseStatus, TeamName } from "@/data/types"
+
+type LeftSection = "tasks" | "investigate" | "timeline"
+type RightPane = "guest" | "agent"
+type MobilePane = "issue" | "guest" | "agent"
+
+interface TaskDetailSheetProps {
+  activeCase: CaseRecord | null
+  onOpenChange: (open: boolean) => void
+}
+
+const PRIORITY_OPTIONS: CasePriority[] = ["urgent", "high", "medium", "low"]
+
+export function TaskDetailSheet({ activeCase, onOpenChange }: TaskDetailSheetProps) {
+  const {
+    cases,
+    units,
+    reservations,
+    smartLocks,
+    accessCodes,
+    conversations,
+    jobs,
+    knowledge,
+    emails,
+    ownerApprovals,
+    situations,
+    updateCaseStatus,
+    updateCasePriority,
+    reassignCaseTeam,
+    toggleCaseTask,
+    addCaseTask,
+    respondOwnerApproval,
+    recordCaseDecision,
+    triggerRemoteUnlock,
+    simulateNextEvent,
+    sendAgentMessage,
+    completeJob,
+  } = useArbioStore()
+
+  const activeCaseId = activeCase?.id ?? ""
+  const activeCaseTeam: TeamName = activeCase?.ownerTeam ?? "Guest Communication"
+
+  const [leftSectionState, setLeftSectionState] = React.useState<{
+    caseId: string
+    section: LeftSection
+  }>({ caseId: "", section: "tasks" })
+  const [rightPaneState, setRightPaneState] = React.useState<{
+    caseId: string
+    pane: RightPane
+  }>({ caseId: "", pane: "guest" })
+  const [mobilePaneState, setMobilePaneState] = React.useState<{
+    caseId: string
+    pane: MobilePane
+  }>({ caseId: "", pane: "issue" })
+  const [taskInputState, setTaskInputState] = React.useState<{
+    caseId: string
+    title: string
+    team: TeamName | null
+  }>({ caseId: "", title: "", team: null })
+  const [replyState, setReplyState] = React.useState<{ caseId: string; draft: string }>({
+    caseId: "",
+    draft: "",
+  })
+  const [copiedCode, setCopiedCode] = React.useState<string | null>(null)
+  const [decidedOpsMap, setDecidedOpsMap] = React.useState<
+    Record<string, { choice: "approved" | "deferred"; label: string }>
+  >({})
+  const [unlockFeedback, setUnlockFeedback] = React.useState<
+    Record<string, { ok: boolean; message: string }>
+  >({})
+  const [messagesByCase, setMessagesByCase] = React.useState<Record<string, AdminAgentMessage[]>>(
+    {}
+  )
+  const [executedActionIds, setExecutedActionIds] = React.useState<Set<string>>(() => new Set())
+  const guestScrollRef = React.useRef<HTMLDivElement>(null)
+
+  const linkedUnits = React.useMemo(
+    () => (activeCase ? getCaseUnits(activeCase, units) : []),
+    [activeCase, units]
+  )
+  const linkedReservations = React.useMemo(
+    () => (activeCase ? getCaseReservations(activeCase, reservations) : []),
+    [activeCase, reservations]
+  )
+  const linkedConversation = React.useMemo(() => {
+    if (!activeCase) return undefined
+    return conversations.find((conv) =>
+      activeCase.reservationResourceIds.includes(conv.reservationResourceId)
+    )
+  }, [activeCase, conversations])
+
+  const defaultRightPane: RightPane = linkedConversation ? "guest" : "agent"
+  const leftSection: LeftSection =
+    leftSectionState.caseId === activeCaseId ? leftSectionState.section : "tasks"
+  const rightPane: RightPane =
+    rightPaneState.caseId === activeCaseId ? rightPaneState.pane : defaultRightPane
+  const mobilePane: MobilePane =
+    mobilePaneState.caseId === activeCaseId ? mobilePaneState.pane : "issue"
+
+  const setLeftSection = React.useCallback(
+    (section: LeftSection) => setLeftSectionState({ caseId: activeCaseId, section }),
+    [activeCaseId]
+  )
+  const setRightPane = React.useCallback(
+    (pane: RightPane) => setRightPaneState({ caseId: activeCaseId, pane }),
+    [activeCaseId]
+  )
+  const setMobilePane = React.useCallback(
+    (pane: MobilePane) => setMobilePaneState({ caseId: activeCaseId, pane }),
+    [activeCaseId]
+  )
+
+  const newTaskTitle = taskInputState.caseId === activeCaseId ? taskInputState.title : ""
+  const newTaskTeam: TeamName =
+    taskInputState.caseId === activeCaseId && taskInputState.team
+      ? taskInputState.team
+      : activeCaseTeam
+
+  const setNewTaskTitle = React.useCallback(
+    (title: string) =>
+      setTaskInputState((prev) => ({
+        caseId: activeCaseId,
+        title,
+        team: prev.caseId === activeCaseId ? prev.team : activeCaseTeam,
+      })),
+    [activeCaseId, activeCaseTeam]
+  )
+  const setNewTaskTeam = React.useCallback(
+    (team: TeamName) =>
+      setTaskInputState((prev) => ({
+        caseId: activeCaseId,
+        title: prev.caseId === activeCaseId ? prev.title : "",
+        team,
+      })),
+    [activeCaseId]
+  )
+
+  const guestReplyDraft = replyState.caseId === activeCaseId ? replyState.draft : ""
+  const setGuestReplyDraft = React.useCallback(
+    (draft: string) => setReplyState({ caseId: activeCaseId, draft }),
+    [activeCaseId]
+  )
+
+  const handleUpdateMessages = React.useCallback(
+    (caseId: string, updater: (prev: AdminAgentMessage[]) => AdminAgentMessage[]) => {
+      setMessagesByCase((prev) => ({
+        ...prev,
+        [caseId]: updater(prev[caseId] ?? []),
+      }))
+    },
+    []
+  )
+
+  const handleMarkActionExecuted = React.useCallback((actionId: string) => {
+    setExecutedActionIds((prev) => {
+      const next = new Set(prev)
+      next.add(actionId)
+      return next
+    })
+  }, [])
+
+  const linkedApprovals = React.useMemo(
+    () => (activeCase ? ownerApprovals.filter((a) => a.caseId === activeCase.id) : []),
+    [activeCase, ownerApprovals]
+  )
+  const linkedDecisions = React.useMemo(() => {
+    if (!activeCase) return []
+    return buildAdminDecisions(cases, units).filter((d) => d.caseId === activeCase.id)
+  }, [activeCase, cases, units])
+
+  const linkedLocks = React.useMemo(() => {
+    if (linkedUnits.length === 0) return []
+    const lockIds = new Set(linkedUnits.flatMap((u) => u.lockIds))
+    return smartLocks.filter((l) => lockIds.has(l.resourceId))
+  }, [linkedUnits, smartLocks])
+
+  const activeAccessCode = React.useMemo(() => {
+    const rsvId = linkedReservations[0]?.resourceId
+    if (!rsvId) return undefined
+    return accessCodes.find((c) => c.reservationResourceId === rsvId && c.status !== "expired")
+  }, [linkedReservations, accessCodes])
+
+  const linkedJobs = React.useMemo(() => {
+    if (linkedUnits.length === 0) return []
+    const unitIds = new Set(linkedUnits.map((u) => u.resourceId))
+    return jobs.filter((j) => unitIds.has(j.unitResourceId))
+  }, [linkedUnits, jobs])
+
+  const linkedKnowledge = React.useMemo(() => {
+    if (linkedUnits.length === 0) return []
+    const unitIds = new Set(linkedUnits.map((u) => u.resourceId))
+    return knowledge.filter((k) => k.links.some((l) => unitIds.has(l.resourceId)))
+  }, [linkedUnits, knowledge])
+
+  const linkedEmails = React.useMemo(() => {
+    if (!activeCase) return []
+    const tokens = [
+      ...linkedUnits.map((u) => u.name.toLowerCase()),
+      ...linkedUnits.map((u) => u.propertyName.toLowerCase()),
+      ...linkedReservations.map((r) => r.guest.fullName.toLowerCase().split(" ").pop() ?? ""),
+    ].filter((t) => t.length >= 4)
+    return emails.filter((mail) => {
+      const hay = `${mail.subject} ${mail.body} ${mail.from.name}`.toLowerCase()
+      return tokens.some((tok) => hay.includes(tok))
+    })
+  }, [activeCase, emails, linkedUnits, linkedReservations])
+
+  const linkedSituation = React.useMemo(() => {
+    if (!activeCase?.situationId) return undefined
+    return situations.find((s) => s.id === activeCase.situationId)
+  }, [activeCase, situations])
+
+  const nextScriptedEvent = linkedSituation?.whatCanStillHappen[activeCase?.replayedCount ?? 0]
+  const remainingEvents = linkedSituation
+    ? Math.max(0, linkedSituation.whatCanStillHappen.length - (activeCase?.replayedCount ?? 0))
+    : 0
+
+  const guestMsgCount = linkedConversation?.messages.length ?? 0
+  React.useLayoutEffect(() => {
+    const raf = window.requestAnimationFrame(() => {
+      const el = guestScrollRef.current
+      if (el) el.scrollTop = el.scrollHeight
+    })
+    return () => window.cancelAnimationFrame(raf)
+  }, [activeCaseId, guestMsgCount, rightPane, mobilePane])
+
+  const handleAddSubtask = (event: React.FormEvent) => {
+    event.preventDefault()
+    if (!activeCase || !newTaskTitle.trim()) return
+    addCaseTask(activeCase.id, newTaskTitle, newTaskTeam)
+    setNewTaskTitle("")
+  }
+
+  const handleSendGuestReply = (event: React.FormEvent) => {
+    event.preventDefault()
+    if (!linkedConversation || !guestReplyDraft.trim()) return
+    sendAgentMessage(linkedConversation.id, guestReplyDraft)
+    setGuestReplyDraft("")
+  }
+
+  const handleCopyCode = (code: string) => {
+    void navigator.clipboard?.writeText(code)
+    setCopiedCode(code)
+    toast.add({ title: "Door code copied", description: `Code ${code} copied.` })
+    window.setTimeout(() => setCopiedCode(null), 1600)
+  }
+
+  const askAgent = React.useCallback(
+    (prompt: string) => {
+      if (!activeCase) return
+      const adminMsg: AdminAgentMessage = {
+        id: `admin-q-${Date.now()}`,
+        role: "admin",
+        body: prompt,
+        time: "Just now",
+      }
+      const reply = generateCaseAgentReply({
+        prompt,
+        cs: activeCase,
+        units,
+        reservations,
+        smartLocks,
+        accessCodes,
+        jobs,
+        knowledge,
+        ownerApprovals,
+        conversation: linkedConversation,
+      })
+      handleUpdateMessages(activeCase.id, (prev) => [...prev, adminMsg, reply])
+      setRightPane("agent")
+      setMobilePane("agent")
+    },
+    [
+      activeCase,
+      accessCodes,
+      handleUpdateMessages,
+      jobs,
+      knowledge,
+      linkedConversation,
+      ownerApprovals,
+      reservations,
+      setMobilePane,
+      setRightPane,
+      smartLocks,
+      units,
+    ]
+  )
+
+  const handleLoadDraftToGuest = React.useCallback(
+    (draftText: string) => {
+      setGuestReplyDraft(draftText)
+      setRightPane("guest")
+      setMobilePane("guest")
+    },
+    [setGuestReplyDraft, setMobilePane, setRightPane]
+  )
+
+  if (!activeCase) {
+    return (
+      <Dialog open={false} onOpenChange={onOpenChange}>
+        <DialogContent showCloseButton={false} className="hidden">
+          <DialogTitle className="sr-only">Task Workspace</DialogTitle>
+          <DialogDescription className="sr-only">No task selected</DialogDescription>
+        </DialogContent>
+      </Dialog>
+    )
+  }
+
+  const priorityMeta = CASE_PRIORITY_META[activeCase.priority]
+  const scopeMeta = CASE_SCOPE_META[activeCase.scope]
+  const doneTasks = activeCase.tasks.filter((t) => t.done).length
+  const totalTasks = activeCase.tasks.length
+  const primaryGuest = linkedReservations[0]
+  const primaryUnit = linkedUnits[0]
+  const pendingApprovals = linkedApprovals.filter((a) => a.status === "pending")
+  const pendingOps = linkedDecisions.filter((d) => !decidedOpsMap[d.id])
+  const hasDecisions = linkedApprovals.length > 0 || linkedDecisions.length > 0
+
+  return (
+    <Dialog open={Boolean(activeCase)} onOpenChange={onOpenChange}>
+      <DialogContent
+        showCloseButton={false}
+        className="fixed top-1/2 left-1/2 z-50 flex h-[95dvh] w-[calc(100%-1rem)] max-w-none -translate-x-1/2 -translate-y-1/2 flex-col gap-0 overflow-hidden rounded-xl bg-background p-0 text-foreground shadow-float ring-1 ring-foreground/10 sm:h-[90dvh] sm:w-[94vw] sm:max-w-[1360px]"
+      >
+        <DialogTitle className="sr-only">
+          {activeCase.id}: {activeCase.title}
+        </DialogTitle>
+        <DialogDescription className="sr-only">
+          Task workspace for {activeCase.id}
+        </DialogDescription>
+
+        {/* ── LAYER 0: WHISPER-QUIET TOP BAR (48px) ── */}
+        <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-border/70 bg-background px-5 sm:px-7">
+          <div className="flex min-w-0 items-center gap-2.5 text-xs text-muted-foreground">
+            <span className="font-mono font-semibold text-title">{activeCase.id}</span>
+            <span className="text-border" aria-hidden="true">
+              /
+            </span>
+            <span className="truncate font-medium text-foreground">
+              {primaryUnit?.name ?? activeCase.city}
+            </span>
+            <span className="hidden text-border sm:inline" aria-hidden="true">
+              ·
+            </span>
+            <span
+              className={cn(
+                "hidden font-mono tabular-nums sm:inline",
+                activeCase.priority === "urgent" ? "font-medium text-destructive" : "text-faint"
+              )}
+            >
+              {activeCase.slaLabel}
+            </span>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            {nextScriptedEvent && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => simulateNextEvent(activeCase.id)}
+                className="hidden text-muted-foreground hover:text-title sm:inline-flex"
+              >
+                <RefreshIcon className="size-3.5 shrink-0" />
+                <span>Next event ({remainingEvents})</span>
+              </Button>
+            )}
+
+            <Button
+              type="button"
+              variant={activeCase.status === "resolved" ? "tactile-soft" : "tactile"}
+              size="sm"
+              onClick={() =>
+                updateCaseStatus(
+                  activeCase.id,
+                  activeCase.status === "resolved" ? "open" : "resolved"
+                )
+              }
+            >
+              <CheckIcon className="size-3.5 shrink-0" />
+              <span>{activeCase.status === "resolved" ? "Reopen" : "Resolve"}</span>
+            </Button>
+
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Close"
+              onClick={() => onOpenChange(false)}
+              className="rounded-lg text-muted-foreground hover:text-title"
+            >
+              <XIcon className="size-4" />
+            </Button>
+          </div>
+        </header>
+
+        {/* Mobile pane switcher (< lg) */}
+        <div className="flex shrink-0 border-b border-border/70 bg-background px-4 py-2 lg:hidden">
+          <div className="flex w-full items-center gap-1 rounded-lg bg-panel p-1">
+            {(
+              [
+                { id: "issue", label: "Issue" },
+                { id: "guest", label: "Guest" },
+                { id: "agent", label: "AI Agent" },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setMobilePane(item.id)}
+                className={cn(
+                  "flex-1 rounded-[calc(var(--radius-lg)-3px)] py-1.5 text-xs font-medium",
+                  mobilePane === item.id
+                    ? "bg-background text-title ring-1 ring-border/70 dark:bg-chip"
+                    : "text-muted-foreground"
+                )}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* ── TWO CLEAN CONTRASTING LAYERS: LEFT (Pure White Issue) + RIGHT (Solid bg-panel Conversation) ── */}
+        <div className="grid min-h-0 flex-1 overflow-hidden lg:grid-cols-12">
+          {/* ── LEFT LAYER: PURE WHITE ISSUE CANVAS (7 cols) — Whitespace + Hairline Dividers, NO Box Soup! ── */}
+          <main
+            className={cn(
+              "min-h-0 flex-col overflow-y-auto overscroll-y-contain bg-background px-5 py-6 sm:px-8 sm:py-7 lg:col-span-7 lg:flex",
+              mobilePane === "issue" ? "flex" : "hidden lg:flex"
+            )}
+          >
+            <div className="mx-auto w-full max-w-2xl space-y-6">
+              {/* 1. HERO: Title + Summary (Unmistakable #1 visual focal point) */}
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant={priorityMeta.badgeVariant} className="rounded-md">
+                    {priorityMeta.label}
+                  </Badge>
+                  <Badge variant="secondary" className="rounded-md">
+                    {scopeMeta.label} · {activeCase.city}
+                  </Badge>
+                  {primaryGuest && (
+                    <span className="text-xs text-muted-foreground">
+                      {primaryGuest.guest.fullName} ·{" "}
+                      {formatDateRange(primaryGuest.arrivalDate, primaryGuest.departureDate)}
+                    </span>
+                  )}
+                </div>
+
+                <h1 className="text-2xl font-semibold tracking-tight text-balance text-title">
+                  {activeCase.title}
+                </h1>
+
+                <p className="max-w-[62ch] text-base leading-relaxed text-pretty text-muted-foreground sm:text-sm">
+                  {activeCase.summary}
+                </p>
+              </div>
+
+              {/* 2. COMPACT INLINE CONTROLS ROW (No giant grey properties card!) */}
+              <div className="flex flex-wrap items-center gap-2 border-y border-border/60 py-3">
+                <NativeSelect
+                  size="sm"
+                  aria-label="Status"
+                  value={activeCase.status}
+                  onChange={(e) => updateCaseStatus(activeCase.id, e.target.value as CaseStatus)}
+                  className="rounded-lg bg-panel [&_select]:max-sm:text-base"
+                >
+                  {CASE_STATUS_COLUMNS.map((col) => (
+                    <NativeSelectOption key={col.value} value={col.value}>
+                      {col.label}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+
+                <NativeSelect
+                  size="sm"
+                  aria-label="Priority"
+                  value={activeCase.priority}
+                  onChange={(e) =>
+                    updateCasePriority(activeCase.id, e.target.value as CasePriority)
+                  }
+                  className="rounded-lg bg-panel [&_select]:max-sm:text-base"
+                >
+                  {PRIORITY_OPTIONS.map((p) => (
+                    <NativeSelectOption key={p} value={p}>
+                      {CASE_PRIORITY_META[p].label}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+
+                <NativeSelect
+                  size="sm"
+                  aria-label="Active team"
+                  value={activeCase.ownerTeam}
+                  onChange={(e) => reassignCaseTeam(activeCase.id, e.target.value as TeamName)}
+                  className="rounded-lg bg-panel [&_select]:max-sm:text-base"
+                >
+                  {ADMIN_TEAMS.map((team) => (
+                    <NativeSelectOption key={team} value={team}>
+                      {team}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+
+                <span className="ml-auto hidden text-xs text-faint sm:inline">
+                  Lead: <span className="text-foreground">{activeCase.accountableLead}</span>
+                </span>
+              </div>
+
+              {/* 3. SINGLE CRITICAL ALERT (Only if flagged contradiction — no redundant boxes!) */}
+              {activeCase.contradiction && (
+                <div className="flex items-start gap-3 rounded-xl bg-destructive-muted px-4 py-3 text-destructive">
+                  <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />
+                  <p className="text-xs leading-relaxed text-pretty text-foreground">
+                    <span className="font-semibold text-destructive">Contradiction: </span>
+                    {activeCase.contradiction}
+                  </p>
+                </div>
+              )}
+
+              {/* 4. DECISIONS & APPROVALS (Surfaced cleanly ONLY when relevant to this case) */}
+              {hasDecisions && (
+                <section className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-xs font-semibold uppercase tracking-wide text-faint font-mono">
+                      Decisions &amp; Approvals
+                    </h2>
+                    {(pendingApprovals.length > 0 || pendingOps.length > 0) && (
+                      <Badge variant="warning" className="rounded-md font-mono text-[10px]">
+                        {pendingApprovals.length + pendingOps.length} waiting
+                      </Badge>
+                    )}
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {linkedApprovals.map((app) => {
+                      const isPending = app.status === "pending"
+                      return (
+                        <div key={app.id} className="space-y-3 rounded-xl bg-panel p-4">
+                          <div className="flex items-start justify-between gap-4">
+                            <div className="min-w-0 space-y-0.5">
+                              <p className="text-sm font-semibold text-title">{app.title}</p>
+                              <p className="text-xs text-muted-foreground">
+                                {app.vendor} · Owner: {app.ownerContact}
+                              </p>
+                            </div>
+                            <div className="shrink-0 text-right">
+                              <p className="font-mono text-base font-semibold text-title tabular-nums">
+                                €{app.amountEur.toLocaleString("de-DE")}
+                              </p>
+                              <p className="font-mono text-[11px] text-warning tabular-nums">
+                                Limit €{app.budgetLimitEur}
+                              </p>
+                            </div>
+                          </div>
+
+                          {isPending ? (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Button
+                                type="button"
+                                variant="brand"
+                                size="sm"
+                                onClick={() =>
+                                  respondOwnerApproval(
+                                    app.id,
+                                    "approved",
+                                    "Approved in Task Workspace"
+                                  )
+                                }
+                              >
+                                <CheckIcon className="size-3.5" />
+                                Approve €{app.amountEur.toLocaleString("de-DE")}
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="tactile-soft"
+                                size="sm"
+                                onClick={() =>
+                                  respondOwnerApproval(
+                                    app.id,
+                                    "call_requested",
+                                    "Requested PM call with owner"
+                                  )
+                                }
+                              >
+                                <PhoneIcon className="size-3.5" />
+                                Request Call
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                onClick={() =>
+                                  respondOwnerApproval(
+                                    app.id,
+                                    "declined",
+                                    "Declined in Task Workspace"
+                                  )
+                                }
+                              >
+                                Decline
+                              </Button>
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-1.5 text-xs text-success">
+                              <CircleCheckIcon className="size-3.5 shrink-0" />
+                              <span>{app.decisionNote ?? `Marked ${app.status}`}</span>
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })}
+
+                    {linkedDecisions.map((dec) => {
+                      const decided = decidedOpsMap[dec.id]
+                      return (
+                        <div key={dec.id} className="space-y-2.5 rounded-xl bg-panel p-4">
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0 space-y-0.5">
+                              <p className="text-sm font-semibold text-title">{dec.title}</p>
+                              <p className="text-xs text-pretty text-muted-foreground">
+                                {dec.recommendation}
+                              </p>
+                            </div>
+                            <Badge variant="secondary" className="shrink-0 rounded-md font-mono text-[10px]">
+                              {dec.impactLabel}
+                            </Badge>
+                          </div>
+
+                          {decided ? (
+                            <div className="flex items-center gap-1.5 text-xs text-success">
+                              <BadgeCheckIcon className="size-3.5 shrink-0" />
+                              <span>{decided.label}</span>
+                            </div>
+                          ) : (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Button
+                                type="button"
+                                variant="brand"
+                                size="sm"
+                                onClick={() => {
+                                  recordCaseDecision(activeCase.id, dec.approveOutcome)
+                                  setDecidedOpsMap((prev) => ({
+                                    ...prev,
+                                    [dec.id]: { choice: "approved", label: dec.approveOutcome },
+                                  }))
+                                }}
+                              >
+                                <CheckIcon className="size-3.5" />
+                                {dec.approveLabel}
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="tactile-soft"
+                                size="sm"
+                                onClick={() => {
+                                  recordCaseDecision(activeCase.id, dec.deferOutcome)
+                                  setDecidedOpsMap((prev) => ({
+                                    ...prev,
+                                    [dec.id]: { choice: "deferred", label: dec.deferOutcome },
+                                  }))
+                                }}
+                              >
+                                {dec.deferLabel}
+                              </Button>
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                </section>
+              )}
+
+              {/* 5. CLEAN SECTION TABS: Subtasks | Investigate | Timeline (Zero cluttered boxes!) */}
+              <div className="space-y-4 pt-1">
+                <div className="flex max-w-full items-center justify-between gap-3 overflow-x-auto border-b border-border/60 pb-2.5">
+                  <div
+                    role="tablist"
+                    aria-label="Issue details"
+                    className="inline-flex shrink-0 items-center gap-0.5 rounded-lg bg-panel p-1"
+                  >
+                    {(
+                      [
+                        { id: "tasks", label: `Subtasks (${doneTasks}/${totalTasks})` },
+                        { id: "investigate", label: "Investigate" },
+                        { id: "timeline", label: `Timeline (${activeCase.timeline.length})` },
+                      ] as const
+                    ).map((tab) => {
+                      const active = leftSection === tab.id
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          onClick={() => setLeftSection(tab.id)}
+                          className={cn(
+                            "shrink-0 whitespace-nowrap rounded-[calc(var(--radius-lg)-3px)] px-3 py-1 text-xs font-medium outline-none transition-transform duration-150 ease-out motion-safe:active:scale-[0.97]",
+                            active
+                              ? "bg-background text-title ring-1 ring-border/70 dark:bg-chip"
+                              : "text-muted-foreground hover:text-title"
+                          )}
+                        >
+                          {tab.label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+
+                {/* TAB A: SUBTASKS — Ultra-clean Linear checklist directly on white canvas */}
+                {leftSection === "tasks" && (
+                  <div className="space-y-3">
+                    <ul role="list" className="divide-y divide-border/50">
+                      {activeCase.tasks.map((task) => (
+                        <li
+                          key={task.id}
+                          className="flex items-start gap-3 py-3 first:pt-1"
+                        >
+                          <Checkbox
+                            id={`issue-task-${task.id}`}
+                            checked={task.done}
+                            onCheckedChange={() => toggleCaseTask(activeCase.id, task.id)}
+                            className="mt-0.5"
+                          />
+                          <label
+                            htmlFor={`issue-task-${task.id}`}
+                            className="min-w-0 flex-1 cursor-pointer"
+                          >
+                            <p
+                              className={cn(
+                                "text-sm leading-snug",
+                                task.done ? "text-faint line-through" : "font-medium text-title"
+                              )}
+                            >
+                              {task.title}
+                            </p>
+                            <p className="mt-0.5 text-xs text-muted-foreground">
+                              {task.team}
+                              {task.assignee ? ` · ${task.assignee}` : ""} ·{" "}
+                              <span className="font-mono text-faint tabular-nums">
+                                {task.dueLabel}
+                              </span>
+                            </p>
+                          </label>
+                        </li>
+                      ))}
+                    </ul>
+
+                    <form
+                      onSubmit={handleAddSubtask}
+                      className="flex flex-col gap-2 pt-1 sm:flex-row sm:items-center"
+                    >
+                      <Input
+                        value={newTaskTitle}
+                        onChange={(e) => setNewTaskTitle(e.target.value)}
+                        placeholder="Add subtask…"
+                        aria-label="Add subtask"
+                        enterKeyHint="done"
+                        className="h-9 flex-1 rounded-lg bg-panel text-base focus-visible:bg-background sm:h-8 sm:text-sm"
+                      />
+                      <div className="flex items-center gap-2">
+                        <NativeSelect
+                          size="sm"
+                          value={newTaskTeam}
+                          onChange={(e) => setNewTaskTeam(e.target.value as TeamName)}
+                          aria-label="Subtask team"
+                          className="min-w-0 flex-1 rounded-lg bg-panel [&_select]:max-sm:text-base sm:w-40 sm:flex-none"
+                        >
+                          {ADMIN_TEAMS.map((team) => (
+                            <NativeSelectOption key={team} value={team}>
+                              {team}
+                            </NativeSelectOption>
+                          ))}
+                        </NativeSelect>
+                        <Button
+                          type="submit"
+                          variant="tactile-soft"
+                          size="sm"
+                          disabled={!newTaskTitle.trim()}
+                          className="shrink-0"
+                        >
+                          <PlusIcon className="size-3.5" />
+                          Add
+                        </Button>
+                      </div>
+                    </form>
+
+                    {activeCase.safetyChecks.length > 0 && (
+                      <div className="border-t border-border/60 pt-4">
+                        <p className="mb-2 font-mono text-[11px] uppercase tracking-wide text-faint">
+                          Playbook notes
+                        </p>
+                        <ul role="list" className="space-y-1 text-xs text-muted-foreground">
+                          {activeCase.safetyChecks.map((rule, i) => (
+                            <li key={i}>• {rule}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* TAB B: INVESTIGATE — Structured key-value dossier + live actions (zero box soup) */}
+                {leftSection === "investigate" && (
+                  <div className="space-y-6">
+                    {/* Quick Investigation Actions */}
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        type="button"
+                        variant="tactile-soft"
+                        size="sm"
+                        onClick={() => askAgent("Check relocation units")}
+                      >
+                        Find backup units
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="tactile-soft"
+                        size="sm"
+                        onClick={() => askAgent("Review approvals & refund")}
+                      >
+                        Check policy &amp; refund
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="tactile-soft"
+                        size="sm"
+                        onClick={() => askAgent("Check lock & field jobs")}
+                      >
+                        Audit locks &amp; jobs
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="tactile-soft"
+                        size="sm"
+                        onClick={() => {
+                          reassignCaseTeam(activeCase.id, "Property Management")
+                          recordCaseDecision(activeCase.id, "Escalated to Property Management")
+                        }}
+                      >
+                        Escalate to PM
+                      </Button>
+                    </div>
+
+                    {/* Stay & Property Details */}
+                    {primaryUnit && (
+                      <div className="flex items-center gap-3.5 border-t border-border/60 pt-4">
+                        <img
+                          src={getUnitPhotos(primaryUnit.resourceId)[0]}
+                          alt={primaryUnit.name}
+                          className="h-14 w-20 shrink-0 rounded-lg object-cover"
+                        />
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <p className="truncate text-sm font-semibold text-title">
+                            {primaryUnit.name}
+                          </p>
+                          <p className="text-xs text-muted-foreground">
+                            {primaryUnit.propertyName} · {primaryUnit.city} · Floor{" "}
+                            {primaryUnit.floor} · Max {primaryUnit.maxOccupancy} guests
+                          </p>
+                          {primaryGuest && (
+                            <p className="font-mono text-xs text-faint tabular-nums">
+                              {primaryGuest.guest.fullName} · {primaryGuest.guest.phone} · €
+                              {primaryGuest.totalPrice.toFixed(0)} (
+                              {primaryGuest.paymentState.replace("_", " ")})
+                            </p>
+                          )}
+                        </div>
+                        {activeAccessCode && (
+                          <div className="flex shrink-0 items-center gap-1 rounded-lg bg-panel px-2.5 py-1.5">
+                            <span className="font-mono text-xs font-semibold text-title tabular-nums">
+                              {activeAccessCode.code}
+                            </span>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-xs"
+                              aria-label="Copy door code"
+                              onClick={() => handleCopyCode(activeAccessCode.code)}
+                            >
+                              {copiedCode === activeAccessCode.code ? (
+                                <CheckIcon className="size-3 text-success" />
+                              ) : (
+                                <CopyIcon className="size-3" />
+                              )}
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Smart Locks */}
+                    {linkedLocks.length > 0 && (
+                      <div className="space-y-2 border-t border-border/60 pt-4">
+                        <p className="font-mono text-[11px] uppercase tracking-wide text-faint">
+                          Smart Locks
+                        </p>
+                        <div className="divide-y divide-border/50">
+                          {linkedLocks.map((lock) => {
+                            const isLow = lock.batteryLevel !== null && lock.batteryLevel <= 15
+                            const fb = unlockFeedback[lock.resourceId]
+                            return (
+                              <div
+                                key={lock.resourceId}
+                                className="flex items-center justify-between gap-3 py-2.5"
+                              >
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-2">
+                                    <span className="text-sm font-medium text-title">
+                                      {lock.name}
+                                    </span>
+                                    {lock.batteryLevel !== null ? (
+                                      <Badge
+                                        variant={isLow ? "destructive" : "secondary"}
+                                        className="rounded-md font-mono text-[10px]"
+                                      >
+                                        {lock.batteryLevel}%
+                                      </Badge>
+                                    ) : (
+                                      <Badge variant="outline" className="rounded-md text-[10px]">
+                                        Wired
+                                      </Badge>
+                                    )}
+                                  </div>
+                                  <p className="text-xs text-muted-foreground">
+                                    {fb ? fb.message : `${lock.status} · Seen ${formatTimeShort(lock.lastSeenAt)}`}
+                                  </p>
+                                </div>
+                                <Button
+                                  type="button"
+                                  variant="tactile-soft"
+                                  size="xs"
+                                  onClick={() => {
+                                    const res = triggerRemoteUnlock(lock.resourceId)
+                                    setUnlockFeedback((prev) => ({
+                                      ...prev,
+                                      [lock.resourceId]: res,
+                                    }))
+                                  }}
+                                >
+                                  <BoltIcon className="size-3" />
+                                  Unlock
+                                </Button>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Related Field Jobs */}
+                    {linkedJobs.length > 0 && (
+                      <div className="space-y-2 border-t border-border/60 pt-4">
+                        <p className="font-mono text-[11px] uppercase tracking-wide text-faint">
+                          Field Jobs
+                        </p>
+                        <div className="divide-y divide-border/50">
+                          {linkedJobs.slice(0, 3).map((job) => (
+                            <div
+                              key={job.jobId}
+                              className="flex items-center justify-between gap-3 py-2.5"
+                            >
+                              <div className="min-w-0">
+                                <p className="truncate text-sm font-medium text-title">
+                                  #{job.jobId} · {job.name}
+                                </p>
+                                <p className="text-xs text-muted-foreground">
+                                  {job.department} · {job.scheduledDate ?? "Unscheduled"}{" "}
+                                  {job.scheduledTime ?? ""} · {job.assignees.join(", ") || "TBD"}
+                                </p>
+                              </div>
+                              {job.status === "finished" ? (
+                                <Badge variant="success" className="rounded-md">
+                                  Finished
+                                </Badge>
+                              ) : (
+                                <Button
+                                  type="button"
+                                  variant="tactile-soft"
+                                  size="xs"
+                                  onClick={() => completeJob(job.jobId)}
+                                >
+                                  Mark done
+                                </Button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Ops Emails & Knowledge */}
+                    {(linkedEmails.length > 0 || linkedKnowledge.length > 0) && (
+                      <div className="space-y-2.5 border-t border-border/60 pt-4">
+                        <p className="font-mono text-[11px] uppercase tracking-wide text-faint">
+                          Related Emails &amp; Knowledge
+                        </p>
+                        {linkedEmails.slice(0, 2).map((mail) => (
+                          <div key={mail.id} className="space-y-1 rounded-xl bg-panel p-3.5">
+                            <div className="flex items-baseline justify-between gap-2">
+                              <p className="truncate text-xs font-semibold text-title">
+                                {mail.subject}
+                              </p>
+                              <span className="shrink-0 font-mono text-[11px] text-faint">
+                                {formatTimeShort(mail.receivedAt)}
+                              </span>
+                            </div>
+                            <p className="line-clamp-2 text-xs text-muted-foreground">{mail.body}</p>
+                          </div>
+                        ))}
+                        {linkedKnowledge.slice(0, 2).map((kb) => (
+                          <div key={kb.resourceId} className="space-y-1 rounded-xl bg-panel p-3.5">
+                            <p className="text-xs font-semibold text-title">{kb.title}</p>
+                            <p className="line-clamp-2 text-xs text-muted-foreground">
+                              {kb.bodyMarkdown}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* TAB C: TIMELINE */}
+                {leftSection === "timeline" && (
+                  <div className="space-y-4">
+                    {linkedSituation && (
+                      <div className="flex items-center justify-between gap-3 rounded-xl bg-brand-muted px-4 py-3">
+                        <p className="min-w-0 text-xs text-title">
+                          {nextScriptedEvent
+                            ? `Next @ ${formatTimeShort(nextScriptedEvent.at)}: ${nextScriptedEvent.text}`
+                            : "All post-10:00 events replayed."}
+                        </p>
+                        <Button
+                          type="button"
+                          variant="tactile-soft"
+                          size="xs"
+                          disabled={!nextScriptedEvent}
+                          onClick={() => simulateNextEvent(activeCase.id)}
+                          className="shrink-0"
+                        >
+                          Simulate ({remainingEvents})
+                        </Button>
+                      </div>
+                    )}
+
+                    <ol className="space-y-3 border-l border-border pl-4">
+                      {activeCase.timeline.map((evt) => (
+                        <li key={evt.id} className="relative space-y-0.5">
+                          <span
+                            aria-hidden="true"
+                            className="absolute top-1.5 -left-[20.5px] size-2 rounded-full bg-foreground/30 ring-2 ring-background"
+                          />
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="text-xs font-semibold text-title">{evt.actor}</span>
+                            <span className="font-mono text-[11px] text-faint tabular-nums">
+                              {evt.at}
+                            </span>
+                          </div>
+                          <p className="text-xs leading-relaxed text-muted-foreground">
+                            {evt.text}
+                          </p>
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                )}
+              </div>
+            </div>
+          </main>
+
+          {/* ── RIGHT LAYER: DISTINCT SOLID bg-panel COMMUNICATION PANEL (5 cols) ── */}
+          <aside
+            aria-label="Guest chat and AI agent"
+            className={cn(
+              "min-h-0 flex-col overflow-hidden border-border/70 bg-panel lg:col-span-5 lg:flex lg:border-l",
+              mobilePane === "issue" ? "hidden lg:flex" : "flex"
+            )}
+          >
+            {/* Clean Single-Row Mode Switch: Guest Chat vs AI Agent (Full 100% height each — zero squished split!) */}
+            <div className="hidden shrink-0 items-center justify-between gap-3 border-b border-border/70 bg-panel px-4 py-2.5 lg:flex">
+              <div
+                role="tablist"
+                aria-label="Conversation mode"
+                className="inline-flex items-center gap-0.5 rounded-lg bg-chip p-1"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={rightPane === "guest"}
+                  onClick={() => setRightPane("guest")}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-[calc(var(--radius-lg)-3px)] px-3 py-1 text-xs font-medium outline-none transition-transform duration-150 ease-out motion-safe:active:scale-[0.97]",
+                    rightPane === "guest"
+                      ? "bg-background text-title ring-1 ring-border/70"
+                      : "text-muted-foreground hover:text-title"
+                  )}
+                >
+                  <MailIcon className="size-3.5 shrink-0" />
+                  <span>Guest Chat</span>
+                  {linkedConversation && (
+                    <span className="font-mono text-[10px] text-faint tabular-nums">
+                      {linkedConversation.messages.length}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={rightPane === "agent"}
+                  onClick={() => setRightPane("agent")}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-[calc(var(--radius-lg)-3px)] px-3 py-1 text-xs font-medium outline-none transition-transform duration-150 ease-out motion-safe:active:scale-[0.97]",
+                    rightPane === "agent"
+                      ? "bg-background text-title ring-1 ring-border/70"
+                      : "text-muted-foreground hover:text-title"
+                  )}
+                >
+                  <SparklesIcon className="size-3.5 shrink-0" />
+                  <span>AI Agent</span>
+                </button>
+              </div>
+
+              {rightPane === "guest" && linkedConversation && (
+                <span className="truncate font-mono text-[11px] text-faint">
+                  {formatChannelName(linkedConversation.channel)} ·{" "}
+                  {primaryGuest?.guest.preferredLanguage.toUpperCase() ?? "EN"}
+                </span>
+              )}
+              {rightPane === "agent" && (
+                <span className="font-mono text-[11px] text-faint">Live context</span>
+              )}
+            </div>
+
+            {/* Guest Chat View (100% full height) */}
+            <div
+              className={cn(
+                "min-h-0 flex-1 flex-col overflow-hidden",
+                mobilePane === "guest" ? "flex" : "hidden",
+                rightPane === "guest" ? "lg:flex" : "lg:hidden"
+              )}
+            >
+              {linkedConversation ? (
+                <>
+                  <div
+                    ref={guestScrollRef}
+                    className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-y-contain px-4 py-4 sm:px-5"
+                  >
+                    {linkedConversation.messages.map((msg) => {
+                      const isGuest = msg.isIncoming
+                      const isAuto =
+                        msg.sentBy === "Auto-reply" ||
+                        msg.sentBy === "Arbio (automatic message)" ||
+                        msg.sentBy === "Arbio AI Concierge"
+                      return (
+                        <div
+                          key={msg.id}
+                          className={cn(
+                            "flex flex-col gap-1",
+                            isGuest ? "items-start" : "items-end"
+                          )}
+                        >
+                          <div className="flex items-center gap-1.5 px-1 text-[11px] text-faint">
+                            <span className="font-medium text-muted-foreground">
+                              {isGuest ? linkedConversation.recipientName : (msg.sentBy ?? "Arbio")}
+                            </span>
+                            {isAuto && (
+                              <span className="rounded-sm bg-chip px-1 font-mono text-[9.5px] uppercase">
+                                auto
+                              </span>
+                            )}
+                            <span className="font-mono tabular-nums">
+                              {formatTimeShort(msg.sentAt)}
+                            </span>
+                          </div>
+                          <div
+                            className={cn(
+                              "max-w-[88%] rounded-xl px-3.5 py-2.5 text-sm leading-relaxed text-pretty",
+                              isGuest
+                                ? "bg-background text-foreground"
+                                : isAuto
+                                  ? "bg-chip text-foreground"
+                                  : "bg-primary text-primary-foreground"
+                            )}
+                          >
+                            {msg.body}
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+
+                  {/* Clean Guest Composer */}
+                  <form
+                    onSubmit={handleSendGuestReply}
+                    className="shrink-0 space-y-2.5 border-t border-border/70 bg-panel px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-5"
+                  >
+                    <Textarea
+                      value={guestReplyDraft}
+                      onChange={(e) => setGuestReplyDraft(e.target.value)}
+                      rows={3}
+                      placeholder={`Reply to ${linkedConversation.recipientName}…`}
+                      aria-label="Reply to guest"
+                      enterKeyHint="send"
+                      className="min-h-16 resize-none rounded-lg bg-background text-base sm:text-sm"
+                    />
+                    <div className="flex items-center justify-between gap-2">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setGuestReplyDraft(activeCase.aiDraftReply)}
+                        className="text-muted-foreground hover:text-title"
+                      >
+                        <SparklesIcon className="size-3.5 shrink-0" />
+                        <span>Insert AI Draft</span>
+                      </Button>
+
+                      <Button
+                        type="submit"
+                        variant={guestReplyDraft.trim() ? "brand" : "tactile-soft"}
+                        size="sm"
+                        disabled={!guestReplyDraft.trim()}
+                      >
+                        <SendIcon className="size-3.5 shrink-0" />
+                        <span>Send</span>
+                      </Button>
+                    </div>
+                  </form>
+                </>
+              ) : (
+                <div className="flex flex-1 flex-col items-center justify-center gap-2.5 p-8 text-center">
+                  <MailIcon className="size-5 text-faint" />
+                  <p className="text-sm font-medium text-title">No guest messages yet</p>
+                  <p className="max-w-xs text-xs text-pretty text-muted-foreground">
+                    Switch to the AI Agent to investigate or draft proactive outreach.
+                  </p>
+                  <Button
+                    type="button"
+                    variant="tactile-soft"
+                    size="sm"
+                    onClick={() => {
+                      setRightPane("agent")
+                      setMobilePane("agent")
+                    }}
+                  >
+                    <SparklesIcon className="size-3.5 shrink-0" />
+                    Open AI Agent
+                  </Button>
+                </div>
+              )}
+            </div>
+
+            {/* AI Agent View (100% full height, with pinned latest guest message bar!) */}
+            <div
+              className={cn(
+                "min-h-0 flex-1 flex-col overflow-hidden",
+                mobilePane === "agent" ? "flex" : "hidden",
+                rightPane === "agent" ? "lg:flex" : "lg:hidden"
+              )}
+            >
+              <TaskAiChat
+                activeCase={activeCase}
+                conversation={linkedConversation}
+                messagesByCase={messagesByCase}
+                onUpdateMessages={handleUpdateMessages}
+                executedActionIds={executedActionIds}
+                onMarkActionExecuted={handleMarkActionExecuted}
+                onLoadDraftToGuest={handleLoadDraftToGuest}
+                onSwitchToGuest={() => {
+                  setRightPane("guest")
+                  setMobilePane("guest")
+                }}
+              />
+            </div>
+          </aside>
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}

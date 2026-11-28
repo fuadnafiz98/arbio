@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <title>Arbio — Operations & Guest Experience</title>
+    <!-- Toolbar tint before the app loads; ThemeProvider keeps it in sync after. Values are --sidebar. -->
+    <meta name="theme-color" content="#f3f3f3" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#121212" media="(prefers-color-scheme: dark)" />
+    <script>
+      // Apply the saved theme before first paint, so neither the page nor the toolbar flashes light.
+      try {
+        var t = localStorage.getItem("theme")
+        var dark = t === "dark" || ((t === null || t === "system") && matchMedia("(prefers-color-scheme: dark)").matches)
+        document.documentElement.classList.add(dark ? "dark" : "light")
+        if (t === "dark" || t === "light") {
+          var metas = document.querySelectorAll('meta[name="theme-color"]')
+          metas[1].remove()
+          metas[0].removeAttribute("media")
+          metas[0].content = dark ? "#121212" : "#f3f3f3"
+        }
+      } catch (e) {}
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

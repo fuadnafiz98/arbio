@@ -1,0 +1,1684 @@
+import * as React from "react"
+import {
+  Attachment,
+  AttachmentAction,
+  AttachmentActions,
+  AttachmentContent,
+  AttachmentDescription,
+  AttachmentGroup,
+  AttachmentMedia,
+  AttachmentTitle,
+  AttachmentTrigger,
+} from "@workspace/ui/components/attachment"
+import { Avatar, AvatarFallback, AvatarImage } from "@workspace/ui/components/avatar"
+import { Badge } from "@workspace/ui/components/badge"
+import { Bubble, BubbleContent } from "@workspace/ui/components/bubble"
+import { Button } from "@workspace/ui/components/button"
+import { Dialog, DialogContent, DialogTitle } from "@workspace/ui/components/dialog"
+import {
+  ArrowLeftIcon,
+  ArrowUpIcon,
+  AudioWaveIcon,
+  BadgeCheckIcon,
+  BoltIcon,
+  CheckIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  CopyIcon,
+  EyeIcon,
+  HouseIcon,
+  ImageIcon,
+  MicIcon,
+  PhoneIcon,
+  SearchIcon,
+  Settings2Icon,
+  SparklesIcon,
+  XIcon,
+} from "@workspace/ui/components/icons"
+import { Logo } from "@workspace/ui/components/logo"
+import { Marker, MarkerContent } from "@workspace/ui/components/marker"
+import {
+  Message,
+  MessageAvatar,
+  MessageContent,
+  MessageFooter,
+  MessageHeader,
+} from "@workspace/ui/components/message"
+import {
+  MessageScroller,
+  MessageScrollerButton,
+  MessageScrollerContent,
+  MessageScrollerItem,
+  MessageScrollerProvider,
+  MessageScrollerViewport,
+} from "@workspace/ui/components/message-scroller"
+import { Shdr21 } from "@workspace/ui/components/shdr-21"
+import { Spinner } from "@workspace/ui/components/spinner"
+import {
+  Trace,
+  TraceCollapsible,
+  TraceCollapsibleContent,
+  TraceCollapsibleTrigger,
+  TraceDescription,
+  TraceIcon,
+  TraceLine,
+  TraceTitle,
+} from "@workspace/ui/components/trace"
+import {
+  Drawer,
+  DrawerContent,
+  DrawerHeader,
+  DrawerTitle,
+} from "@workspace/ui/components/drawer"
+import { toast } from "@workspace/ui/components/toast"
+import { cn } from "@workspace/ui/lib/utils"
+
+import type {
+  AccessCode,
+  AgentActivityStep,
+  AgentRunState,
+  ArbioUnit,
+  CallKind,
+  CaseRecord,
+  ChatMessage,
+  Conversation,
+  Reservation,
+  SmartLockDevice,
+} from "@/data/types"
+import {
+  resolveMediaUrl,
+  type UnlockResponse,
+  type VoiceNoteResponse,
+} from "@/lib/api-client"
+import {
+  ARBIO_ORB_COLORS,
+  ARBIO_ORB_PARAMS,
+  formatChannelName,
+  formatConfirmationCode,
+  formatDateRange,
+  formatDayDivider,
+  formatGuestCount,
+  formatListTimestamp,
+  formatMessageTime,
+  formatNumber,
+  formatWeekdayDate,
+  getHostInfo,
+  getInitials,
+  getUnitPhotos,
+  QUICK_MESSAGE_PROMPTS,
+} from "./guest-helpers"
+
+export interface ThreadEntry {
+  reservation: Reservation
+  unit: ArbioUnit
+  conversation?: Conversation
+  isPast: boolean
+}
+
+interface GuestMessagesProps {
+  threads: ThreadEntry[]
+  selectedReservationId: string
+  onSelectReservation: (reservationId: string) => void
+  accessCodes: AccessCode[]
+  smartLocks: SmartLockDevice[]
+  cases: CaseRecord[]
+  backendConnected?: boolean
+  agentRun?: AgentRunState
+  onSendMessage: (reservationId: string, body: string, files?: File[]) => void | Promise<void>
+  onSendVoiceNote?: (
+    reservationId: string,
+    audioBlob: Blob,
+    options?: { filename?: string; wantAudioReply?: boolean; transcriptHint?: string }
+  ) => Promise<VoiceNoteResponse | null>
+  onMarkRead: (conversationId: string) => void
+  onRemoteUnlock: (lockId: string) => { ok: boolean; message: string }
+  onRemoteUnlockAsync?: (
+    lockId: string,
+    context?: { reservationId?: string; caseId?: string; actor?: string }
+  ) => Promise<UnlockResponse>
+  onGrantConsent?: (
+    caseId: string,
+    payload: {
+      reservationResourceId: string
+      kind: "entry" | "move" | "fallback_booking" | "contact"
+      termsSummary: string
+      attendedOnly?: boolean
+    }
+  ) => Promise<boolean>
+  onOpenVoice: (reservationId: string, kind?: CallKind) => void
+  onOpenCall: (reservationId: string) => void
+  draft: string
+  onDraftChange: (value: string) => void
+}
+
+interface PendingPhoto {
+  id: string
+  name: string
+  url: string
+  file?: File
+}
+
+export function GuestMessages({
+  threads,
+  selectedReservationId,
+  onSelectReservation,
+  accessCodes,
+  smartLocks,
+  cases,
+  backendConnected = false,
+  agentRun,
+  onSendMessage,
+  onSendVoiceNote,
+  onMarkRead,
+  onRemoteUnlock,
+  onRemoteUnlockAsync,
+  onGrantConsent,
+  onOpenVoice,
+  onOpenCall,
+  draft,
+  onDraftChange,
+}: GuestMessagesProps) {
+  const [filter, setFilter] = React.useState<"all" | "unread">("all")
+  const [searchOpen, setSearchOpen] = React.useState(false)
+  const [searchQuery, setSearchQuery] = React.useState("")
+  const [showPast, setShowPast] = React.useState(false)
+  const [showReservationPanel, setShowReservationPanel] = React.useState(true)
+  const [mobileSheetOpen, setMobileSheetOpen] = React.useState(false)
+  const [mobileView, setMobileView] = React.useState<"list" | "thread">("thread")
+  const [photoState, setPhotoState] = React.useState<{ rsvId: string; index: number }>({
+    rsvId: selectedReservationId,
+    index: 0,
+  })
+  const [copiedCode, setCopiedCode] = React.useState(false)
+  const [unlockState, setUnlockState] = React.useState<{
+    rsvId: string
+    message: string
+  } | null>(null)
+  const [pendingPhotos, setPendingPhotos] = React.useState<PendingPhoto[]>([])
+  const [sentPhotos, setSentPhotos] = React.useState<Record<string, PendingPhoto[]>>({})
+  const [isDraggingFiles, setIsDraggingFiles] = React.useState(false)
+  const [lightboxPhoto, setLightboxPhoto] = React.useState<PendingPhoto | null>(null)
+  const [sending, setSending] = React.useState(false)
+  const [recordingVoice, setRecordingVoice] = React.useState(false)
+  const [recordSeconds, setRecordSeconds] = React.useState(0)
+  const [consentSubmitted, setConsentSubmitted] = React.useState(false)
+  const fileInputRef = React.useRef<HTMLInputElement>(null)
+  const audioUploadRef = React.useRef<HTMLInputElement>(null)
+  const mediaRecorderRef = React.useRef<MediaRecorder | null>(null)
+  const recordedChunksRef = React.useRef<Blob[]>([])
+  const carouselRef = React.useRef<HTMLDivElement>(null)
+  const threadSectionRef = React.useRef<HTMLElement>(null)
+  const swipeGestureRef = React.useRef<{
+    pointerId: number
+    startX: number
+    startY: number
+    startTime: number
+    lastX: number
+    active: boolean
+  } | null>(null)
+
+  const photoIndex = photoState.rsvId === selectedReservationId ? photoState.index : 0
+  const unlockNote = unlockState?.rsvId === selectedReservationId ? unlockState.message : null
+
+  const selectedThread =
+    threads.find((t) => t.reservation.resourceId === selectedReservationId) ?? threads[0]
+
+  const activeReservation = selectedThread?.reservation
+  const activeUnit = selectedThread?.unit
+  const activeConversation = selectedThread?.conversation
+
+  const activeCode = accessCodes.find(
+    (c) => c.reservationResourceId === activeReservation?.resourceId && c.status !== "expired"
+  )
+  const activeLock = smartLocks.find(
+    (l) => activeUnit?.lockIds.includes(l.resourceId) && l.provider === "vendor_b"
+  )
+  const activeCase = cases.find(
+    (c) =>
+      activeReservation &&
+      (c.reservationResourceIds.includes(activeReservation.resourceId) ||
+        (activeReservation.lifecycleState === "during_stay" &&
+          activeUnit &&
+          c.unitResourceIds.includes(activeUnit.resourceId)))
+  )
+
+  const isAgentWorking = Boolean(agentRun?.active) || sending
+  const liveSteps: AgentActivityStep[] = React.useMemo(() => {
+    if (agentRun?.steps && agentRun.steps.length > 0) return agentRun.steps
+    if (sending) {
+      return [
+        {
+          stepId: "intake_score",
+          phase: "intake",
+          label: "Reviewing stay details & intent",
+          status: "running",
+        },
+      ]
+    }
+    return []
+  }, [agentRun?.steps, sending])
+
+  const filteredActiveThreads = React.useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    return threads.filter((t) => {
+      if (t.isPast) return false
+      if (filter === "unread" && !t.conversation?.hasUnreadMessages) return false
+      if (!q) return true
+      return (
+        t.unit.name.toLowerCase().includes(q) ||
+        t.unit.city.toLowerCase().includes(q) ||
+        (t.conversation?.messages.some((m) => m.body.toLowerCase().includes(q)) ?? false)
+      )
+    })
+  }, [threads, filter, searchQuery])
+
+  const pastThreads = React.useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    return threads.filter((t) => {
+      if (!t.isPast) return false
+      if (!q) return true
+      return t.unit.name.toLowerCase().includes(q) || t.unit.city.toLowerCase().includes(q)
+    })
+  }, [threads, searchQuery])
+
+  const unreadCount = threads.filter((t) => !t.isPast && t.conversation?.hasUnreadMessages).length
+
+  const handleSelectThread = (entry: ThreadEntry) => {
+    onSelectReservation(entry.reservation.resourceId)
+    if (entry.conversation?.hasUnreadMessages) {
+      onMarkRead(entry.conversation.id)
+    }
+    setMobileView("thread")
+  }
+
+  const addImageFiles = React.useCallback((files: FileList | File[]) => {
+    const valid = Array.from(files).filter((f) => f.type.startsWith("image/"))
+    if (valid.length === 0) {
+      toast.add({
+        title: "Only image files are supported",
+        description: "Please choose a JPG, PNG, or WebP photo.",
+        type: "warning",
+      })
+      return
+    }
+
+    for (const file of valid.slice(0, 6)) {
+      const reader = new FileReader()
+      reader.onload = () => {
+        if (typeof reader.result !== "string") return
+        setPendingPhotos((prev) => [
+          ...prev.slice(0, 5),
+          {
+            id: `photo-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            name: file.name,
+            url: reader.result as string,
+            file,
+          },
+        ])
+      }
+      reader.readAsDataURL(file)
+    }
+  }, [])
+
+  const handleSubmit = async (e?: React.FormEvent) => {
+    e?.preventDefault()
+    if (!activeReservation || sending) return
+    const trimmed = draft.trim()
+    if (!trimmed && pendingPhotos.length === 0) return
+
+    const outgoingText =
+      trimmed ||
+      (pendingPhotos.length === 1
+        ? "Sent a photo"
+        : `Sent ${pendingPhotos.length} photos`)
+
+    const filesToSend = pendingPhotos
+      .map((p) => p.file)
+      .filter((f): f is File => Boolean(f))
+
+    if (pendingPhotos.length > 0 && !backendConnected) {
+      const nextGuestIndex =
+        activeConversation?.messages.filter((m) => m.isIncoming).length ?? 0
+      const key = `${activeReservation.resourceId}:${nextGuestIndex}`
+      const attached = [...pendingPhotos]
+      setSentPhotos((prev) => ({ ...prev, [key]: attached }))
+    }
+
+    setPendingPhotos([])
+    onDraftChange("")
+    setSending(true)
+    try {
+      await onSendMessage(
+        activeReservation.resourceId,
+        outgoingText,
+        filesToSend.length > 0 ? filesToSend : undefined
+      )
+    } finally {
+      setSending(false)
+    }
+  }
+
+  React.useEffect(() => {
+    if (!recordingVoice) return
+    const timer = window.setInterval(() => setRecordSeconds((s) => s + 1), 1000)
+    return () => window.clearInterval(timer)
+  }, [recordingVoice])
+
+  const dispatchVoiceNoteBlob = React.useCallback(
+    async (blob: Blob, filename?: string) => {
+      if (!activeReservation || !onSendVoiceNote) return
+      setSending(true)
+      try {
+        const res = await onSendVoiceNote(activeReservation.resourceId, blob, {
+          filename,
+          wantAudioReply: true,
+        })
+        if (res?.aiAudioUrl) {
+          const url = resolveMediaUrl(res.aiAudioUrl)
+          if (url) {
+            const audio = new Audio(url)
+            void audio.play().catch(() => {})
+          }
+        }
+      } finally {
+        setSending(false)
+      }
+    },
+    [activeReservation, onSendVoiceNote]
+  )
+
+  const handleToggleVoiceRecord = async () => {
+    if (recordingVoice) {
+      mediaRecorderRef.current?.stop()
+      setRecordingVoice(false)
+      setRecordSeconds(0)
+      return
+    }
+    try {
+      if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+        audioUploadRef.current?.click()
+        return
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const recorder = new MediaRecorder(stream)
+      recordedChunksRef.current = []
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) recordedChunksRef.current.push(ev.data)
+      }
+      recorder.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop())
+        const blob = new Blob(recordedChunksRef.current, {
+          type: recorder.mimeType || "audio/webm",
+        })
+        if (blob.size > 0) {
+          void dispatchVoiceNoteBlob(blob, "voice-note.webm")
+        }
+      }
+      mediaRecorderRef.current = recorder
+      recorder.start()
+      setRecordSeconds(0)
+      setRecordingVoice(true)
+    } catch {
+      audioUploadRef.current?.click()
+    }
+  }
+
+  const handleAudioUploadChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (file) {
+      void dispatchVoiceNoteBlob(file, file.name)
+    }
+    e.target.value = ""
+  }
+
+  const handleTriggerUpload = () => {
+    fileInputRef.current?.click()
+  }
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files && e.target.files.length > 0) {
+      addImageFiles(e.target.files)
+    }
+    e.target.value = ""
+  }
+
+  const handleRemovePendingPhoto = (id: string) => {
+    setPendingPhotos((prev) => prev.filter((p) => p.id !== id))
+  }
+
+  const handleCopyCode = () => {
+    if (!activeCode || activeCode.code.startsWith("vault:")) return
+    void navigator.clipboard?.writeText(activeCode.code)
+    setCopiedCode(true)
+    toast.add({
+      title: "Door code copied",
+      description: `Code ${activeCode.code} ready to enter on the keypad.`,
+    })
+    setTimeout(() => setCopiedCode(false), 1800)
+  }
+
+  const handleUnlock = async () => {
+    if (!activeLock || !activeReservation) return
+    if (onRemoteUnlockAsync) {
+      const result = await onRemoteUnlockAsync(activeLock.resourceId, {
+        reservationId: activeReservation.resourceId,
+        caseId: activeCase?.id,
+        actor: "guest",
+      })
+      setUnlockState({ rsvId: activeReservation.resourceId, message: result.message })
+      return
+    }
+    const result = onRemoteUnlock(activeLock.resourceId)
+    setUnlockState({ rsvId: activeReservation.resourceId, message: result.message })
+  }
+
+  const handleGrantConsent = async () => {
+    if (!activeCase || !activeReservation || !onGrantConsent) return
+    const ok = await onGrantConsent(activeCase.id, {
+      reservationResourceId: activeReservation.resourceId,
+      kind: "entry",
+      termsSummary: `Guest approved technician entry for ${activeUnit?.name ?? "apartment"}`,
+      attendedOnly: false,
+    })
+    if (ok) setConsentSubmitted(true)
+  }
+
+  const groupedMessages = React.useMemo(() => {
+    const groups: { day: string; messages: ChatMessage[] }[] = []
+    for (const msg of activeConversation?.messages ?? []) {
+      const day = formatDayDivider(msg.sentAt)
+      const last = groups[groups.length - 1]
+      if (!last || last.day !== day) {
+        groups.push({ day, messages: [msg] })
+      } else {
+        last.messages.push(msg)
+      }
+    }
+    return groups
+  }, [activeConversation?.messages])
+
+  const guestMessageIndexById = React.useMemo(() => {
+    const map = new Map<string, number>()
+    let count = 0
+    for (const msg of activeConversation?.messages ?? []) {
+      if (msg.isIncoming) {
+        map.set(msg.id, count)
+        count += 1
+      }
+    }
+    return map
+  }, [activeConversation?.messages])
+
+  const lastOutgoingId = React.useMemo(() => {
+    const msgs = activeConversation?.messages ?? []
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i]?.isIncoming) return msgs[i]?.id
+    }
+    return null
+  }, [activeConversation?.messages])
+
+  if (!activeReservation || !activeUnit) return null
+
+  const host = getHostInfo(activeUnit.city)
+  const photos = getUnitPhotos(activeUnit.resourceId)
+
+  const scrollToPhoto = (index: number) => {
+    setPhotoState({ rsvId: activeReservation.resourceId, index })
+    const el = carouselRef.current
+    if (el) {
+      el.scrollTo({ left: index * el.clientWidth, behavior: "smooth" })
+    }
+  }
+
+  // Mobile left-edge swipe back to conversation list (1:1 DOM transform tracking, zero React state per move)
+  const handleThreadPointerDown = (e: React.PointerEvent<HTMLElement>) => {
+    if (e.pointerType === "mouse" || window.innerWidth >= 1024) return
+    if (e.clientX > 28) return
+    swipeGestureRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startTime: performance.now(),
+      lastX: e.clientX,
+      active: false,
+    }
+  }
+
+  const handleThreadPointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    const g = swipeGestureRef.current
+    if (!g || g.pointerId !== e.pointerId) return
+    const dx = e.clientX - g.startX
+    const dy = e.clientY - g.startY
+    if (!g.active) {
+      if (Math.abs(dy) > Math.abs(dx) && Math.abs(dy) > 10) {
+        swipeGestureRef.current = null
+        return
+      }
+      if (dx > 10) {
+        g.active = true
+      } else {
+        return
+      }
+    }
+    g.lastX = e.clientX
+    const clamped = Math.max(0, dx)
+    const section = threadSectionRef.current
+    if (section) {
+      section.style.transition = "none"
+      section.style.transform = `translate3d(${clamped}px, 0, 0)`
+    }
+  }
+
+  const handleThreadPointerEnd = (e: React.PointerEvent<HTMLElement>) => {
+    const g = swipeGestureRef.current
+    if (!g || g.pointerId !== e.pointerId) return
+    swipeGestureRef.current = null
+    const section = threadSectionRef.current
+    if (!g.active || !section) return
+
+    const dx = Math.max(0, e.clientX - g.startX)
+    const dt = Math.max(16, performance.now() - g.startTime)
+    const velocity = dx / dt // px/ms
+    const shouldGoBack = dx > 72 || velocity > 0.45
+
+    if (shouldGoBack) {
+      section.style.transition = ""
+      section.style.transform = ""
+      setMobileView("list")
+    } else {
+      section.style.transition = "transform 220ms cubic-bezier(0.23, 1, 0.32, 1)"
+      section.style.transform = "translate3d(0, 0, 0)"
+      window.setTimeout(() => {
+        if (threadSectionRef.current) {
+          threadSectionRef.current.style.transition = ""
+          threadSectionRef.current.style.transform = ""
+        }
+      }, 240)
+    }
+  }
+
+  const reservationPanelBody = (
+    <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-5 py-4 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
+      {/* Native horizontal touch-swipeable photo carousel (scroll-snap) */}
+      <div className="relative aspect-[16/10] w-full overflow-hidden rounded-xl bg-panel">
+        <div
+          ref={carouselRef}
+          onScroll={(e) => {
+            const el = e.currentTarget
+            if (el.clientWidth <= 0) return
+            const nextIdx = Math.round(el.scrollLeft / el.clientWidth)
+            if (nextIdx !== photoIndex && nextIdx >= 0 && nextIdx < photos.length) {
+              setPhotoState({ rsvId: activeReservation.resourceId, index: nextIdx })
+            }
+          }}
+          className="flex size-full snap-x snap-mandatory overflow-x-auto overscroll-x-contain touch-pan-x [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
+          {photos.map((src, idx) => (
+            <img
+              key={`${src}-${idx}`}
+              src={src}
+              alt=""
+              className="size-full shrink-0 snap-center object-cover outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10"
+            />
+          ))}
+        </div>
+        {photos.length > 1 && (
+          <>
+            <button
+              type="button"
+              aria-label="Previous photo"
+              onClick={() => scrollToPhoto((photoIndex - 1 + photos.length) % photos.length)}
+              className="absolute top-1/2 left-2.5 flex size-7 -translate-y-1/2 items-center justify-center rounded-full bg-background/90 text-title shadow-float ring-1 ring-black/10 transition-transform duration-100 ease-out hover:bg-background active:scale-95 dark:shadow-none"
+            >
+              <span
+                className="pointer-fine:hidden absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2"
+                aria-hidden="true"
+              />
+              <ChevronLeftIcon className="size-3.5 shrink-0" />
+            </button>
+            <button
+              type="button"
+              aria-label="Next photo"
+              onClick={() => scrollToPhoto((photoIndex + 1) % photos.length)}
+              className="absolute top-1/2 right-2.5 flex size-7 -translate-y-1/2 items-center justify-center rounded-full bg-background/90 text-title shadow-float ring-1 ring-black/10 transition-transform duration-100 ease-out hover:bg-background active:scale-95 dark:shadow-none"
+            >
+              <span
+                className="pointer-fine:hidden absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2"
+                aria-hidden="true"
+              />
+              <ChevronRightIcon className="size-3.5 shrink-0" />
+            </button>
+            <div className="pointer-events-none absolute inset-x-0 bottom-2.5 flex items-center justify-center gap-1.5">
+              {photos.map((src, idx) => (
+                <span
+                  key={`${src}-${idx}`}
+                  className={cn(
+                    "size-1.5 rounded-full transition-colors duration-150",
+                    idx === photoIndex % photos.length ? "bg-white" : "bg-white/50"
+                  )}
+                />
+              ))}
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* Apartment Title + Host avatar & Arbio A mark */}
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 space-y-0.5">
+          <h3
+            dir="auto"
+            className="text-xl font-semibold tracking-tight text-title [overflow-wrap:anywhere]"
+          >
+            {activeUnit.name}
+          </h3>
+          <p className="text-base text-muted-foreground sm:text-sm">
+            Hosted by {host.leadName} · {host.shortHost}
+          </p>
+        </div>
+        <div className="flex shrink-0 items-center -space-x-2">
+          <Avatar className="size-8 rounded-full ring-2 ring-background outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10">
+            <AvatarImage src={host.avatarUrl} alt="" />
+            <AvatarFallback className="bg-panel text-xs font-medium text-title">
+              {host.initials}
+            </AvatarFallback>
+          </Avatar>
+          <div className="flex size-8 items-center justify-center rounded-full bg-brand text-brand-foreground ring-2 ring-background outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10">
+            <Logo className="size-3.5" />
+          </div>
+        </div>
+      </div>
+
+      {/* Quick Voice, AI Video & Call actions */}
+      <div className="grid grid-cols-3 gap-2">
+        <Button
+          type="button"
+          variant="tactile-soft"
+          size="sm"
+          onClick={() => {
+            setMobileSheetOpen(false)
+            onOpenVoice(activeReservation.resourceId, "ai_voice")
+          }}
+          className="h-10 justify-center rounded-lg px-2 text-xs transition-transform duration-100 ease-out active:scale-[0.98] sm:h-8"
+        >
+          <AudioWaveIcon className="size-3.5 shrink-0" />
+          AI Voice
+        </Button>
+        <Button
+          type="button"
+          variant="tactile-soft"
+          size="sm"
+          onClick={() => {
+            setMobileSheetOpen(false)
+            onOpenVoice(activeReservation.resourceId, "ai_video")
+          }}
+          className="h-10 justify-center rounded-lg px-2 text-xs transition-transform duration-100 ease-out active:scale-[0.98] sm:h-8"
+        >
+          <EyeIcon className="size-3.5 shrink-0" />
+          AI Video
+        </Button>
+        <Button
+          type="button"
+          variant="tactile-soft"
+          size="sm"
+          onClick={() => {
+            setMobileSheetOpen(false)
+            onOpenCall(activeReservation.resourceId)
+          }}
+          className="h-10 justify-center rounded-lg px-2 text-xs transition-transform duration-100 ease-out active:scale-[0.98] sm:h-8"
+        >
+          <PhoneIcon className="size-3.5 shrink-0" />
+          Call host
+        </Button>
+      </div>
+
+      {/* Check-in / Checkout box */}
+      <div className="grid grid-cols-2 divide-x divide-border/70 rounded-xl bg-panel p-3.5 dark:inset-ring dark:inset-ring-white/5">
+        <div className="min-w-0 space-y-0.5 pr-3">
+          <p className="text-xs font-medium text-title">Check-in</p>
+          <p className="text-sm text-foreground tabular-nums">
+            {formatWeekdayDate(activeReservation.arrivalDate)}
+          </p>
+          <p className="text-xs text-muted-foreground tabular-nums">
+            {activeReservation.checkInTime}
+          </p>
+        </div>
+        <div className="min-w-0 space-y-0.5 pl-3">
+          <p className="text-xs font-medium text-title">Checkout</p>
+          <p className="text-sm text-foreground tabular-nums">
+            {formatWeekdayDate(activeReservation.departureDate)}
+          </p>
+          <p className="text-xs text-muted-foreground tabular-nums">
+            {activeReservation.checkOutTime}
+          </p>
+        </div>
+      </div>
+
+      {/* Your place row */}
+      {(activeUnit.locationInBuilding || activeUnit.headline) && (
+        <div className="flex items-start gap-3 border-b border-border/70 pb-5">
+          <div className="flex h-lh shrink-0 items-center text-base sm:text-sm">
+            <HouseIcon className="size-4 shrink-0 text-title" />
+          </div>
+          <div className="min-w-0 space-y-0.5">
+            <p className="text-base font-medium text-title sm:text-sm">Your place</p>
+            <p
+              dir="auto"
+              className="text-sm text-pretty text-muted-foreground [overflow-wrap:anywhere] sm:text-xs"
+            >
+              {activeUnit.locationInBuilding || activeUnit.headline}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Door Access quick block */}
+      <div className="space-y-2.5 border-b border-border/70 pb-5">
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-base font-medium text-title sm:text-sm">Door access</p>
+          {activeCode && !activeCode.code.startsWith("vault:") && (
+            <button
+              type="button"
+              onClick={handleCopyCode}
+              className="relative inline-flex items-center gap-1 rounded-md px-2 py-1 text-sm font-medium text-muted-foreground transition-colors duration-100 ease-out hover:bg-panel hover:text-title active:bg-panel sm:text-xs"
+            >
+              <span
+                className="pointer-fine:hidden absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2"
+                aria-hidden="true"
+              />
+              {copiedCode ? (
+                <CheckIcon className="size-3.5 shrink-0" />
+              ) : (
+                <CopyIcon className="size-3.5 shrink-0" />
+              )}
+              {copiedCode ? "Copied" : "Copy"}
+            </button>
+          )}
+        </div>
+        <div className="flex items-center justify-between gap-2 rounded-xl bg-panel px-3.5 py-2.5 dark:inset-ring dark:inset-ring-white/5">
+          <p className="min-w-0 truncate font-mono text-sm font-semibold tracking-wide text-title tabular-nums">
+            {activeCode
+              ? activeCode.code.startsWith("vault:")
+                ? "Vault-protected · Active"
+                : activeCode.code
+              : "Sent 48h prior"}
+          </p>
+          {activeLock && activeCode && (
+            <Button
+              type="button"
+              variant="tactile-soft"
+              size="xs"
+              onClick={() => void handleUnlock()}
+              className="shrink-0 transition-transform duration-100 ease-out active:scale-95"
+            >
+              <BoltIcon className="size-3 shrink-0" />
+              Unlock
+            </Button>
+          )}
+        </div>
+        {unlockNote && <p className="text-xs text-pretty text-muted-foreground">{unlockNote}</p>}
+      </div>
+
+      {/* Structured Guest Consent action (Hard Rule 2 / HR6) */}
+      {activeCase && onGrantConsent && (
+        <div className="space-y-2 border-b border-border/70 pb-5">
+          <p className="text-base font-medium text-title sm:text-sm">Technician entry consent</p>
+          <p className="text-xs text-pretty text-muted-foreground">
+            {activeCase.guestFacingStatus}
+          </p>
+          <Button
+            type="button"
+            variant={consentSubmitted ? "secondary" : "brand"}
+            size="sm"
+            disabled={consentSubmitted}
+            onClick={() => void handleGrantConsent()}
+            className="w-full justify-center"
+          >
+            <BadgeCheckIcon className="size-4 shrink-0" />
+            {consentSubmitted ? "Entry consent recorded" : "Approve technician entry"}
+          </Button>
+        </div>
+      )}
+
+      {/* Reservation details <dl> */}
+      <div className="space-y-4">
+        <h4 className="text-sm font-semibold text-title">Reservation details</h4>
+        <dl className="space-y-3.5 text-sm">
+          <div className="space-y-0.5">
+            <dt className="font-medium text-title">Who&apos;s coming</dt>
+            <dd className="text-muted-foreground">{formatGuestCount(activeReservation)}</dd>
+          </div>
+          <div className="space-y-0.5">
+            <dt className="font-medium text-title">Confirmation code</dt>
+            <dd className="font-mono text-muted-foreground tabular-nums">
+              {formatConfirmationCode(activeReservation.resourceId)}
+            </dd>
+          </div>
+          <div className="space-y-0.5">
+            <dt className="font-medium text-title">Booking channel</dt>
+            <dd className="text-muted-foreground">
+              {formatChannelName(activeReservation.channelName)}
+            </dd>
+          </div>
+          {activeCase && (
+            <div className="space-y-1">
+              <dt className="font-medium text-title">Active support status</dt>
+              <dd className="text-pretty text-muted-foreground">{activeCase.guestFacingStatus}</dd>
+            </div>
+          )}
+        </dl>
+      </div>
+    </div>
+  )
+
+  return (
+    <div className="flex min-h-0 flex-1 overflow-hidden bg-background">
+      {/* LEFT COLUMN: Single-user messages list */}
+      <aside
+        aria-label="Conversations"
+        className={cn(
+          "flex min-h-0 w-full shrink-0 flex-col border-r border-border/70 bg-background lg:w-80 xl:w-[336px]",
+          mobileView === "thread" && "max-lg:hidden"
+        )}
+      >
+        <div className="shrink-0 space-y-3 px-4 pt-4 pb-3">
+          <div className="flex items-center justify-between gap-2">
+            <h1 className="text-xl font-semibold tracking-tight text-title">Messages</h1>
+            <div className="flex items-center gap-1">
+              <Button
+                type="button"
+                variant={searchOpen ? "secondary" : "ghost"}
+                size="icon-sm"
+                aria-label="Search messages"
+                onClick={() => {
+                  setSearchOpen((prev) => !prev)
+                  if (searchOpen) setSearchQuery("")
+                }}
+                className="relative rounded-full"
+              >
+                <span
+                  className="pointer-fine:hidden absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2"
+                  aria-hidden="true"
+                />
+                <SearchIcon className="size-4 shrink-0" />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Toggle unread filter"
+                onClick={() => setFilter((f) => (f === "all" ? "unread" : "all"))}
+                className="relative rounded-full"
+              >
+                <span
+                  className="pointer-fine:hidden absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2"
+                  aria-hidden="true"
+                />
+                <Settings2Icon className="size-4 shrink-0" />
+              </Button>
+            </div>
+          </div>
+
+          {searchOpen && (
+            <input
+              type="search"
+              name="message-search"
+              aria-label="Search conversations"
+              enterKeyHint="search"
+              autoComplete="off"
+              autoCorrect="off"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search stays or messages…"
+              className="w-full rounded-xl border border-border bg-panel px-3 py-2 text-base text-foreground placeholder:text-faint outline-none focus:border-ring sm:text-sm"
+            />
+          )}
+
+          {/* Airbnb-style filter pills */}
+          <div className="flex items-center gap-2" role="tablist" aria-label="Message filter">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={filter === "all"}
+              onClick={() => setFilter("all")}
+              className={cn(
+                "rounded-full px-3.5 py-1.5 text-sm font-medium transition-transform duration-100 ease-out active:scale-[0.97] sm:text-xs",
+                filter === "all"
+                  ? "bg-primary text-primary-foreground"
+                  : "bg-panel text-muted-foreground hover:text-title"
+              )}
+            >
+              All
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={filter === "unread"}
+              onClick={() => setFilter("unread")}
+              className={cn(
+                "rounded-full px-3.5 py-1.5 text-sm font-medium tabular-nums transition-transform duration-100 ease-out active:scale-[0.97] sm:text-xs",
+                filter === "unread"
+                  ? "bg-primary text-primary-foreground"
+                  : "bg-panel text-muted-foreground hover:text-title"
+              )}
+            >
+              Unread{unreadCount > 0 ? ` (${formatNumber(unreadCount)})` : ""}
+            </button>
+          </div>
+        </div>
+
+        {/* Thread list */}
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-[max(1rem,env(safe-area-inset-bottom))]">
+          {filteredActiveThreads.length === 0 ? (
+            <div className="px-4 py-8 text-center">
+              <p className="text-sm text-muted-foreground">No matching conversations.</p>
+            </div>
+          ) : (
+            <ul role="list" className="space-y-1">
+              {filteredActiveThreads.map((entry) => {
+                const isSelected = entry.reservation.resourceId === activeReservation.resourceId
+                const lastMsg =
+                  entry.conversation?.messages[entry.conversation.messages.length - 1]
+                const unread = Boolean(entry.conversation?.hasUnreadMessages)
+
+                return (
+                  <li key={entry.reservation.resourceId}>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectThread(entry)}
+                      className={cn(
+                        "flex w-full items-start gap-3 rounded-xl px-3 py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/30",
+                        isSelected ? "bg-panel" : "hover:bg-panel/60"
+                      )}
+                    >
+                      {/* Apartment photo + Arbio A mark badge */}
+                      <div className="relative shrink-0">
+                        <img
+                          src={getUnitPhotos(entry.unit.resourceId)[0]}
+                          alt=""
+                          className="size-12 rounded-xl object-cover outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10"
+                        />
+                        <div className="absolute -right-1 -bottom-1 flex size-5 items-center justify-center rounded-full bg-brand text-brand-foreground ring-2 ring-background">
+                          <Logo className="size-2.5" />
+                        </div>
+                      </div>
+
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <p className="truncate text-sm font-semibold text-title">
+                            {entry.unit.name}
+                          </p>
+                          <p className="shrink-0 font-mono text-xs text-faint tabular-nums">
+                            {lastMsg ? formatListTimestamp(lastMsg.sentAt) : "New"}
+                          </p>
+                        </div>
+                        <p className="truncate text-xs text-muted-foreground">
+                          {lastMsg
+                            ? `${!lastMsg.isIncoming ? "Arbio: " : "You: "}${lastMsg.body}`
+                            : "Start a conversation with Arbio"}
+                        </p>
+                        <div className="flex items-center justify-between gap-2 pt-0.5">
+                          <p className="truncate text-xs text-faint tabular-nums">
+                            {formatDateRange(
+                              entry.reservation.arrivalDate,
+                              entry.reservation.departureDate
+                            )}{" "}
+                            · {entry.unit.city}
+                          </p>
+                          {unread && (
+                            <span
+                              aria-label="Unread messages"
+                              className="size-2 shrink-0 rounded-full bg-brand-foreground dark:bg-brand"
+                            />
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+
+          {/* Past conversations collapsible */}
+          {pastThreads.length > 0 && (
+            <div className="mt-4 border-t border-border/60 px-2 pt-3">
+              <button
+                type="button"
+                onClick={() => setShowPast((prev) => !prev)}
+                className="flex w-full items-center justify-between rounded-lg px-2 py-2 text-left text-xs font-medium text-muted-foreground hover:bg-panel/60 hover:text-title"
+              >
+                <span>Past conversations</span>
+                <ChevronRightIcon
+                  className={cn(
+                    "size-3.5 shrink-0 transition-transform duration-200",
+                    showPast && "rotate-90"
+                  )}
+                />
+              </button>
+
+              {showPast && (
+                <ul role="list" className="mt-1 space-y-1">
+                  {pastThreads.map((entry) => {
+                    const isSelected =
+                      entry.reservation.resourceId === activeReservation.resourceId
+                    const lastMsg =
+                      entry.conversation?.messages[entry.conversation.messages.length - 1]
+                    return (
+                      <li key={entry.reservation.resourceId}>
+                        <button
+                          type="button"
+                          onClick={() => handleSelectThread(entry)}
+                          className={cn(
+                            "flex w-full items-center gap-3 rounded-xl px-2.5 py-2.5 text-left",
+                            isSelected ? "bg-panel" : "hover:bg-panel/60"
+                          )}
+                        >
+                          <img
+                            src={getUnitPhotos(entry.unit.resourceId)[0]}
+                            alt=""
+                            className="size-10 shrink-0 rounded-lg object-cover outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-baseline justify-between gap-2">
+                              <p className="truncate text-xs font-medium text-title">
+                                {entry.unit.name}
+                              </p>
+                              <p className="shrink-0 font-mono text-[0.6875rem] text-faint tabular-nums">
+                                {lastMsg ? formatListTimestamp(lastMsg.sentAt) : ""}
+                              </p>
+                            </div>
+                            <p className="truncate text-xs text-faint">
+                              {formatDateRange(
+                                entry.reservation.arrivalDate,
+                                entry.reservation.departureDate
+                              )}{" "}
+                              · {entry.unit.city}
+                            </p>
+                          </div>
+                        </button>
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+            </div>
+          )}
+        </div>
+      </aside>
+
+      {/* CENTER COLUMN: Active chat thread (supports mobile left-edge swipe back) */}
+      <section
+        ref={threadSectionRef}
+        aria-label="Active conversation"
+        onPointerDown={handleThreadPointerDown}
+        onPointerMove={handleThreadPointerMove}
+        onPointerUp={handleThreadPointerEnd}
+        onPointerCancel={handleThreadPointerEnd}
+        className={cn(
+          "flex min-h-0 min-w-0 flex-1 flex-col bg-background touch-pan-y",
+          mobileView === "list" && "max-lg:hidden"
+        )}
+      >
+        {/* Thread header with subtle live Shdr21 shader + Voice & Call buttons */}
+        <div className="flex h-16 shrink-0 items-center justify-between gap-3 border-b border-border/70 px-4 sm:px-6">
+          <div className="flex min-w-0 items-center gap-3">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Back to conversations"
+              onClick={() => setMobileView("list")}
+              className="relative shrink-0 rounded-full lg:hidden"
+            >
+              <span
+                className="pointer-fine:hidden absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2"
+                aria-hidden="true"
+              />
+              <ArrowLeftIcon className="size-4 shrink-0" />
+            </Button>
+
+            {/* Live mini Arbio Shdr-21 volumetric cloud orb (borderless) */}
+            <button
+              type="button"
+              onClick={() => onOpenVoice(activeReservation.resourceId)}
+              aria-label="Open Arbio Voice Concierge"
+              className="relative flex size-9 shrink-0 items-center justify-center"
+            >
+              <Shdr21
+                size={38}
+                state="idle"
+                wrapper="none"
+                params={ARBIO_ORB_PARAMS}
+                stateColors={ARBIO_ORB_COLORS}
+              />
+            </button>
+
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <h2 className="truncate text-sm font-semibold text-title">{host.teamTitle}</h2>
+                <Badge variant="secondary" className="max-sm:hidden rounded-full text-[0.6875rem]">
+                  {activeUnit.name}
+                </Badge>
+              </div>
+              <p className="truncate text-xs text-muted-foreground">
+                Concierge &amp; Host · {activeReservation.guest.preferredLanguage.toUpperCase()}
+              </p>
+            </div>
+          </div>
+
+          {/* Call + Reservation panel toggle */}
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Button
+              type="button"
+              variant="tactile-soft"
+              size="icon-sm"
+              aria-label="Call Arbio"
+              onClick={() => onOpenCall(activeReservation.resourceId)}
+              className="relative rounded-lg"
+            >
+              <span
+                className="pointer-fine:hidden absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2"
+                aria-hidden="true"
+              />
+              <PhoneIcon className="size-3.5 shrink-0" />
+            </Button>
+
+            {!showReservationPanel && (
+              <Button
+                type="button"
+                variant="tactile-soft"
+                size="sm"
+                onClick={() => setShowReservationPanel(true)}
+                className="max-xl:hidden"
+              >
+                Reservation
+                <ChevronRightIcon className="size-3.5 shrink-0" />
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="tactile-soft"
+              size="sm"
+              onClick={() => setMobileSheetOpen(true)}
+              className="xl:hidden"
+            >
+              Details
+            </Button>
+          </div>
+        </div>
+
+        {/* Scrollable message feed */}
+        <div
+          ref={scrollRef}
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5 sm:px-6"
+        >
+          <div className="mx-auto max-w-2xl space-y-6">
+            {groupedMessages.length === 0 ? (
+              <div className="rounded-2xl bg-panel px-5 py-8 text-center">
+                <p className="text-base font-medium text-title sm:text-sm">
+                  Welcome to {activeUnit.name}
+                </p>
+                <p className="mt-1 text-base text-pretty text-muted-foreground sm:text-sm">
+                  Write a message below or tap the voice wave button to speak with Arbio anytime.
+                </p>
+              </div>
+            ) : (
+              groupedMessages.map((group) => (
+                <div key={group.day} className="space-y-4">
+                  {/* Centered date divider */}
+                  <div className="flex justify-center">
+                    <p className="rounded-full px-3 py-0.5 text-xs font-medium text-faint">
+                      {group.day}
+                    </p>
+                  </div>
+
+                  <ul role="list" className="space-y-4">
+                    {group.messages.map((msg) => {
+                      const isGuest = msg.isIncoming
+                      const rawSender = msg.sentBy ?? host.shortHost
+                      const isAutomated =
+                        rawSender.includes("AI") ||
+                        rawSender.includes("Auto") ||
+                        rawSender.includes("Arbio")
+                      const senderLabel = isGuest
+                        ? "You"
+                        : isAutomated
+                          ? "Arbio"
+                          : rawSender
+
+                      return (
+                        <li
+                          key={msg.id}
+                          className={cn(
+                            "flex items-end gap-2.5",
+                            isGuest ? "justify-end" : "justify-start"
+                          )}
+                        >
+                          {/* Human portrait for live host colleagues; Arbio "A" mark for Arbio automated/concierge */}
+                          {!isGuest &&
+                            (isAutomated ? (
+                              <div className="flex size-7 shrink-0 -translate-y-1.5 items-center justify-center rounded-full bg-brand text-brand-foreground outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10">
+                                <Logo className="size-3.5" />
+                              </div>
+                            ) : (
+                              <Avatar className="size-7 shrink-0 -translate-y-1.5 rounded-full outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10">
+                                <AvatarImage src={host.avatarUrl} alt="" className="object-cover" />
+                                <AvatarFallback className="bg-panel text-[0.625rem] font-medium text-title">
+                                  {getInitials(senderLabel)}
+                                </AvatarFallback>
+                              </Avatar>
+                            ))}
+
+                          <div
+                            className={cn(
+                              "flex min-w-0 max-w-[82%] flex-col gap-1 sm:max-w-[75%]",
+                              isGuest ? "items-end" : "items-start"
+                            )}
+                          >
+                            {/* Sender + timestamp */}
+                            <div
+                              className={cn(
+                                "flex max-w-full items-baseline gap-2 px-1",
+                                isGuest && "justify-end"
+                              )}
+                            >
+                              {!isGuest && (
+                                <p className="truncate text-xs font-medium text-muted-foreground">
+                                  {senderLabel}
+                                </p>
+                              )}
+                              <p className="shrink-0 font-mono text-xs text-faint tabular-nums">
+                                {formatMessageTime(msg.sentAt)}
+                              </p>
+                            </div>
+
+                            {/* Server-backed & local image / audio attachments */}
+                            {(() => {
+                              const serverAtts = msg.attachments ?? []
+                              const serverImages: PendingPhoto[] = serverAtts
+                                .filter(
+                                  (a) =>
+                                    a.url &&
+                                    (a.kind === "image" ||
+                                      a.kind === "keyframe" ||
+                                      a.mimeType?.startsWith("image/"))
+                                )
+                                .map((a, idx) => ({
+                                  id: a.id ?? `${msg.id}-img-${idx}`,
+                                  name: a.filename ?? "Uploaded photo",
+                                  url: resolveMediaUrl(a.url) ?? a.url!,
+                                }))
+                              const serverAudio = serverAtts.filter(
+                                (a) =>
+                                  a.url &&
+                                  (a.kind === "audio" || a.mimeType?.startsWith("audio/"))
+                              )
+                              const gIdx = guestMessageIndexById.get(msg.id)
+                              const localPhotos =
+                                gIdx !== undefined
+                                  ? sentPhotos[`${activeReservation.resourceId}:${gIdx}`]
+                                  : undefined
+                              const displayPhotos =
+                                serverImages.length > 0 ? serverImages : (localPhotos ?? [])
+
+                              return (
+                                <>
+                                  {displayPhotos.length > 0 && (
+                                    <div
+                                      className={cn(
+                                        "grid gap-1.5",
+                                        displayPhotos.length === 1 ? "grid-cols-1" : "grid-cols-2"
+                                      )}
+                                    >
+                                      {displayPhotos.map((photo) => (
+                                        <button
+                                          key={photo.id}
+                                          type="button"
+                                          onClick={() => setLightboxPhoto(photo)}
+                                          className="overflow-hidden rounded-2xl outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                                        >
+                                          <img
+                                            src={photo.url}
+                                            alt={photo.name}
+                                            className={cn(
+                                              "object-cover outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10",
+                                              displayPhotos.length === 1
+                                                ? "max-h-60 w-64 rounded-2xl"
+                                                : "size-32 rounded-2xl"
+                                            )}
+                                          />
+                                        </button>
+                                      ))}
+                                    </div>
+                                  )}
+                                  {serverAudio.map((att, idx) => (
+                                    <div
+                                      key={att.id ?? `${msg.id}-aud-${idx}`}
+                                      className="w-full max-w-xs rounded-2xl bg-panel px-3 py-2 dark:inset-ring dark:inset-ring-white/10"
+                                    >
+                                      <audio
+                                        controls
+                                        preload="metadata"
+                                        src={resolveMediaUrl(att.url)}
+                                        className="h-9 w-full"
+                                      />
+                                    </div>
+                                  ))}
+                                </>
+                              )
+                            })()}
+
+                            {/* Message bubble */}
+                            {!(
+                              isGuest &&
+                              (msg.body === "Sent a photo" ||
+                                /^Sent \d+ photos$/.test(msg.body)) &&
+                              guestMessageIndexById.get(msg.id) !== undefined &&
+                              sentPhotos[
+                                `${activeReservation.resourceId}:${guestMessageIndexById.get(msg.id)}`
+                              ]?.length
+                            ) && (
+                              <div
+                                dir="auto"
+                                className={cn(
+                                  "max-w-full rounded-2xl px-4 py-3 text-base whitespace-pre-wrap text-pretty [overflow-wrap:anywhere] sm:text-sm",
+                                  isGuest
+                                    ? "bg-primary text-primary-foreground"
+                                    : "bg-panel text-foreground dark:inset-ring dark:inset-ring-white/5"
+                                )}
+                              >
+                                {msg.body}
+                              </div>
+                            )}
+
+                            {/* Read receipt on last guest message */}
+                            {isGuest && msg.id === lastOutgoingId && (
+                              <p className="px-1 text-xs text-faint">Read by {host.shortHost}</p>
+                            )}
+                          </div>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+
+        {/* Bottom Airbnb-style composer with Voice Wave button + safe-area inset */}
+        <div className="shrink-0 px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-6">
+          <div className="mx-auto max-w-2xl space-y-2.5">
+            <p className="text-center text-xs text-faint">
+              Typical response time: instant with Arbio
+            </p>
+
+            {/* Quick-ask pills: edge-to-edge native snap-scroll on mobile */}
+            <div className="-mx-4 flex snap-x snap-proximity items-center gap-1.5 overflow-x-auto px-4 pb-0.5 touch-pan-x [scrollbar-width:none] sm:mx-0 sm:px-0 [&::-webkit-scrollbar]:hidden">
+              {QUICK_MESSAGE_PROMPTS.map((item) => (
+                <button
+                  key={item.label}
+                  type="button"
+                  onClick={() => onSendMessage(activeReservation.resourceId, item.prompt)}
+                  className="shrink-0 snap-start rounded-full bg-panel px-3.5 py-1.5 text-sm font-medium text-muted-foreground transition-[transform,background-color] duration-100 ease-out hover:bg-secondary hover:text-title active:scale-[0.97] sm:px-3 sm:py-1 sm:text-xs"
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Rounded bordered composer box with real photo upload, drag & drop, and paste */}
+            <form
+              onSubmit={handleSubmit}
+              onDragOver={(e) => {
+                e.preventDefault()
+                setIsDraggingFiles(true)
+              }}
+              onDragLeave={() => setIsDraggingFiles(false)}
+              onDrop={(e) => {
+                e.preventDefault()
+                setIsDraggingFiles(false)
+                if (e.dataTransfer.files?.length) {
+                  addImageFiles(e.dataTransfer.files)
+                }
+              }}
+              className={cn(
+                "rounded-2xl border border-border bg-background px-3.5 pt-2.5 pb-2 focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20 dark:border-white/15",
+                isDraggingFiles && "border-ring bg-panel/50 ring-2 ring-ring/25"
+              )}
+            >
+              <input
+                ref={fileInputRef}
+                type="file"
+                name="guest-photos"
+                accept="image/*"
+                multiple
+                aria-label="Upload photos"
+                onChange={handleFileChange}
+                className="hidden"
+              />
+              <input
+                ref={audioUploadRef}
+                type="file"
+                name="guest-voice-note"
+                accept="audio/*"
+                aria-label="Upload voice note"
+                onChange={handleAudioUploadChange}
+                className="hidden"
+              />
+
+              {/* Pending photo thumbnails */}
+              {pendingPhotos.length > 0 && (
+                <ul role="list" className="flex flex-wrap items-center gap-2 pb-2.5">
+                  {pendingPhotos.map((photo) => (
+                    <li key={photo.id} className="relative">
+                      <img
+                        src={photo.url}
+                        alt={photo.name}
+                        className="size-16 rounded-xl object-cover outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10"
+                      />
+                      <button
+                        type="button"
+                        aria-label={`Remove ${photo.name}`}
+                        onClick={() => handleRemovePendingPhoto(photo.id)}
+                        className="absolute -top-1.5 -right-1.5 flex size-5 items-center justify-center rounded-full bg-primary text-primary-foreground ring-2 ring-background hover:bg-primary/90 active:scale-95"
+                      >
+                        <span
+                          className="pointer-fine:hidden absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2"
+                          aria-hidden="true"
+                        />
+                        <XIcon className="size-3 shrink-0" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <textarea
+                name="guest-message"
+                aria-label={`Write a message to ${host.shortHost}`}
+                enterKeyHint="send"
+                rows={2}
+                value={draft}
+                onChange={(e) => onDraftChange(e.target.value)}
+                onPaste={(e) => {
+                  const files = e.clipboardData?.files
+                  if (files && files.length > 0) {
+                    const images = Array.from(files).filter((f) => f.type.startsWith("image/"))
+                    if (images.length > 0) {
+                      e.preventDefault()
+                      addImageFiles(images)
+                    }
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault()
+                    handleSubmit()
+                  }
+                }}
+                placeholder={
+                  isDraggingFiles ? "Drop photos here to attach..." : "Write a message..."
+                }
+                className="w-full resize-none bg-transparent text-base text-foreground placeholder:text-faint outline-none sm:text-sm"
+              />
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <div className="flex items-center gap-1">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label="Upload photo"
+                    onClick={handleTriggerUpload}
+                    className="relative rounded-lg text-muted-foreground hover:text-title"
+                  >
+                    <span
+                      className="pointer-fine:hidden absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2"
+                      aria-hidden="true"
+                    />
+                    <ImageIcon className="size-4 shrink-0" />
+                  </Button>
+
+                  {onSendVoiceNote && (
+                    <Button
+                      type="button"
+                      variant={recordingVoice ? "destructive" : "ghost"}
+                      size={recordingVoice ? "xs" : "icon-sm"}
+                      aria-label={recordingVoice ? "Stop and send voice note" : "Record voice note"}
+                      onClick={() => void handleToggleVoiceRecord()}
+                      className={cn(
+                        "relative rounded-lg",
+                        recordingVoice
+                          ? "gap-1.5 px-2.5 font-mono text-xs text-white"
+                          : "text-muted-foreground hover:text-title"
+                      )}
+                    >
+                      <span
+                        className="pointer-fine:hidden absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2"
+                        aria-hidden="true"
+                      />
+                      <MicIcon className="size-4 shrink-0" />
+                      {recordingVoice && (
+                        <span>
+                          0:{String(recordSeconds).padStart(2, "0")} · Send
+                        </span>
+                      )}
+                    </Button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {sending && (
+                    <span className="font-mono text-[0.6875rem] text-faint">Arbio thinking…</span>
+                  )}
+                  {/* Squircle Voice Wave button right next to Send */}
+                  <Button
+                    type="button"
+                    variant="tactile-soft"
+                    size="icon-sm"
+                    aria-label="Talk to Arbio voice agent"
+                    onClick={() => onOpenVoice(activeReservation.resourceId, "ai_voice")}
+                    className="relative rounded-lg"
+                  >
+                    <span
+                      className="pointer-fine:hidden absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2"
+                      aria-hidden="true"
+                    />
+                    <AudioWaveIcon className="size-4 shrink-0" />
+                  </Button>
+
+                  <Button
+                    type="submit"
+                    variant="default"
+                    size="icon-sm"
+                    disabled={sending || (!draft.trim() && pendingPhotos.length === 0)}
+                    aria-label="Send message"
+                    className="relative rounded-lg"
+                  >
+                    <span
+                      className="pointer-fine:hidden absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2"
+                      aria-hidden="true"
+                    />
+                    <ArrowUpIcon className="size-4 shrink-0" />
+                  </Button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      {/* RIGHT COLUMN: Reservation panel (desktop xl+) */}
+      {showReservationPanel && (
+        <aside
+          aria-label="Reservation details"
+          className="flex min-h-0 w-[340px] shrink-0 flex-col border-l border-border/70 bg-background max-xl:hidden"
+        >
+          <div className="flex h-16 shrink-0 items-center justify-between border-b border-border/70 px-5">
+            <h2 className="text-base font-semibold text-title">Reservation</h2>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Close reservation panel"
+              onClick={() => setShowReservationPanel(false)}
+              className="rounded-full bg-panel hover:bg-secondary"
+            >
+              <XIcon className="size-3.5 shrink-0" />
+            </Button>
+          </div>
+          {reservationPanelBody}
+        </aside>
+      )}
+
+      {/* Mobile / tablet gesture-driven bottom Drawer for Reservation details */}
+      <Drawer
+        open={mobileSheetOpen}
+        onOpenChange={setMobileSheetOpen}
+        swipeDirection="down"
+        showSwipeHandle
+      >
+        <DrawerContent className="max-h-[88dvh]">
+          <DrawerHeader className="flex flex-row items-center justify-between gap-2 border-b border-border/70 px-5 pt-3 pb-3.5 text-left">
+            <DrawerTitle className="text-base font-semibold text-title">Reservation</DrawerTitle>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Close reservation details"
+              onClick={() => setMobileSheetOpen(false)}
+              className="relative rounded-full bg-panel hover:bg-secondary active:scale-95"
+            >
+              <span
+                className="pointer-fine:hidden absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2"
+                aria-hidden="true"
+              />
+              <XIcon className="size-3.5 shrink-0" />
+            </Button>
+          </DrawerHeader>
+          {reservationPanelBody}
+        </DrawerContent>
+      </Drawer>
+
+      {/* Lightbox preview for sent photos */}
+      <Dialog
+        open={Boolean(lightboxPhoto)}
+        onOpenChange={(open) => {
+          if (!open) setLightboxPhoto(null)
+        }}
+      >
+        <DialogContent className="overflow-hidden p-3 sm:max-w-xl">
+          <DialogTitle className="sr-only">{lightboxPhoto?.name ?? "Uploaded photo"}</DialogTitle>
+          {lightboxPhoto && (
+            <img
+              src={lightboxPhoto.url}
+              alt={lightboxPhoto.name}
+              className="max-h-[75svh] w-full rounded-xl object-contain"
+            />
+          )}
+        </DialogContent>
+      </Dialog>
+    </div>
+  )
+}

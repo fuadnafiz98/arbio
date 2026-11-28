@@ -1,0 +1,49 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# ClickHouse local runtime & CLI context
+.clickhouse/
+
+# TLS certificates & local uploads
+certs/
+.data/
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Node / Bun / Turbo
+node_modules/
+dist/
+dist-ssr/
+.turbo/
+*.tsbuildinfo
+*.log
+.DS_Store
+
+# Workspace-only scratch, plans, docs & tooling (not part of repo)
+.agents/
+.claude/
+baton/
+clickhouse/
+codex/
+design-system/
+e2e-recordings/
+fable/
+postgres/
+ui-mockup/
+/arbio-bbh-2026/
+problem-statement.md
+skills-lock.json
+**/README.md
+arbio-backend/FRONTEND_HANDOFF.md
+arbio-ui/.agents/
+arbio-ui/.claude/
+arbio-ui/reference/
+arbio-ui/skills-lock.json
+arbio-ui/packages/ui/DESIGN.md

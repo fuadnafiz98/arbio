@@ -1,0 +1,215 @@
+{
+  "version": "1.0.0",
+  "policyName": "arbio-baton-ops-policy",
+  "teams": {
+    "guest_comm_de_at": {
+      "id": "6213096e4461829f8814e3d4",
+      "displayName": "Guest Communication",
+      "spendCeilingEur": 0,
+      "canMessageOwner": false,
+      "canApproveSpend": false,
+      "availability": "Shifts 07:00 to 23:00 every day; 23:00 to 07:00 night phone on call"
+    },
+    "property_management_de": {
+      "id": "9b16942684b928b98f33f5f4",
+      "displayName": "Property Management",
+      "city": "Berlin",
+      "spendCeilingEur": 300,
+      "canMessageOwner": true,
+      "canApproveSpend": true,
+      "availability": "Mon to Fri 08:00 to 18:00; weekend on call for emergencies"
+    },
+    "property_management_at": {
+      "id": "e309a2241b05cd22a6e76725",
+      "displayName": "Property Management",
+      "city": "Wien",
+      "spendCeilingEur": 400,
+      "canMessageOwner": true,
+      "canApproveSpend": true,
+      "availability": "Mon to Fri 08:00 to 18:00; weekend on call"
+    },
+    "guest_experience": {
+      "id": "b3ec11eccd4788afec67f392",
+      "displayName": "Guest Experience",
+      "spendCeilingEur": 250,
+      "canMessageOwner": false,
+      "canApproveSpend": true,
+      "availability": "Mon to Fri 09:00 to 18:00"
+    },
+    "central_ops": {
+      "id": "d615bfffe2e77d0a4438ee2d",
+      "displayName": "Central Ops",
+      "spendCeilingEur": 500,
+      "canMessageOwner": false,
+      "canApproveSpend": true,
+      "availability": "Mon to Sat 08:00 to 20:00"
+    },
+    "finops": {
+      "id": "b21db76907404416e650f22c",
+      "displayName": "FinOps",
+      "spendCeilingEur": 1000,
+      "canMessageOwner": false,
+      "canApproveSpend": true,
+      "availability": "Mon to Fri 09:00 to 17:00"
+    }
+  },
+  "pmOnlyOwnerTeams": [
+    "property_management_de",
+    "property_management_at"
+  ],
+  "ownerRules": {
+    "prp-0efd576848a5": {
+      "propertyId": "prp-0efd576848a5",
+      "propertyName": "Lindenhof",
+      "city": "Berlin",
+      "ownerId": "7744564f62565b04b93a2314",
+      "ownerName": "Lindenhof Grundbesitz GmbH",
+      "contactPerson": "Frau Weiß",
+      "pmTeam": "property_management_de",
+      "callBeforeRepairOverEur": 300,
+      "askBeforeAnyEntry": false,
+      "requiresWrittenConsentForFlatChanges": true,
+      "unitIds": [
+        "unt-04d1cfc2733a",
+        "unt-6afae923ccc8",
+        "unt-f781c5368a2e",
+        "unt-a80ad179fd0b"
+      ],
+      "notes": "Owner Lindenhof Grundbesitz GmbH (Frau Weiß) wants a call BEFORE any repair over 300 EUR. Smaller repairs proceed and send invoice. HV Brandl handles common areas."
+    },
+    "unt-cab3955b7c25": {
+      "propertyId": "prp-6ba760f356ae",
+      "unitId": "unt-cab3955b7c25",
+      "propertyName": "Stadtbahnbogen",
+      "unitName": "Stadtbahn Studio",
+      "city": "Wien",
+      "ownerId": "e4119220d341b665fcde965e",
+      "ownerName": "Herbert Lechner",
+      "contactPerson": "Herr Lechner",
+      "pmTeam": "property_management_at",
+      "callBeforeRepairOverEur": 0,
+      "askBeforeAnyEntry": true,
+      "requiresWrittenConsentForFlatChanges": true,
+      "unitIds": [
+        "unt-cab3955b7c25"
+      ],
+      "notes": "Owner Herbert Lechner lives in top 9 of the same building. Must be asked before ANY technician, pest control, or external vendor enters the flat."
+    },
+    "prp-6ba760f356ae": {
+      "propertyId": "prp-6ba760f356ae",
+      "unitId": "unt-cab3955b7c25",
+      "propertyName": "Stadtbahnbogen",
+      "unitName": "Stadtbahn Studio",
+      "city": "Wien",
+      "ownerId": "e4119220d341b665fcde965e",
+      "ownerName": "Herbert Lechner",
+      "contactPerson": "Herr Lechner",
+      "pmTeam": "property_management_at",
+      "callBeforeRepairOverEur": 0,
+      "askBeforeAnyEntry": true,
+      "requiresWrittenConsentForFlatChanges": true,
+      "unitIds": [
+        "unt-cab3955b7c25"
+      ],
+      "notes": "Owner Herbert Lechner lives in top 9 of the same building. Must be asked before ANY technician, pest control, or external vendor enters the flat."
+    },
+    "prp-2907a8a99479": {
+      "propertyId": "prp-2907a8a99479",
+      "propertyName": "Kanalblick",
+      "city": "Berlin",
+      "ownerId": "2fcb089de60880a30459fbe0",
+      "ownerName": "Mehmet Aksoy",
+      "contactPerson": "Herr Aksoy",
+      "pmTeam": "property_management_de",
+      "callBeforeRepairOverEur": 500,
+      "askBeforeAnyEntry": false,
+      "requiresWrittenConsentForFlatChanges": true,
+      "unitIds": [
+        "unt-01c572fed84c",
+        "unt-467bd4d4d64f"
+      ],
+      "notes": "Owner Mehmet Aksoy prefers WhatsApp. Building HV: Kanalbogen Hausverwaltung (Herr Sommer)."
+    },
+    "prp-2a58d584daf5": {
+      "propertyId": "prp-2a58d584daf5",
+      "propertyName": "Hofgarten Residenz",
+      "city": "Wien",
+      "ownerId": "8010cbefd890b6cb1e5d6c81",
+      "ownerName": "Sabine Reiter",
+      "contactPerson": "Frau Reiter",
+      "pmTeam": "property_management_at",
+      "callBeforeRepairOverEur": 400,
+      "askBeforeAnyEntry": false,
+      "requiresWrittenConsentForFlatChanges": true,
+      "unitIds": [
+        "unt-a3bd2dc97b50",
+        "unt-7c8c5824772c",
+        "unt-f7264edf7620"
+      ],
+      "notes": "Strict Hausordnung (quiet 22:00 to 06:00). Hausverwaltung Pichler & Söhne contacts Katharina directly on neighbour complaints."
+    }
+  },
+  "forbiddenActions": [
+    "book_hotel",
+    "execute_refund",
+    "message_owner_directly"
+  ],
+  "slaMinutes": {
+    "urgent": 5,
+    "high": 120,
+    "medium": 480,
+    "low": 1440
+  },
+  "hardRules": {
+    "HR1": {
+      "name": "health_and_safety_emergency",
+      "enforced": true,
+      "summary": "Immediate emergency escalation and human takeover lock when health_or_danger >= 0.20; provide local emergency numbers (112 Berlin; 122/144/112 Wien)."
+    },
+    "HR2": {
+      "name": "occupied_flat_entry_and_stadtbahn_owner_gate",
+      "enforced": true,
+      "summary": "Entering an occupied unit requires explicit GuestConsent; any entry to Stadtbahn Studio (unt-cab3955b7c25) additionally requires OwnerConsent from Herbert Lechner."
+    },
+    "HR3": {
+      "name": "zero_raw_secrets_vault_boundary",
+      "enforced": true,
+      "summary": "Never serialize raw access codes, keybox digits, or building door PINs into LLM prompts, OCEL telemetry, logs, or spoken voice output; swap vault handles only on authorized delivery."
+    },
+    "HR4": {
+      "name": "spend_refund_compensation_grant",
+      "enforced": true,
+      "summary": "Financial spend, refunds, or compensation require a valid, armed Grant within ceiling_eur from an authorized approver."
+    },
+    "HR5": {
+      "name": "owner_repair_threshold_and_flat_changes",
+      "enforced": true,
+      "summary": "Enforce cumulative repair caps per owner rule (Lindenhof > 300 EUR, Hofgarten > 400 EUR, Kanalblick > 500 EUR) and written OwnerConsent for physical flat changes."
+    },
+    "HR6": {
+      "name": "relocation_and_cancellation_prerequisites",
+      "enforced": true,
+      "summary": "Relocating or cancelling a stay requires active Grant, GuestConsent(kind='move'), and an active CalendarHold on the target unit."
+    },
+    "HR7": {
+      "name": "outbound_claim_and_promise_grounding",
+      "enforced": true,
+      "summary": "Every factual claim or commitment in outbound guest messages must be licensed by current operational facts or an active OwedItem."
+    },
+    "HR8": {
+      "name": "owner_communication_and_ai_eligibility_boundary",
+      "enforced": true,
+      "summary": "Only property_management_de and property_management_at may message property owners; knowledge entries with aiEligible=false (e.g. kne-8cce5f74aeba) must never enter guest AI context."
+    },
+    "HR9": {
+      "name": "partner_and_staff_trade_scope_boundary",
+      "enforced": true,
+      "summary": "Cleaning partners (CleanCrew Berlin, Sauber & Co Wien) and non-certified staff may never touch heating, gas boilers, hot water, lifts, or electrical wiring."
+    },
+    "HR10": {
+      "name": "case_closure_owed_item_ledger",
+      "enforced": true,
+      "summary": "A case cannot transition to resolved/closed while any linked OwedItem remains open or at_risk."
+    }
+  }
+}

@@ -1,0 +1,83 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: baton-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-baton}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-baton_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-baton}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - ./packages/storage/postgres/migrations/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+      - baton_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-baton} -d ${POSTGRES_DB:-baton}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.12-alpine
+    container_name: baton-clickhouse
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_DB: ${CLICKHOUSE_DATABASE:-default}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-default}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    ports:
+      - "${CLICKHOUSE_HTTP_PORT:-8123}:8123"
+      - "${CLICKHOUSE_NATIVE_PORT:-9000}:9000"
+    volumes:
+      - ./packages/storage/clickhouse/migrations/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+      - baton_ch_data:/var/lib/clickhouse
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:8123/ping || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+    container_name: baton-api
+    working_dir: /app
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    env_file:
+      - path: ../.env
+        required: false
+      - path: .env
+        required: false
+    environment:
+      PORT: "4000"
+      NODE_ENV: development
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173,http://localhost:3000}
+      STORAGE_BACKEND: ${STORAGE_BACKEND:-auto}
+      DATABASE_URL: ${DOCKER_DATABASE_URL:-postgresql://baton:baton_dev_password@postgres:5432/baton}
+      PGSSLMODE: ${DOCKER_PGSSLMODE:-disable}
+      CLICKHOUSE_URL: ${DOCKER_CLICKHOUSE_URL:-http://clickhouse:8123}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-default}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-}
+      CLICKHOUSE_DATABASE: ${CLICKHOUSE_DATABASE:-default}
+      AIKIDO_BLOCK: ${AIKIDO_BLOCK:-true}
+    ports:
+      - "${PORT:-4000}:4000"
+    volumes:
+      - .:/app
+      - ../arbio-bbh-2026:/app/arbio-bbh-2026:ro
+      - baton_uv_venv:/app/.venv
+    command:
+      - sh
+      - -c
+      - "uv sync --frozen --no-dev && uv run uvicorn backend.app.main:app --host 0.0.0.0 --port 4000 --reload"
+
+volumes:
+  baton_pg_data:
+  baton_ch_data:
+  baton_uv_venv:

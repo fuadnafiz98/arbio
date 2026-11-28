@@ -1,0 +1,482 @@
+{
+  "version": "1.0.0",
+  "source": "arbio-bbh-2026/data/people.json + properties.json + knowledge.json",
+  "vendors": [
+    {
+      "id": "b70fe5232d0d2703da973a5d",
+      "type": "Technician",
+      "name": "Haustechnik Kowalczyk",
+      "company": "Haustechnik Kowalczyk GmbH",
+      "description": "Heating and plumbing, Berlin. Our main technician for gas boilers.",
+      "trades": [
+        "heating",
+        "plumbing",
+        "gas_boiler"
+      ],
+      "city": "Berlin",
+      "areas": [
+        "Berlin",
+        "Prenzlauer Berg",
+        "Neukölln",
+        "prp-0efd576848a5",
+        "prp-2907a8a99479"
+      ],
+      "hours": "Mon to Fri 07:00 to 16:00. Weekend emergency service with surcharge (call out 180 EUR plus hours).",
+      "weekendAvailable": true,
+      "calloutFeeEur": 180,
+      "contacts": [
+        {
+          "type": "email",
+          "value": "auftrag@kowalczyk-haustechnik.example"
+        },
+        {
+          "type": "phone",
+          "value": "+49 30 23125 986"
+        }
+      ],
+      "languages": [
+        "de",
+        "pl"
+      ],
+      "canTouchBuildingSystems": true,
+      "status": "active"
+    },
+    {
+      "id": "dd54e7d341657b56b714fe19",
+      "type": "Technician",
+      "name": "ElektroBlitz Berlin",
+      "company": "ElektroBlitz Berlin",
+      "description": "Electrician, Berlin.",
+      "trades": [
+        "electrical",
+        "wiring",
+        "fuses"
+      ],
+      "city": "Berlin",
+      "areas": [
+        "Berlin",
+        "Prenzlauer Berg",
+        "Neukölln",
+        "prp-0efd576848a5",
+        "prp-2907a8a99479"
+      ],
+      "hours": "Mon to Fri 08:00 to 17:00",
+      "weekendAvailable": false,
+      "calloutFeeEur": 0,
+      "contacts": [
+        {
+          "type": "email",
+          "value": "info@elektroblitz.example"
+        },
+        {
+          "type": "phone",
+          "value": "+49 30 23125 382"
+        }
+      ],
+      "languages": [
+        "de"
+      ],
+      "canTouchBuildingSystems": true,
+      "status": "active"
+    },
+    {
+      "id": "7e44e81f4cea178f780ffa7e",
+      "type": "Technician",
+      "name": "Installateur Wagner",
+      "company": "Installateur Wagner",
+      "description": "Plumbing, heating and appliances, Vienna.",
+      "trades": [
+        "plumbing",
+        "heating",
+        "appliances"
+      ],
+      "city": "Wien",
+      "areas": [
+        "Wien",
+        "Margareten",
+        "1150",
+        "prp-2a58d584daf5",
+        "prp-6ba760f356ae"
+      ],
+      "hours": "Mon to Fri 07:30 to 16:30, Sat 08:00 to 12:00",
+      "weekendAvailable": true,
+      "calloutFeeEur": 0,
+      "contacts": [
+        {
+          "type": "email",
+          "value": "office@wagner-installateur.example"
+        },
+        {
+          "type": "phone",
+          "value": "+43 000 568 2383"
+        }
+      ],
+      "languages": [
+        "de"
+      ],
+      "canTouchBuildingSystems": true,
+      "status": "active"
+    },
+    {
+      "id": "b3fe432284c07932b6246f6e",
+      "type": "Technician",
+      "name": "Schädlingsfrei Wien",
+      "company": "Schädlingsfrei Wien",
+      "description": "Pest control, Vienna. Bed bug treatment needs two visits, 14 days apart.",
+      "trades": [
+        "pest_control",
+        "bed_bugs"
+      ],
+      "city": "Wien",
+      "areas": [
+        "Wien",
+        "Margareten",
+        "1150",
+        "prp-2a58d584daf5",
+        "prp-6ba760f356ae"
+      ],
+      "hours": "Mon to Fri, first visit usually within 2 to 3 working days",
+      "weekendAvailable": false,
+      "calloutFeeEur": 0,
+      "contacts": [
+        {
+          "type": "email",
+          "value": "einsatz@schaedlingsfrei.example"
+        },
+        {
+          "type": "phone",
+          "value": "+43 000 305 5513"
+        }
+      ],
+      "languages": [
+        "de",
+        "en"
+      ],
+      "canTouchBuildingSystems": false,
+      "status": "active"
+    },
+    {
+      "id": "2aec7d45f8cb75e49400c780",
+      "type": "Team",
+      "name": "CleanCrew Berlin",
+      "company": "CleanCrew Berlin",
+      "description": "Cleaning partner Berlin.",
+      "trades": [
+        "cleaning",
+        "turnover",
+        "linen"
+      ],
+      "city": "Berlin",
+      "areas": [
+        "Berlin",
+        "Prenzlauer Berg",
+        "Neukölln",
+        "prp-0efd576848a5",
+        "prp-2907a8a99479"
+      ],
+      "hours": "Every day 10:00 to 18:00",
+      "weekendAvailable": true,
+      "calloutFeeEur": 0,
+      "contacts": [
+        {
+          "type": "email",
+          "value": "dispo@cleancrew.example"
+        },
+        {
+          "type": "phone",
+          "value": "+49 30 23125 260"
+        }
+      ],
+      "languages": [
+        "de",
+        "en",
+        "uk",
+        "ru",
+        "ro"
+      ],
+      "members": [
+        "85ff793cc76fd28735c18e50",
+        "3a288164bbcbdc8fa39232ae"
+      ],
+      "canTouchBuildingSystems": false,
+      "status": "active"
+    },
+    {
+      "id": "85ff793cc76fd28735c18e50",
+      "type": "Cleaner",
+      "parent": "2aec7d45f8cb75e49400c780",
+      "name": "Olena Shevchenko",
+      "company": "CleanCrew Berlin",
+      "description": "CleanCrew Berlin",
+      "trades": [
+        "cleaning"
+      ],
+      "city": "Berlin",
+      "areas": [
+        "Berlin",
+        "prp-0efd576848a5",
+        "prp-2907a8a99479"
+      ],
+      "hours": "Every day except Wed",
+      "weekendAvailable": true,
+      "calloutFeeEur": 0,
+      "contacts": [],
+      "languages": [
+        "uk",
+        "ru",
+        "de"
+      ],
+      "canTouchBuildingSystems": false,
+      "status": "active"
+    },
+    {
+      "id": "3a288164bbcbdc8fa39232ae",
+      "type": "Cleaner",
+      "parent": "2aec7d45f8cb75e49400c780",
+      "name": "Ana Popescu",
+      "company": "CleanCrew Berlin",
+      "description": "CleanCrew Berlin",
+      "trades": [
+        "cleaning"
+      ],
+      "city": "Berlin",
+      "areas": [
+        "Berlin",
+        "prp-0efd576848a5",
+        "prp-2907a8a99479"
+      ],
+      "hours": "Thu to Mon",
+      "weekendAvailable": true,
+      "calloutFeeEur": 0,
+      "contacts": [],
+      "languages": [
+        "ro",
+        "en"
+      ],
+      "canTouchBuildingSystems": false,
+      "status": "active"
+    },
+    {
+      "id": "fb7bdca5867c9faacdfdf684",
+      "type": "Team",
+      "name": "Sauber & Co Wien",
+      "company": "Sauber & Co Wien",
+      "description": "Cleaning partner Vienna.",
+      "trades": [
+        "cleaning",
+        "turnover",
+        "linen"
+      ],
+      "city": "Wien",
+      "areas": [
+        "Wien",
+        "Margareten",
+        "1150",
+        "prp-2a58d584daf5",
+        "prp-6ba760f356ae"
+      ],
+      "hours": "Every day 09:00 to 17:00",
+      "weekendAvailable": true,
+      "calloutFeeEur": 0,
+      "contacts": [
+        {
+          "type": "email",
+          "value": "team@sauberundco.example"
+        },
+        {
+          "type": "phone",
+          "value": "+43 000 247 0776"
+        }
+      ],
+      "languages": [
+        "de",
+        "en",
+        "hr"
+      ],
+      "members": [
+        "cf8458c19b94de7ab8332c21",
+        "66b335dbe52ba3a59b34dc0b"
+      ],
+      "canTouchBuildingSystems": false,
+      "status": "active"
+    },
+    {
+      "id": "cf8458c19b94de7ab8332c21",
+      "type": "Cleaner",
+      "parent": "fb7bdca5867c9faacdfdf684",
+      "name": "Mirela Kovač",
+      "company": "Sauber & Co Wien",
+      "description": "Sauber & Co Wien",
+      "trades": [
+        "cleaning"
+      ],
+      "city": "Wien",
+      "areas": [
+        "Wien",
+        "prp-2a58d584daf5",
+        "prp-6ba760f356ae"
+      ],
+      "hours": "Every day except Tue",
+      "weekendAvailable": true,
+      "calloutFeeEur": 0,
+      "contacts": [],
+      "languages": [
+        "hr",
+        "de",
+        "en"
+      ],
+      "canTouchBuildingSystems": false,
+      "status": "active"
+    },
+    {
+      "id": "66b335dbe52ba3a59b34dc0b",
+      "type": "Cleaner",
+      "parent": "fb7bdca5867c9faacdfdf684",
+      "name": "Dario Lukić",
+      "company": "Sauber & Co Wien",
+      "description": "Sauber & Co Wien",
+      "trades": [
+        "cleaning"
+      ],
+      "city": "Wien",
+      "areas": [
+        "Wien",
+        "prp-2a58d584daf5",
+        "prp-6ba760f356ae"
+      ],
+      "hours": "Weekends",
+      "weekendAvailable": true,
+      "calloutFeeEur": 0,
+      "contacts": [],
+      "languages": [
+        "hr",
+        "de"
+      ],
+      "canTouchBuildingSystems": false,
+      "status": "active"
+    },
+    {
+      "id": "hv-brandl-berlin",
+      "type": "Hausverwaltung",
+      "name": "HV Brandl",
+      "company": "HV Brandl",
+      "contactPerson": "Petra Brandl",
+      "description": "External building management for Lindenhof. Handles common areas, central gas heating and hot water in front building (Vorderhaus), roof, courtyard, and gate. Slow on weekends.",
+      "trades": [
+        "hausverwaltung",
+        "central_heating",
+        "common_areas",
+        "building_systems"
+      ],
+      "city": "Berlin",
+      "areas": [
+        "Berlin",
+        "Prenzlauer Berg",
+        "Lindenhof",
+        "prp-0efd576848a5",
+        "bld-c4dd6b9eba2c"
+      ],
+      "hours": "Mon to Fri business hours; weekend emergency line 030 23125 299 (slow on weekends)",
+      "weekendAvailable": true,
+      "calloutFeeEur": 0,
+      "contacts": [
+        {
+          "type": "email",
+          "value": "verwaltung@hv-brandl.example"
+        },
+        {
+          "type": "phone",
+          "value": "+49 30 23125 061"
+        },
+        {
+          "type": "emergency_phone",
+          "value": "030 23125 299"
+        }
+      ],
+      "languages": [
+        "de"
+      ],
+      "canTouchBuildingSystems": true,
+      "status": "active"
+    },
+    {
+      "id": "hv-pichler-wien",
+      "type": "Hausverwaltung",
+      "name": "HV Pichler & Söhne",
+      "company": "Hausverwaltung Pichler & Söhne",
+      "description": "External building management for Hofgarten Residenz. Handles common areas, lift, and Hausordnung / neighbour complaints.",
+      "trades": [
+        "hausverwaltung",
+        "common_areas",
+        "house_rules",
+        "building_systems"
+      ],
+      "city": "Wien",
+      "areas": [
+        "Wien",
+        "Margareten",
+        "Hofgarten Residenz",
+        "prp-2a58d584daf5",
+        "bld-9582c4544209"
+      ],
+      "hours": "Mon to Fri business hours",
+      "weekendAvailable": false,
+      "calloutFeeEur": 0,
+      "contacts": [
+        {
+          "type": "email",
+          "value": "office@pichler-hv.example"
+        },
+        {
+          "type": "phone",
+          "value": "+43 000 865 7933"
+        }
+      ],
+      "languages": [
+        "de"
+      ],
+      "canTouchBuildingSystems": true,
+      "status": "active"
+    },
+    {
+      "id": "hv-kanalbogen-berlin",
+      "type": "Hausverwaltung",
+      "name": "Kanalbogen Hausverwaltung",
+      "company": "Kanalbogen Hausverwaltung",
+      "contactPerson": "Dirk Sommer",
+      "description": "External building management for Kanalblick. Manages common areas, garage gate (holds spare remote weekdays), and monthly building door keypad rotation.",
+      "trades": [
+        "hausverwaltung",
+        "common_areas",
+        "garage_gate",
+        "building_systems"
+      ],
+      "city": "Berlin",
+      "areas": [
+        "Berlin",
+        "Neukölln",
+        "Kanalblick",
+        "prp-2907a8a99479",
+        "bld-51c890fc63a9"
+      ],
+      "hours": "Mon to Fri business hours (spare garage remote weekdays only)",
+      "weekendAvailable": false,
+      "calloutFeeEur": 0,
+      "contacts": [
+        {
+          "type": "email",
+          "value": "service@kanalbogen-hv.example"
+        },
+        {
+          "type": "phone",
+          "value": "+49 30 23125 335"
+        }
+      ],
+      "languages": [
+        "de"
+      ],
+      "canTouchBuildingSystems": true,
+      "status": "active"
+    }
+  ]
+}

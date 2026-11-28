@@ -1,0 +1,828 @@
+import * as React from "react"
+import { Badge } from "@workspace/ui/components/badge"
+import { Button } from "@workspace/ui/components/button"
+import {
+  ArrowRightIcon,
+  BadgeCheckIcon,
+  CheckIcon,
+  ChevronRightIcon,
+  CircleCheckIcon,
+  MailIcon,
+  PhoneIcon,
+  SendIcon,
+  SparklesIcon,
+  XIcon,
+} from "@workspace/ui/components/icons"
+import { Input } from "@workspace/ui/components/input"
+import { cn } from "@workspace/ui/lib/utils"
+
+import { AdminHeader } from "@/components/admin/admin-header"
+import {
+  buildAdminDecisions,
+  formatTimeShort,
+  type AdminDecision,
+} from "@/components/admin/admin-helpers"
+import { useArbioStore } from "@/data/store"
+import type { OwnerApproval, OwnerMessage } from "@/data/types"
+import { Link } from "@/lib/router"
+
+type ApprovalFilter = "pending" | "quotes" | "decisions" | "completed"
+
+interface RecordedDecision {
+  status: "approved" | "deferred"
+  outcome: string
+  at: string
+}
+
+const PANEL_CARD_CLASS = "rounded-xl bg-panel"
+
+const DECISION_CATEGORY_META: Record<
+  AdminDecision["category"],
+  { label: string; variant: "secondary" | "outline" | "warning" }
+> = {
+  relocation: { label: "Relocation", variant: "secondary" },
+  compensation: { label: "Compensation", variant: "outline" },
+  override: { label: "Override", variant: "warning" },
+  dispatch: { label: "Dispatch", variant: "secondary" },
+}
+
+const QUOTE_STATUS_META: Record<
+  OwnerApproval["status"],
+  { label: string; variant: "warning" | "success" | "destructive" }
+> = {
+  pending: { label: "Pending", variant: "warning" },
+  approved: { label: "Approved", variant: "success" },
+  call_requested: { label: "PM call requested", variant: "warning" },
+  declined: { label: "Declined", variant: "destructive" },
+}
+
+function formatEur(amount: number): string {
+  return `€${amount.toLocaleString("de-DE")}`
+}
+
+function formatMultiplier(amount: number, limit: number): string | null {
+  if (limit <= 0 || amount <= limit) return null
+  const ratio = amount / limit
+  if (ratio < 1.5) return null
+  const rounded = ratio >= 10 ? Math.round(ratio).toString() : ratio.toFixed(1).replace(/\.0$/, "")
+  return `${rounded}×`
+}
+
+export function AdminApprovalsPage() {
+  const {
+    cases,
+    units,
+    ownerApprovals,
+    ownerMessages,
+    respondOwnerApproval,
+    sendOwnerMessage,
+    recordCaseDecision,
+  } = useArbioStore()
+
+  const [filter, setFilter] = React.useState<ApprovalFilter>("pending")
+  const [localDecisions, setLocalDecisions] = React.useState<Record<string, RecordedDecision>>({})
+  const [openComposerId, setOpenComposerId] = React.useState<string | null>(null)
+  const [messageDrafts, setMessageDrafts] = React.useState<Record<string, string>>({})
+
+  const decisions = React.useMemo(() => buildAdminDecisions(cases, units), [cases, units])
+
+  const getDecisionRecord = React.useCallback(
+    (dec: AdminDecision): RecordedDecision | undefined => {
+      const local = localDecisions[dec.id]
+      if (local) return local
+
+      const linkedCase = cases.find((c) => c.id === dec.caseId)
+      if (!linkedCase) return undefined
+
+      const approvedEvent = linkedCase.timeline.find(
+        (evt) => evt.text === `Decision recorded: ${dec.approveOutcome}`
+      )
+      if (approvedEvent) {
+        return { status: "approved", outcome: dec.approveOutcome, at: approvedEvent.at }
+      }
+
+      const deferredEvent = linkedCase.timeline.find(
+        (evt) => evt.text === `Decision recorded: ${dec.deferOutcome}`
+      )
+      if (deferredEvent) {
+        return { status: "deferred", outcome: dec.deferOutcome, at: deferredEvent.at }
+      }
+
+      return undefined
+    },
+    [cases, localDecisions]
+  )
+
+  const pendingQuotes = React.useMemo(
+    () => ownerApprovals.filter((a) => a.status === "pending"),
+    [ownerApprovals]
+  )
+  const completedQuotes = React.useMemo(
+    () => ownerApprovals.filter((a) => a.status !== "pending"),
+    [ownerApprovals]
+  )
+
+  const pendingDecisions = React.useMemo(
+    () => decisions.filter((d) => !getDecisionRecord(d)),
+    [decisions, getDecisionRecord]
+  )
+  const completedDecisions = React.useMemo(
+    () => decisions.filter((d) => Boolean(getDecisionRecord(d))),
+    [decisions, getDecisionRecord]
+  )
+
+  const pendingTotalCount = pendingQuotes.length + pendingDecisions.length
+  const completedTotalCount = completedQuotes.length + completedDecisions.length
+  const pendingQuoteTotalEur = pendingQuotes.reduce((sum, q) => sum + q.amountEur, 0)
+
+  const visibleQuotes = React.useMemo(() => {
+    if (filter === "pending") return pendingQuotes
+    if (filter === "quotes") return [...pendingQuotes, ...completedQuotes]
+    if (filter === "completed") return completedQuotes
+    return []
+  }, [filter, pendingQuotes, completedQuotes])
+
+  const visibleDecisions = React.useMemo(() => {
+    if (filter === "pending") return pendingDecisions
+    if (filter === "decisions") return [...pendingDecisions, ...completedDecisions]
+    if (filter === "completed") return completedDecisions
+    return []
+  }, [filter, pendingDecisions, completedDecisions])
+
+  const topPendingQuoteId = React.useMemo(
+    () => visibleQuotes.find((q) => q.status === "pending")?.id ?? null,
+    [visibleQuotes]
+  )
+
+  const topPendingDecisionId = React.useMemo(() => {
+    if (topPendingQuoteId) return null
+    const firstPending = visibleDecisions.find((d) => !getDecisionRecord(d))
+    return firstPending?.id ?? null
+  }, [topPendingQuoteId, visibleDecisions, getDecisionRecord])
+
+  const handleDecision = (dec: AdminDecision, action: "approved" | "deferred") => {
+    const outcome = action === "approved" ? dec.approveOutcome : dec.deferOutcome
+    recordCaseDecision(dec.caseId, outcome)
+    setLocalDecisions((prev) => ({
+      ...prev,
+      [dec.id]: { status: action, outcome, at: "Just now" },
+    }))
+  }
+
+  const handleSendOwnerNote = (app: OwnerApproval, e: React.FormEvent) => {
+    e.preventDefault()
+    const draft = (messageDrafts[app.id] ?? "").trim()
+    if (!draft) return
+    sendOwnerMessage(app.ownerName, draft, "pm")
+    setMessageDrafts((prev) => ({ ...prev, [app.id]: "" }))
+  }
+
+  const filterTabs: { id: ApprovalFilter; label: string; count: number }[] = [
+    { id: "pending", label: "All pending", count: pendingTotalCount },
+    { id: "quotes", label: "Owner quotes", count: ownerApprovals.length },
+    { id: "decisions", label: "Ops decisions", count: decisions.length },
+    { id: "completed", label: "Completed", count: completedTotalCount },
+  ]
+
+  const isEmpty = visibleQuotes.length === 0 && visibleDecisions.length === 0
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col bg-background">
+      <AdminHeader activeTab="approvals" title="Approvals" />
+
+      <div className="min-h-0 flex-1 overflow-y-auto bg-background py-8 sm:py-10">
+        <div className="mx-auto max-w-5xl space-y-7 px-4 sm:px-6 lg:px-8">
+          {/* Page Header */}
+          <header className="space-y-1.5">
+            <h1 className="text-2xl font-semibold tracking-tight text-balance text-title sm:text-3xl">
+              Approvals &amp; Decisions
+            </h1>
+            <p className="max-w-[62ch] text-base text-pretty text-muted-foreground sm:text-sm">
+              Single triage queue for over-threshold owner spend quotes and operational sign-offs.
+              Every decision syncs directly to the linked task and owner or team timeline.
+            </p>
+          </header>
+
+          {/* Container-Query KPI Strip */}
+          <div className="@container">
+            <dl
+              className={cn(
+                PANEL_CARD_CLASS,
+                "grid grid-cols-1 divide-y divide-border @md:grid-cols-3 @md:divide-x @md:divide-y-0"
+              )}
+            >
+              <div className="min-w-0 px-5 py-4.5">
+                <dt className="truncate font-mono text-[11px] uppercase tracking-wide text-faint">
+                  Pending sign-offs
+                </dt>
+                <dd className="mt-2 flex items-baseline gap-2.5">
+                  <span className="font-mono text-3xl font-semibold tracking-tight text-title tabular-nums">
+                    {pendingTotalCount}
+                  </span>
+                  <span className="truncate text-xs text-muted-foreground tabular-nums">
+                    {pendingQuotes.length} quotes · {pendingDecisions.length} ops
+                  </span>
+                </dd>
+              </div>
+
+              <div className="min-w-0 px-5 py-4.5">
+                <dt className="truncate font-mono text-[11px] uppercase tracking-wide text-faint">
+                  Total quote value
+                </dt>
+                <dd className="mt-2 flex items-baseline gap-2.5">
+                  <span className="font-mono text-3xl font-semibold tracking-tight text-title tabular-nums">
+                    {formatEur(pendingQuoteTotalEur)}
+                  </span>
+                  <span className="truncate text-xs text-muted-foreground tabular-nums">
+                    {pendingQuotes.length}{" "}
+                    {pendingQuotes.length === 1 ? "quote waiting" : "quotes waiting"}
+                  </span>
+                </dd>
+              </div>
+
+              <div className="min-w-0 px-5 py-4.5">
+                <dt className="truncate font-mono text-[11px] uppercase tracking-wide text-faint">
+                  Decided this shift
+                </dt>
+                <dd className="mt-2 flex items-baseline gap-2.5">
+                  <span className="font-mono text-3xl font-semibold tracking-tight text-title tabular-nums">
+                    {completedTotalCount}
+                  </span>
+                  <span className="truncate text-xs text-muted-foreground">
+                    synced to timelines
+                  </span>
+                </dd>
+              </div>
+            </dl>
+          </div>
+
+          {/* Segmented Filter Bar */}
+          <div className="max-w-full overflow-x-auto pb-0.5">
+            <div
+              className="inline-flex flex-nowrap items-center gap-1 rounded-lg bg-panel p-1"
+              role="tablist"
+              aria-label="Filter approvals and decisions"
+            >
+              {filterTabs.map((tab) => {
+                const isActive = filter === tab.id
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    onClick={() => setFilter(tab.id)}
+                    className={cn(
+                      "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[calc(var(--radius-lg)-3px)] px-3 py-1.5 text-xs font-medium outline-none transition-[color,background-color,transform] duration-150 ease-out focus-visible:ring-2 focus-visible:ring-ring/25 motion-safe:active:scale-[0.97] sm:px-3.5 sm:text-sm",
+                      isActive
+                        ? "bg-background text-title ring-1 ring-border/70 dark:bg-chip"
+                        : "text-muted-foreground hover:bg-chip hover:text-title"
+                    )}
+                  >
+                    <span>{tab.label}</span>
+                    <span
+                      className={cn(
+                        "inline-flex min-w-5 items-center justify-center rounded-md px-1.5 py-0.5 font-mono text-[11px] tabular-nums",
+                        isActive
+                          ? "bg-panel text-title dark:bg-background"
+                          : "bg-chip text-muted-foreground"
+                      )}
+                    >
+                      {tab.count}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          {/* Empty State */}
+          {isEmpty ? (
+            <div className={cn(PANEL_CARD_CLASS, "px-6 py-12 text-center")}>
+              <div className="mx-auto flex max-w-sm flex-col items-center space-y-2.5">
+                <BadgeCheckIcon className="size-6 text-success" />
+                <p className="text-base font-semibold text-title">
+                  {filter === "completed"
+                    ? "No decisions recorded yet"
+                    : "All sign-offs cleared for this shift"}
+                </p>
+                <p className="text-sm text-pretty text-muted-foreground">
+                  {filter === "completed"
+                    ? "Approved quotes, PM call requests, and operational decisions will appear here."
+                    : "Every owner quote and operational decision in this queue has been handled."}
+                </p>
+                {filter === "pending" && completedTotalCount > 0 && (
+                  <div className="pt-2">
+                    <Button
+                      type="button"
+                      variant="tactile-soft"
+                      size="sm"
+                      onClick={() => setFilter("completed")}
+                    >
+                      View completed ({completedTotalCount})
+                    </Button>
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-8">
+              {/* Owner Spend Quotes Section */}
+              {visibleQuotes.length > 0 && (
+                <section aria-labelledby="owner-quotes-heading" className="space-y-3.5">
+                  <div className="flex min-h-7 flex-wrap items-baseline justify-between gap-2 px-0.5">
+                    <h2 id="owner-quotes-heading" className="text-base font-semibold text-title">
+                      Owner spend quotes
+                    </h2>
+                    <p className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                      {visibleQuotes.length} {visibleQuotes.length === 1 ? "quote" : "quotes"} ·
+                      Owner outreach routed via PM
+                    </p>
+                  </div>
+
+                  <ul role="list" className="space-y-3.5">
+                    {visibleQuotes.map((app) => {
+                      const thread = ownerMessages.filter((m) => m.ownerName === app.ownerName)
+                      const isComposerOpen = openComposerId === app.id
+                      return (
+                        <OwnerQuoteRow
+                          key={app.id}
+                          approval={app}
+                          thread={thread}
+                          isPrimaryAction={app.id === topPendingQuoteId}
+                          composerOpen={isComposerOpen}
+                          draft={messageDrafts[app.id] ?? ""}
+                          onToggleComposer={() =>
+                            setOpenComposerId((prev) => (prev === app.id ? null : app.id))
+                          }
+                          onDraftChange={(value) =>
+                            setMessageDrafts((prev) => ({ ...prev, [app.id]: value }))
+                          }
+                          onSendNote={(e) => handleSendOwnerNote(app, e)}
+                          onApprove={() =>
+                            respondOwnerApproval(
+                              app.id,
+                              "approved",
+                              "Approved by Operations Admin & logged to case"
+                            )
+                          }
+                          onRequestCall={() =>
+                            respondOwnerApproval(
+                              app.id,
+                              "call_requested",
+                              `PM call requested with ${app.ownerContact} before authorising spend`
+                            )
+                          }
+                          onDecline={() =>
+                            respondOwnerApproval(
+                              app.id,
+                              "declined",
+                              "Declined — requested revised quote or alternative"
+                            )
+                          }
+                        />
+                      )
+                    })}
+                  </ul>
+                </section>
+              )}
+
+              {/* Operational Decisions Section */}
+              {visibleDecisions.length > 0 && (
+                <section aria-labelledby="ops-decisions-heading" className="space-y-3.5">
+                  <div className="flex min-h-7 flex-wrap items-baseline justify-between gap-2 px-0.5">
+                    <h2 id="ops-decisions-heading" className="text-base font-semibold text-title">
+                      Operational decisions
+                    </h2>
+                    <p className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                      {visibleDecisions.length}{" "}
+                      {visibleDecisions.length === 1 ? "decision" : "decisions"} · Relocations,
+                      compensation &amp; overrides
+                    </p>
+                  </div>
+
+                  <ul role="list" className="space-y-3.5">
+                    {visibleDecisions.map((dec) => (
+                      <OperationalDecisionRow
+                        key={dec.id}
+                        decision={dec}
+                        record={getDecisionRecord(dec)}
+                        isPrimaryAction={dec.id === topPendingDecisionId}
+                        onApprove={() => handleDecision(dec, "approved")}
+                        onDefer={() => handleDecision(dec, "deferred")}
+                      />
+                    ))}
+                  </ul>
+                </section>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+interface OwnerQuoteRowProps {
+  approval: OwnerApproval
+  thread: OwnerMessage[]
+  isPrimaryAction: boolean
+  composerOpen: boolean
+  draft: string
+  onToggleComposer: () => void
+  onDraftChange: (value: string) => void
+  onSendNote: (e: React.FormEvent) => void
+  onApprove: () => void
+  onRequestCall: () => void
+  onDecline: () => void
+}
+
+function OwnerQuoteRow({
+  approval,
+  thread,
+  isPrimaryAction,
+  composerOpen,
+  draft,
+  onToggleComposer,
+  onDraftChange,
+  onSendNote,
+  onApprove,
+  onRequestCall,
+  onDecline,
+}: OwnerQuoteRowProps) {
+  const statusMeta = QUOTE_STATUS_META[approval.status]
+  const overThreshold = approval.amountEur > approval.budgetLimitEur
+  const isOverDoubleLimit =
+    approval.budgetLimitEur > 0 && approval.amountEur > approval.budgetLimitEur * 2
+  const multiplierLabel = formatMultiplier(approval.amountEur, approval.budgetLimitEur)
+  const recentMessages = thread.slice(-2)
+
+  return (
+    <li className={cn(PANEL_CARD_CLASS, "space-y-4 p-5")}>
+      {/* Top 2-zone scan header */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0 flex-1 space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-mono text-xs font-medium text-faint">{approval.id}</span>
+            <Badge variant={statusMeta.variant} className="rounded-md">
+              {statusMeta.label}
+            </Badge>
+            <Badge variant="secondary" className="rounded-md">
+              {approval.unitName}
+            </Badge>
+            <span className="font-mono text-[11px] text-faint tabular-nums">
+              {formatTimeShort(approval.createdAt)}
+            </span>
+          </div>
+          <h3 className="text-base font-semibold tracking-tight text-title">{approval.title}</h3>
+        </div>
+
+        {/* Price callout box */}
+        <div className="shrink-0 rounded-lg bg-background px-3.5 py-2 text-right ring-1 ring-border/60">
+          <div className="font-mono text-2xl font-semibold tracking-tight text-title tabular-nums">
+            {formatEur(approval.amountEur)}
+          </div>
+          <p
+            className={cn(
+              "mt-0.5 text-xs tabular-nums",
+              overThreshold
+                ? isOverDoubleLimit
+                  ? "font-medium text-destructive"
+                  : "font-medium text-warning"
+                : "text-faint"
+            )}
+          >
+            {overThreshold ? (
+              <>
+                Over {formatEur(approval.budgetLimitEur)} limit
+                {multiplierLabel ? (
+                  <span className="ml-1 font-mono text-[11px]">{multiplierLabel}</span>
+                ) : null}
+              </>
+            ) : (
+              <>Within {formatEur(approval.budgetLimitEur)} limit</>
+            )}
+          </p>
+        </div>
+      </div>
+
+      {/* Concise summary */}
+      <p className="line-clamp-2 text-sm leading-relaxed text-pretty text-muted-foreground">
+        {approval.summary}
+      </p>
+
+      {/* Structured 3-Cell Key Facts Strip */}
+      <dl className="grid grid-cols-1 gap-3 rounded-lg bg-background p-3 ring-1 ring-border/60 sm:grid-cols-3">
+        <div className="min-w-0">
+          <dt className="truncate font-mono text-[10px] uppercase tracking-wide text-faint">
+            Vendor
+          </dt>
+          <dd className="mt-1 space-y-1">
+            <span className="block truncate text-xs font-medium text-title">{approval.vendor}</span>
+            {approval.quoteRef && (
+              <span className="inline-block max-w-full truncate rounded-md bg-panel px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+                {approval.quoteRef}
+              </span>
+            )}
+          </dd>
+        </div>
+
+        <div className="min-w-0">
+          <dt className="truncate font-mono text-[10px] uppercase tracking-wide text-faint">
+            Owner
+          </dt>
+          <dd className="mt-1 space-y-0.5">
+            <span className="block truncate text-xs font-medium text-title">
+              {approval.ownerContact}
+            </span>
+            <span className="block truncate text-[11px] text-muted-foreground">
+              {approval.ownerName}
+            </span>
+          </dd>
+        </div>
+
+        <div className="min-w-0">
+          <dt className="truncate font-mono text-[10px] uppercase tracking-wide text-faint">
+            Property Manager
+          </dt>
+          <dd className="mt-1 space-y-0.5">
+            <span className="block truncate text-xs font-medium text-title">
+              {approval.propertyManager}
+            </span>
+            <span className="block truncate text-[11px] text-muted-foreground">
+              Routed exclusively via PM
+            </span>
+          </dd>
+        </div>
+      </dl>
+
+      {/* Action bar (when pending) OR Confirmation strip (when decided) */}
+      {approval.status === "pending" ? (
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-border pt-3.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant={isPrimaryAction ? "tactile" : "tactile-soft"}
+              size="sm"
+              onClick={onApprove}
+            >
+              <CheckIcon className="size-3.5 shrink-0" />
+              Approve {formatEur(approval.amountEur)}
+            </Button>
+            <Button type="button" variant="outline" size="sm" onClick={onRequestCall}>
+              <PhoneIcon className="size-3.5 shrink-0" />
+              Request PM Call
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={onDecline}
+              className="hover:bg-chip"
+            >
+              Decline
+            </Button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              aria-expanded={composerOpen}
+              onClick={onToggleComposer}
+              className="text-muted-foreground hover:bg-chip hover:text-title"
+            >
+              <MailIcon className="size-3.5 shrink-0" />
+              <span>Message Owner / PM</span>
+              <ChevronRightIcon
+                className={cn(
+                  "size-3.5 shrink-0 transition-transform duration-150 ease-out",
+                  composerOpen && "rotate-90"
+                )}
+              />
+            </Button>
+
+            <Link
+              href={`/admin/tasks#${approval.caseId}`}
+              className="inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-muted-foreground transition-[color,background-color,transform] duration-150 ease-out hover:bg-chip hover:text-title focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring motion-safe:active:scale-[0.97]"
+            >
+              <span>Open {approval.caseId}</span>
+              <ArrowRightIcon className="size-3.5 shrink-0" />
+            </Link>
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-background px-3.5 py-2.5 text-xs ring-1 ring-border/60">
+          <div className="flex min-w-0 flex-1 items-start gap-2">
+            <div className="flex h-lh shrink-0 items-center">
+              {approval.status === "approved" ? (
+                <CircleCheckIcon className="size-4 shrink-0 text-success" />
+              ) : approval.status === "call_requested" ? (
+                <PhoneIcon className="size-3.5 shrink-0 text-warning" />
+              ) : (
+                <XIcon className="size-3.5 shrink-0 text-destructive" />
+              )}
+            </div>
+            <p className="text-pretty text-foreground/90">
+              <span className="font-semibold text-title">{statusMeta.label}</span>
+              {approval.decisionNote ? ` — ${approval.decisionNote}. ` : " — "}
+              <span className="text-muted-foreground">
+                Synced to {approval.propertyManager} and {approval.caseId}.
+              </span>
+            </p>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              aria-expanded={composerOpen}
+              onClick={onToggleComposer}
+              className="text-muted-foreground hover:text-title"
+            >
+              <MailIcon className="size-3 shrink-0" />
+              <span>Message Owner / PM</span>
+            </Button>
+            <Link
+              href={`/admin/tasks#${approval.caseId}`}
+              className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground transition-[color,background-color,transform] duration-150 ease-out hover:bg-panel hover:text-title focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring motion-safe:active:scale-[0.97]"
+            >
+              <span>Open {approval.caseId}</span>
+              <ArrowRightIcon className="size-3 shrink-0" />
+            </Link>
+          </div>
+        </div>
+      )}
+
+      {/* Collapsible inline Owner / PM messaging drawer */}
+      {composerOpen && (
+        <div className="space-y-3 rounded-lg bg-background p-3.5 ring-1 ring-border/60">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <p className="font-medium text-title">
+              PM thread with {approval.ownerContact} ({approval.ownerName})
+            </p>
+            <span className="text-faint">Sent via {approval.propertyManager}</span>
+          </div>
+
+          {recentMessages.length > 0 && (
+            <ul role="list" className="space-y-2">
+              {recentMessages.map((msg) => (
+                <li key={msg.id} className="rounded-lg bg-panel px-3 py-2 text-xs">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="font-medium text-title">{msg.senderName}</span>
+                    <span className="shrink-0 font-mono text-[11px] text-faint tabular-nums">
+                      {formatTimeShort(msg.sentAt)}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-pretty text-muted-foreground">{msg.body}</p>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <form onSubmit={onSendNote} className="flex items-center gap-2">
+            <Input
+              value={draft}
+              onChange={(e) => onDraftChange(e.target.value)}
+              placeholder={`Send update to ${approval.ownerContact} via ${approval.propertyManager}…`}
+              enterKeyHint="send"
+              className="bg-background text-base sm:text-sm"
+              aria-label={`Message ${approval.ownerContact} via ${approval.propertyManager}`}
+            />
+            <Button type="submit" variant="tactile" size="default" disabled={!draft.trim()}>
+              <SendIcon className="size-3.5 shrink-0" />
+              <span>Send</span>
+            </Button>
+          </form>
+        </div>
+      )}
+    </li>
+  )
+}
+
+interface OperationalDecisionRowProps {
+  decision: AdminDecision
+  record?: RecordedDecision
+  isPrimaryAction: boolean
+  onApprove: () => void
+  onDefer: () => void
+}
+
+function OperationalDecisionRow({
+  decision,
+  record,
+  isPrimaryAction,
+  onApprove,
+  onDefer,
+}: OperationalDecisionRowProps) {
+  const categoryMeta = DECISION_CATEGORY_META[decision.category]
+
+  return (
+    <li className={cn(PANEL_CARD_CLASS, "space-y-3.5 p-5")}>
+      {/* Top metadata row with prominent impact chip */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-mono text-xs font-medium text-faint">{decision.id}</span>
+          <Badge variant={categoryMeta.variant} className="rounded-md">
+            {categoryMeta.label}
+          </Badge>
+          {decision.urgent && !record && (
+            <Badge variant="destructive" className="rounded-md">
+              Urgent
+            </Badge>
+          )}
+          <span className="text-xs font-medium text-muted-foreground">
+            {decision.unitName} · {decision.city}
+          </span>
+        </div>
+
+        <span className="inline-flex shrink-0 items-center rounded-md bg-background px-2.5 py-1 font-mono text-xs font-medium text-title ring-1 ring-border/60 tabular-nums">
+          {decision.impactLabel}
+        </span>
+      </div>
+
+      {/* Title & Summary */}
+      <div className="space-y-1">
+        <h3 className="text-base font-semibold tracking-tight text-title">{decision.title}</h3>
+        <p className="line-clamp-2 text-sm leading-relaxed text-pretty text-muted-foreground">
+          {decision.summary}
+        </p>
+      </div>
+
+      {/* Solid AI Recommendation callout */}
+      <div className="flex items-start gap-2.5 rounded-lg bg-brand-muted px-3.5 py-2.5">
+        <div className="flex h-lh shrink-0 items-center text-xs">
+          <SparklesIcon className="size-3.5 shrink-0 text-title" />
+        </div>
+        <div className="min-w-0 space-y-0.5">
+          <span className="block font-mono text-[10px] font-medium uppercase tracking-wide text-faint">
+            AI recommendation
+          </span>
+          <p className="text-xs leading-relaxed text-pretty text-title">
+            {decision.recommendation}
+          </p>
+        </div>
+      </div>
+
+      {/* Action bar OR Confirmation strip */}
+      {!record ? (
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-border pt-3.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant={isPrimaryAction ? "tactile" : "tactile-soft"}
+              size="sm"
+              onClick={onApprove}
+            >
+              <CheckIcon className="size-3.5 shrink-0" />
+              {decision.approveLabel}
+            </Button>
+            <Button type="button" variant="outline" size="sm" onClick={onDefer}>
+              {decision.deferLabel}
+            </Button>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <span className="hidden text-xs text-faint sm:inline">{decision.team}</span>
+            <Link
+              href={`/admin/tasks#${decision.caseId}`}
+              className="inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-muted-foreground transition-[color,background-color,transform] duration-150 ease-out hover:bg-chip hover:text-title focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring motion-safe:active:scale-[0.97]"
+            >
+              <span>Open {decision.caseId}</span>
+              <ArrowRightIcon className="size-3.5 shrink-0" />
+            </Link>
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-background px-3.5 py-2.5 text-xs ring-1 ring-border/60">
+          <div className="flex min-w-0 flex-1 items-start gap-2">
+            <div className="flex h-lh shrink-0 items-center">
+              {record.status === "approved" ? (
+                <CircleCheckIcon className="size-4 shrink-0 text-success" />
+              ) : (
+                <BadgeCheckIcon className="size-4 shrink-0 text-warning" />
+              )}
+            </div>
+            <p className="text-pretty text-foreground/90">
+              <span className="font-semibold text-title">
+                {record.status === "approved" ? "Approved" : "Deferred"}
+              </span>{" "}
+              — {record.outcome}.{" "}
+              <span className="font-mono text-[11px] text-faint tabular-nums">{record.at}</span>
+            </p>
+          </div>
+
+          <Link
+            href={`/admin/tasks#${decision.caseId}`}
+            className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground transition-[color,background-color,transform] duration-150 ease-out hover:bg-panel hover:text-title focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring motion-safe:active:scale-[0.97]"
+          >
+            <span>Open {decision.caseId}</span>
+            <ArrowRightIcon className="size-3 shrink-0" />
+          </Link>
+        </div>
+      )}
+    </li>
+  )
+}
