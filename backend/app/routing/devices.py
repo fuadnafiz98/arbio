@@ -78,17 +78,23 @@ async def route_device(tx: Tx, services: Any, ev: Row, routed: Any) -> None:
     # The guest's own access: proof for their access need.
     if rid:
         case = await case_service.open_case_for(tx, rid)
-        if lock and lock["scope_type"] == "unit" and re.search(r"opened", text):
-            if case:
-                for n in await tx.all(
-                    tx.select(
-                        needs,
-                        needs.c.case_id == case["id"],
-                        needs.c.status == "open",
-                        needs.c.situation_type == "cannot_get_in",
-                    )
-                ):
-                    await record_proof(tx, n, "lock_opened")
+        if (
+            case
+            and case["unit_id"]
+            and lock
+            and lock["scope_type"] == "unit"
+            and lock["unit_id"] == case["unit_id"]
+            and re.search(r"\bopened\b", text)
+        ):
+            for need in await tx.all(
+                tx.select(
+                    needs,
+                    needs.c.case_id == case["id"],
+                    needs.c.status == "open",
+                    needs.c.situation_type == "cannot_get_in",
+                )
+            ):
+                await record_proof(tx, need, "lock_opened")
         if case:
             await _case_target(tx, routed, case)
 

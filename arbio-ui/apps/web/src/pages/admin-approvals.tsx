@@ -56,6 +56,9 @@ const QUOTE_STATUS_META: Record<
   declined: { label: "Declined", variant: "destructive" },
 }
 
+const isAwaitingDecision = (status: OwnerApproval["status"]) =>
+  status === "pending" || status === "call_requested"
+
 function formatEur(amount: number): string {
   return `€${amount.toLocaleString("de-DE")}`
 }
@@ -83,6 +86,13 @@ export function AdminApprovalsPage() {
   const [localDecisions, setLocalDecisions] = React.useState<Record<string, RecordedDecision>>({})
   const [openComposerId, setOpenComposerId] = React.useState<string | null>(null)
   const [messageDrafts, setMessageDrafts] = React.useState<Record<string, string>>({})
+  const [pendingStepUp, setPendingStepUp] = React.useState<{
+    approvalId: string
+    decision: "approved" | "declined"
+    note: string
+  } | null>(null)
+  const [submittingApprovalId, setSubmittingApprovalId] = React.useState<string | null>(null)
+  const [approvalErrorById, setApprovalErrorById] = React.useState<Record<string, string>>({})
 
   const decisions = React.useMemo(() => buildAdminDecisions(cases, units), [cases, units])
 
@@ -114,11 +124,11 @@ export function AdminApprovalsPage() {
   )
 
   const pendingQuotes = React.useMemo(
-    () => ownerApprovals.filter((a) => a.status === "pending"),
+    () => ownerApprovals.filter((a) => isAwaitingDecision(a.status)),
     [ownerApprovals]
   )
   const completedQuotes = React.useMemo(
-    () => ownerApprovals.filter((a) => a.status !== "pending"),
+    () => ownerApprovals.filter((a) => !isAwaitingDecision(a.status)),
     [ownerApprovals]
   )
 
@@ -150,7 +160,7 @@ export function AdminApprovalsPage() {
   }, [filter, pendingDecisions, completedDecisions])
 
   const topPendingQuoteId = React.useMemo(
-    () => visibleQuotes.find((q) => q.status === "pending")?.id ?? null,
+    () => visibleQuotes.find((q) => isAwaitingDecision(q.status))?.id ?? null,
     [visibleQuotes]
   )
 
@@ -175,6 +185,70 @@ export function AdminApprovalsPage() {
     if (!draft) return
     sendOwnerMessage(app.ownerName, draft, "pm")
     setMessageDrafts((prev) => ({ ...prev, [app.id]: "" }))
+  }
+
+  const handleQuoteAction = async (
+    app: OwnerApproval,
+    decision: "approved" | "call_requested" | "declined"
+  ) => {
+    if (submittingApprovalId === app.id) return
+    setApprovalErrorById((prev) => {
+      if (!(app.id in prev)) return prev
+      const next = { ...prev }
+      delete next[app.id]
+      return next
+    })
+    if (app.amountEur > 0 && decision !== "call_requested") {
+      setPendingStepUp({
+        approvalId: app.id,
+        decision,
+        note: "",
+      })
+      return
+    }
+    const defaultNote =
+      decision === "approved"
+        ? "Approved by Operations Admin & logged to case"
+        : decision === "declined"
+          ? "Declined — requested revised quote or alternative"
+          : `PM call requested with ${app.ownerContact} before authorising spend`
+    setSubmittingApprovalId(app.id)
+    try {
+      await respondOwnerApproval(app.id, decision, defaultNote, {
+        onError: (msg) => setApprovalErrorById((prev) => ({ ...prev, [app.id]: msg })),
+      })
+    } finally {
+      setSubmittingApprovalId((prev) => (prev === app.id ? null : prev))
+    }
+  }
+
+  const handleConfirmStepUp = async (app: OwnerApproval) => {
+    if (!pendingStepUp || pendingStepUp.approvalId !== app.id) return
+    if (submittingApprovalId === app.id) return
+    setApprovalErrorById((prev) => {
+      if (!(app.id in prev)) return prev
+      const next = { ...prev }
+      delete next[app.id]
+      return next
+    })
+    const decision = pendingStepUp.decision
+    const note =
+      pendingStepUp.note.trim() ||
+      (decision === "approved"
+        ? "Approved by Operations Admin & logged to case"
+        : "Declined — requested revised quote or alternative")
+    setSubmittingApprovalId(app.id)
+    try {
+      const ok = await respondOwnerApproval(app.id, decision, note, {
+        stepUpConfirmed: true,
+        onError: (msg) => setApprovalErrorById((prev) => ({ ...prev, [app.id]: msg })),
+      })
+      if (ok) {
+        setPendingStepUp(null)
+      }
+    } finally {
+      setSubmittingApprovalId((prev) => (prev === app.id ? null : prev))
+    }
   }
 
   const filterTabs: { id: ApprovalFilter; label: string; count: number }[] = [
@@ -344,6 +418,10 @@ export function AdminApprovalsPage() {
                     {visibleQuotes.map((app) => {
                       const thread = ownerMessages.filter((m) => m.ownerName === app.ownerName)
                       const isComposerOpen = openComposerId === app.id
+                      const activeStepUp =
+                        pendingStepUp?.approvalId === app.id
+                          ? { decision: pendingStepUp.decision, note: pendingStepUp.note }
+                          : null
                       return (
                         <OwnerQuoteRow
                           key={app.id}
@@ -352,6 +430,9 @@ export function AdminApprovalsPage() {
                           isPrimaryAction={app.id === topPendingQuoteId}
                           composerOpen={isComposerOpen}
                           draft={messageDrafts[app.id] ?? ""}
+                          submitting={submittingApprovalId === app.id}
+                          error={approvalErrorById[app.id]}
+                          pendingStepUp={activeStepUp}
                           onToggleComposer={() =>
                             setOpenComposerId((prev) => (prev === app.id ? null : app.id))
                           }
@@ -359,27 +440,16 @@ export function AdminApprovalsPage() {
                             setMessageDrafts((prev) => ({ ...prev, [app.id]: value }))
                           }
                           onSendNote={(e) => handleSendOwnerNote(app, e)}
-                          onApprove={() =>
-                            respondOwnerApproval(
-                              app.id,
-                              "approved",
-                              "Approved by Operations Admin & logged to case"
+                          onApprove={() => void handleQuoteAction(app, "approved")}
+                          onRequestCall={() => void handleQuoteAction(app, "call_requested")}
+                          onDecline={() => void handleQuoteAction(app, "declined")}
+                          onStepUpNoteChange={(value) =>
+                            setPendingStepUp((prev) =>
+                              prev && prev.approvalId === app.id ? { ...prev, note: value } : prev
                             )
                           }
-                          onRequestCall={() =>
-                            respondOwnerApproval(
-                              app.id,
-                              "call_requested",
-                              `PM call requested with ${app.ownerContact} before authorising spend`
-                            )
-                          }
-                          onDecline={() =>
-                            respondOwnerApproval(
-                              app.id,
-                              "declined",
-                              "Declined — requested revised quote or alternative"
-                            )
-                          }
+                          onConfirmStepUp={() => void handleConfirmStepUp(app)}
+                          onCancelStepUp={() => setPendingStepUp(null)}
                         />
                       )
                     })}
@@ -429,12 +499,18 @@ interface OwnerQuoteRowProps {
   isPrimaryAction: boolean
   composerOpen: boolean
   draft: string
+  submitting: boolean
+  error?: string
+  pendingStepUp: { decision: "approved" | "declined"; note: string } | null
   onToggleComposer: () => void
   onDraftChange: (value: string) => void
   onSendNote: (e: React.FormEvent) => void
   onApprove: () => void
   onRequestCall: () => void
   onDecline: () => void
+  onStepUpNoteChange: (value: string) => void
+  onConfirmStepUp: () => void
+  onCancelStepUp: () => void
 }
 
 function OwnerQuoteRow({
@@ -443,12 +519,18 @@ function OwnerQuoteRow({
   isPrimaryAction,
   composerOpen,
   draft,
+  submitting,
+  error,
+  pendingStepUp,
   onToggleComposer,
   onDraftChange,
   onSendNote,
   onApprove,
   onRequestCall,
   onDecline,
+  onStepUpNoteChange,
+  onConfirmStepUp,
+  onCancelStepUp,
 }: OwnerQuoteRowProps) {
   const statusMeta = QUOTE_STATUS_META[approval.status]
   const overThreshold = approval.amountEur > approval.budgetLimitEur
@@ -463,7 +545,13 @@ function OwnerQuoteRow({
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 flex-1 space-y-2">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="font-mono text-xs font-medium text-faint">{approval.id}</span>
+            <span className="font-mono text-xs font-medium text-faint">Ticket #{approval.id}</span>
+            <span className="font-mono text-xs text-muted-foreground">Case #{approval.caseId}</span>
+            {approval.jobTicketId != null && (
+              <Badge variant="outline" className="rounded-md font-mono text-[10px]">
+                Repair #{approval.jobTicketId}
+              </Badge>
+            )}
             <Badge variant={statusMeta.variant} className="rounded-md">
               {statusMeta.label}
             </Badge>
@@ -506,10 +594,15 @@ function OwnerQuoteRow({
         </div>
       </div>
 
-      {/* Concise summary */}
-      <p className="line-clamp-2 text-sm leading-relaxed text-pretty text-muted-foreground">
-        {approval.summary}
-      </p>
+      {/* Full untruncated technician quote scope */}
+      <div className="space-y-1">
+        <span className="block font-mono text-[10px] uppercase tracking-wide text-faint">
+          Scope
+        </span>
+        <p className="text-sm leading-relaxed text-pretty text-muted-foreground">
+          {approval.summary}
+        </p>
+      </div>
 
       {/* Structured 3-Cell Key Facts Strip */}
       <dl className="grid grid-cols-1 gap-3 rounded-lg bg-background p-3 ring-1 ring-border/60 sm:grid-cols-3">
@@ -518,12 +611,21 @@ function OwnerQuoteRow({
             Vendor
           </dt>
           <dd className="mt-1 space-y-1">
-            <span className="block truncate text-xs font-medium text-title">{approval.vendor}</span>
-            {approval.quoteRef && (
-              <span className="inline-block max-w-full truncate rounded-md bg-panel px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
-                {approval.quoteRef}
-              </span>
-            )}
+            <span className="block text-xs font-medium text-title">
+              {approval.vendor.trim() || "Assigned vendor"}
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {approval.quoteRef && (
+                <span className="inline-block max-w-full rounded-md bg-panel px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+                  {approval.quoteRef}
+                </span>
+              )}
+              {approval.jobTicketId != null && (
+                <span className="inline-block rounded-md bg-panel px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+                  Repair #{approval.jobTicketId}
+                </span>
+              )}
+            </div>
           </dd>
         </div>
 
@@ -556,61 +658,131 @@ function OwnerQuoteRow({
         </div>
       </dl>
 
-      {/* Action bar (when pending) OR Confirmation strip (when decided) */}
-      {approval.status === "pending" ? (
-        <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-border pt-3.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant={isPrimaryAction ? "tactile" : "tactile-soft"}
-              size="sm"
-              onClick={onApprove}
-            >
-              <CheckIcon className="size-3.5 shrink-0" />
-              Approve {formatEur(approval.amountEur)}
-            </Button>
-            <Button type="button" variant="outline" size="sm" onClick={onRequestCall}>
+      {/* Action bar (when awaiting decision) OR Confirmation strip (when decided) */}
+      {isAwaitingDecision(approval.status) ? (
+        <div className="space-y-3 border-t border-border pt-3.5">
+          {approval.status === "call_requested" && (
+            <div className="flex items-center gap-2 text-xs font-medium text-warning">
               <PhoneIcon className="size-3.5 shrink-0" />
-              Request PM Call
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={onDecline}
-              className="hover:bg-chip"
-            >
-              Decline
-            </Button>
+              <span>PM call requested — decision still open for approval or decline.</span>
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant={isPrimaryAction ? "tactile" : "tactile-soft"}
+                size="sm"
+                disabled={submitting}
+                onClick={onApprove}
+              >
+                <CheckIcon className="size-3.5 shrink-0" />
+                Approve {formatEur(approval.amountEur)}
+              </Button>
+              {approval.status === "pending" && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={submitting}
+                  onClick={onRequestCall}
+                >
+                  <PhoneIcon className="size-3.5 shrink-0" />
+                  {submitting && !pendingStepUp ? "Submitting…" : "Request PM Call"}
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={submitting}
+                onClick={onDecline}
+                className="hover:bg-chip"
+              >
+                Decline
+              </Button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-expanded={composerOpen}
+                onClick={onToggleComposer}
+                className="text-muted-foreground hover:bg-chip hover:text-title"
+              >
+                <MailIcon className="size-3.5 shrink-0" />
+                <span>Message Owner / PM</span>
+                <ChevronRightIcon
+                  className={cn(
+                    "size-3.5 shrink-0 transition-transform duration-150 ease-out",
+                    composerOpen && "rotate-90"
+                  )}
+                />
+              </Button>
+
+              <Link
+                href={`/admin/tasks#${approval.caseId}`}
+                className="inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-muted-foreground transition-[color,background-color,transform] duration-150 ease-out hover:bg-chip hover:text-title focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring motion-safe:active:scale-[0.97]"
+              >
+                <span>Open Case #{approval.caseId}</span>
+                <ArrowRightIcon className="size-3.5 shrink-0" />
+              </Link>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              aria-expanded={composerOpen}
-              onClick={onToggleComposer}
-              className="text-muted-foreground hover:bg-chip hover:text-title"
+          {pendingStepUp && (
+            <div className="space-y-2.5 rounded-lg bg-background p-3.5 ring-1 ring-border/70">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-title">
+                  Confirm {formatEur(approval.amountEur)}{" "}
+                  {pendingStepUp.decision === "approved" ? "approval" : "decline"} (step-up 2FA)
+                </p>
+                <span className="font-mono text-[10px] text-faint">
+                  Ticket #{approval.id} · Case #{approval.caseId}
+                </span>
+              </div>
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                <Input
+                  value={pendingStepUp.note}
+                  disabled={submitting}
+                  onChange={(e) => onStepUpNoteChange(e.target.value)}
+                  placeholder="Optional decision note…"
+                  aria-label={`Optional note for Ticket #${approval.id}`}
+                  className="h-8 bg-background text-xs"
+                />
+                <div className="flex shrink-0 items-center gap-2">
+                  <Button
+                    type="button"
+                    variant={pendingStepUp.decision === "approved" ? "tactile" : "destructive"}
+                    size="sm"
+                    disabled={submitting}
+                    onClick={onConfirmStepUp}
+                  >
+                    {submitting ? "Confirming…" : "Confirm"}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={submitting}
+                    onClick={onCancelStepUp}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              </div>
+            </div>
+          )}
+          {error && (
+            <p
+              role="alert"
+              className="rounded-lg bg-destructive-muted px-3 py-2 text-xs font-medium text-destructive"
             >
-              <MailIcon className="size-3.5 shrink-0" />
-              <span>Message Owner / PM</span>
-              <ChevronRightIcon
-                className={cn(
-                  "size-3.5 shrink-0 transition-transform duration-150 ease-out",
-                  composerOpen && "rotate-90"
-                )}
-              />
-            </Button>
-
-            <Link
-              href={`/admin/tasks#${approval.caseId}`}
-              className="inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-muted-foreground transition-[color,background-color,transform] duration-150 ease-out hover:bg-chip hover:text-title focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring motion-safe:active:scale-[0.97]"
-            >
-              <span>Open {approval.caseId}</span>
-              <ArrowRightIcon className="size-3.5 shrink-0" />
-            </Link>
-          </div>
+              {error}
+            </p>
+          )}
         </div>
       ) : (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-background px-3.5 py-2.5 text-xs ring-1 ring-border/60">
@@ -618,8 +790,6 @@ function OwnerQuoteRow({
             <div className="flex h-lh shrink-0 items-center">
               {approval.status === "approved" ? (
                 <CircleCheckIcon className="size-4 shrink-0 text-success" />
-              ) : approval.status === "call_requested" ? (
-                <PhoneIcon className="size-3.5 shrink-0 text-warning" />
               ) : (
                 <XIcon className="size-3.5 shrink-0 text-destructive" />
               )}
@@ -628,7 +798,7 @@ function OwnerQuoteRow({
               <span className="font-semibold text-title">{statusMeta.label}</span>
               {approval.decisionNote ? ` — ${approval.decisionNote}. ` : " — "}
               <span className="text-muted-foreground">
-                Synced to {approval.propertyManager} and {approval.caseId}.
+                Synced to {approval.propertyManager} and Case #{approval.caseId}.
               </span>
             </p>
           </div>
@@ -649,7 +819,7 @@ function OwnerQuoteRow({
               href={`/admin/tasks#${approval.caseId}`}
               className="inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground transition-[color,background-color,transform] duration-150 ease-out hover:bg-panel hover:text-title focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring motion-safe:active:scale-[0.97]"
             >
-              <span>Open {approval.caseId}</span>
+              <span>Open Case #{approval.caseId}</span>
               <ArrowRightIcon className="size-3 shrink-0" />
             </Link>
           </div>

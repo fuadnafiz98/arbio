@@ -10,6 +10,7 @@ the agent re-plans.
 
 import re
 from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
 from typing import Annotated, Any, Literal
 
 import sqlalchemy as sa
@@ -17,13 +18,16 @@ from fastapi import APIRouter, Depends, Query, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from app.api.deps import ApiError, get_services, jsonable, page
+from app.cases.service import ensure_case
 from app.db.models import (
     OPEN_TICKET_STATUSES,
+    cases,
     properties,
     reservations,
     ticket_updates,
     tickets,
     units,
+    uploads,
     vendor_hours,
     vendor_time_off,
     vendor_workers,
@@ -74,6 +78,10 @@ class AcceptIn(BaseModel):
     worker_id: int | None = None
 
 
+class EntryRequestIn(BaseModel):
+    planned_at: AwareDatetime | None = None
+
+
 class DeclineIn(BaseModel):
     reason: str = Field(min_length=1, max_length=2000)
 
@@ -82,7 +90,7 @@ class UpdateIn(BaseModel):
     note: str | None = Field(default=None, max_length=4000)
     blocked_on: str | None = None
     eta: AwareDatetime | None = None
-    cost_estimate_eur: float | None = Field(default=None, ge=0)
+    cost_estimate_eur: Decimal | None = Field(default=None, ge=0, max_digits=10, decimal_places=2)
     photos: list[str] = []
 
 
@@ -290,6 +298,19 @@ def _entry_consent(row: Row) -> bool:
 
 async def _consent_for(tx: Tx, t: Row, stay: Row) -> Row | None:
     """A decided guest-consent ticket in which this stay's guest said yes to entry."""
+    brief = t["brief"] or {}
+    if t["kind"] == "quote_request" or brief.get("quote_required"):
+        request = await tx.get(tickets, brief.get("entry_consent_id"))
+        if (
+            request
+            and request["status"] == "decided"
+            and request["reservation_id"] == stay["resource_id"]
+            and (request["result"] or {}).get("answer") == "yes"
+            and decisions.matches_repair_entry(t, request)
+        ):
+            return request
+        return None
+
     rows = await tx.all(
         tx.select(
             tickets,
@@ -311,6 +332,10 @@ async def _how_to_get_in(
     """Door codes only when the flat is empty or the guest consented, inside the window."""
     if not t["unit_id"]:
         return None, "This job is not in a flat."
+    if not decisions.repair_authorized(t):
+        return None, "Access details are available after the repair quote is approved."
+    if (t["brief"] or {}).get("repair_outside_flat"):
+        return None, "This repair is outside the flat."
     if t["status"] not in ("accepted", "blocked"):
         return None, "Access details are shown once you have accepted the job."
     planned = t["planned_at"]
@@ -546,6 +571,8 @@ async def vendor_offer(ticket_id: int, body: OfferIn, claims: Who, services: Svc
     now = services.now()
     async with services.db.tx() as tx:
         t = await _ticket(tx, claims, ticket_id, lock=True)
+        if not decisions.repair_authorized(t):
+            raise ApiError(409, "quote_required", "Submit the repair quote before offering work")
         if t["status"] not in ("offered", "open", "accepted"):
             raise ApiError(409, "bad_state", f"Ticket is {t['status']}")
         vendor = await tx.get(vendors, vid)
@@ -649,6 +676,8 @@ async def vendor_accept(ticket_id: int, body: AcceptIn, claims: Who, services: S
             w = await tx.get(vendor_workers, worker)
             if w is None or w["vendor_id"] != vid:
                 raise ApiError(422, "unknown_worker", "No such worker for this vendor")
+        if body.planned_at and not decisions.repair_authorized(row):
+            raise ApiError(409, "quote_required", "Approve the quote before scheduling repair work")
         planned = body.planned_at or row["planned_at"]
         try:
             row = await transition(
@@ -687,6 +716,115 @@ async def vendor_accept(ticket_id: int, body: AcceptIn, claims: Who, services: S
         )
         items = await _summaries(tx, [row])
     return jsonable(items[0])
+
+
+async def _cancel_entry_request(
+    tx: Tx, services: Services, job: Row, request: Row | None, by: str
+) -> None:
+    if (
+        request
+        and request["kind"] == "guest_consent"
+        and (request["decision"] or {}).get("for_ticket_id") == job["id"]
+        and request["status"] == "open"
+    ):
+        await transition(tx, services, request, "cancelled", by=by)
+
+
+@router.post("/vendor/tickets/{ticket_id}/request-entry")
+async def request_entry(
+    ticket_id: int, claims: Who, services: Svc, body: EntryRequestIn | None = None
+) -> dict[str, Any]:
+    vendor_id = _vendor_id(claims)
+    now = services.now()
+    async with services.db.tx() as tx:
+        job = await _ticket(tx, claims, ticket_id, lock=True)
+        brief = job["brief"] or {}
+        if not (job["kind"] == "quote_request" or brief.get("quote_required")):
+            raise ApiError(409, "not_quote_repair", "Use the existing entry process for this job")
+        if not decisions.repair_authorized(job) or job["status"] not in ("accepted", "blocked"):
+            raise ApiError(
+                409, "quote_required", "Approve the repair quote before requesting entry"
+            )
+        if not job["unit_id"] or brief.get("repair_outside_flat"):
+            raise ApiError(409, "entry_not_needed", "This repair does not require entry to a flat")
+        planned = ((body.planned_at if body else None) or job["planned_at"] or now).astimezone(UTC)
+        if planned + ACCESS_MARGIN <= now:
+            raise ApiError(409, "visit_passed", "Choose a new time for the visit")
+        stay = await _live_stay(tx, job["unit_id"], planned)
+        if stay is None:
+            raise ApiError(409, "no_guest_at_visit", "No guest is staying in the flat at that time")
+        reservation_id = stay["resource_id"]
+        case = await tx.get(cases, job["case_id"])
+        job_stay = job["reservation_id"] or (case["reservation_id"] if case else None)
+        if job_stay and reservation_id != job_stay:
+            raise ApiError(409, "visit_stay_mismatch", "Choose a time within this repair's stay")
+        checkout = datetime.combine(
+            stay["departure_date"], time.fromisoformat(stay["check_out_time"] or "11:00"), LOCAL
+        )
+        deadline = min(planned + ACCESS_MARGIN, checkout)
+        if deadline <= now:
+            raise ApiError(409, "visit_passed", "Choose a new time for the visit")
+
+        existing = await tx.get(tickets, brief.get("entry_consent_id"))
+        if (
+            existing
+            and planned == job["planned_at"]
+            and existing["reservation_id"] == reservation_id
+            and decisions.matches_repair_entry(job, existing)
+            and existing["status"] in ("open", "decided")
+        ):
+            consent = existing
+        else:
+            await _cancel_entry_request(tx, services, job, existing, claims.sub)
+            if case is None or case["reservation_id"] != reservation_id:
+                case, _ = await ensure_case(tx, services, reservation_id=reservation_id)
+            same_case = job["case_id"] == case["id"]
+            consent = await decisions.request(
+                tx,
+                services,
+                kind="guest_consent",
+                title="May the technician enter your flat?",
+                approver_type="guest",
+                approver_ref=reservation_id,
+                question=f"May the technician enter your flat for the repair on {fmt(planned)}?",
+                options=[{"id": "yes", "label": "Yes"}, {"id": "no", "label": "No"}],
+                decide_by=deadline,
+                case_ids=[case["id"]],
+                fault_id=job["fault_id"],
+                need_id=job["need_id"] if same_case else None,
+                reservation_id=reservation_id,
+                unit_id=job["unit_id"],
+                extra={
+                    "consent_kind": "entry",
+                    "for_ticket_id": job["id"],
+                    "vendor_id": vendor_id,
+                    "repair_quote_update_id": brief["quote"]["update_id"],
+                    "visit_at": planned.isoformat(),
+                },
+            )
+            job = await transition(
+                tx,
+                services,
+                job,
+                job["status"],
+                by=claims.sub,
+                planned_at=planned,
+                brief={**brief, "entry_consent_id": consent["id"]},
+            )
+            update = {"outcome": "entry_requested", "consent_ticket_id": consent["id"]}
+            await add_update(tx, job["id"], by=claims.sub, kind="change", body=update, at=now)
+            await notify_sessions(tx, services, job, "entry_requested", by=claims.sub, extra=update)
+
+    answer = (consent["result"] or {}).get("answer")
+    status = {"yes": "granted", "no": "declined"}.get(answer, "open")
+    return jsonable(
+        {
+            "id": job["id"],
+            "consent_ticket_id": consent["id"],
+            "planned_at": planned,
+            "status": status,
+        }
+    )
 
 
 @router.post("/vendor/tickets/{ticket_id}/decline")
@@ -735,6 +873,224 @@ async def vendor_decline(ticket_id: int, body: DeclineIn, claims: Who, services:
     return {"id": ticket_id, "status": "open", "handed_to": team}
 
 
+async def _uploaded_photos(tx: Tx, claims: Claims, urls: list[str]) -> list[str]:
+    """Resolve vendor-supplied proof to images uploaded by the acting persona."""
+    tokens = []
+    for url in urls:
+        match = re.fullmatch(r"/api/v1/(?:uploads|ui/media)/([A-Za-z0-9_-]+)", url)
+        if not match:
+            raise ApiError(422, "invalid_photo", "Attach a photo uploaded by this vendor")
+        tokens.append(match[1])
+    if tokens:
+        found = await tx.scalars(
+            tx.select_cols(uploads, uploads.c.token).where(
+                uploads.c.token.in_(tokens),
+                uploads.c.mime.like("image/%"),
+                uploads.c.created_by == claims.sub,
+            )
+        )
+        if set(tokens) != set(found):
+            raise ApiError(422, "invalid_photo", "Attach a photo uploaded by this vendor")
+    return [f"/api/v1/uploads/{token}" for token in dict.fromkeys(tokens)]
+
+
+async def _submit_repair_quote(
+    tx: Tx,
+    services: Services,
+    job: Row,
+    claims: Claims,
+    property_id: str | None,
+    estimate: Decimal,
+    update_body: dict[str, Any],
+) -> Row:
+    if job["type"] != "job":
+        raise ApiError(422, "not_a_job", "A quote must belong to a repair job")
+    if not update_body["note"] or not update_body["note"].strip():
+        raise ApiError(422, "quote_scope_required", "Describe the work covered by the quote")
+    brief = job["brief"] or {}
+    previous = brief.get("quote") or {}
+    if previous.get("update_id"):
+        update = await tx.get(ticket_updates, previous["update_id"])
+        if update and update["body"] == update_body and previous["status"] == "approved":
+            return job
+        if previous["status"] == "pending":
+            pending_id = previous["decision_ticket_id"]
+            pending = await tx.first(
+                tx.select(tickets, tickets.c.id == pending_id).with_for_update()
+            )
+            if pending and pending["status"] == "open":
+                if update and update["body"] == update_body:
+                    return job
+                await transition(tx, services, pending, "cancelled", by=claims.sub)
+
+    rules = await services.permission.property_rules(property_id or "")
+    threshold = Decimal(str(rules.consent_threshold_eur))
+    ceiling = job["budget_ceiling_eur"]
+    estimate_only = job["kind"] == "quote_request" or brief.get("quote_required")
+    over_ceiling = ceiling is not None and estimate > ceiling
+    owner_required = estimate > threshold and (estimate_only or ceiling is None or over_ceiling)
+    team_required = over_ceiling and not (estimate_only and ceiling == 0)
+    owner = (rules.managers or [{}])[0].get("sub")
+    if owner_required and (not property_id or not owner):
+        raise ApiError(
+            409, "quote_approver_unavailable", "No property owner can approve this quote"
+        )
+
+    if entry_id := brief.get("entry_consent_id"):
+        await _cancel_entry_request(tx, services, job, await tx.get(tickets, entry_id), claims.sub)
+        brief = {key: value for key, value in brief.items() if key != "entry_consent_id"}
+    vendor_id = _vendor_id(claims)
+    source = await add_update(
+        tx, job["id"], by=claims.sub, kind="estimate", body=update_body, at=services.now()
+    )
+    resume_status = (
+        previous["resume_status"]
+        if previous.get("status") == "pending"
+        else "on_hold"
+        if job["status"] == "on_hold"
+        else "accepted"
+    )
+    quote = {
+        "update_id": source["id"],
+        "decision_ticket_id": None,
+        "vendor_id": vendor_id,
+        "resume_status": resume_status,
+    }
+    fields: dict[str, Any] = {"cost_estimate_eur": estimate}
+    if owner_required or team_required:
+        vendor = await tx.get(vendors, vendor_id)
+        if owner_required:
+            kind, approver_type, approver_ref = "owner_consent", "property_manager", owner
+            options = []
+        else:
+            kind, approver_type = "choice", "team"
+            approver_ref = await store.pm_team_for_unit(tx, services, job["unit_id"])
+            options = [
+                {
+                    "id": "go_ahead",
+                    "label": f"Approve the quote of {estimate:.2f} EUR",
+                    "amount_eur": float(estimate),
+                },
+                {"id": "stop", "label": "Decline and stop the work"},
+            ]
+        decision = await decisions.request(
+            tx,
+            services,
+            kind=kind,
+            title=f"Approve repair quote: {job['title']}",
+            approver_type=approver_type,
+            approver_ref=approver_ref,
+            question=f"{vendor['name']} quoted {estimate:.2f} EUR. Approve this repair?",
+            why=(
+                f"The quote exceeds the property's approval threshold of {threshold:.2f} EUR."
+                if owner_required
+                else f"The quote exceeds the job's approved limit of {ceiling:.2f} EUR."
+            ),
+            options=options,
+            amount_eur=float(estimate),
+            limits={
+                "consent_threshold_eur": float(threshold),
+                "previous_budget_ceiling_eur": float(ceiling) if ceiling is not None else None,
+            },
+            case_ids=list(
+                dict.fromkeys(
+                    [case_id for case_id in [job["case_id"], *job["case_ids"]] if case_id]
+                )
+            ),
+            fault_id=job["fault_id"],
+            need_id=job["need_id"],
+            reservation_id=job["reservation_id"],
+            unit_id=job["unit_id"],
+            property_ids=[property_id] if property_id else [],
+            extra={
+                "for_ticket_id": job["id"],
+                "vendor_id": vendor_id,
+                "vendor": vendor["name"],
+                "quote_update_id": source["id"],
+                "quote_ref": f"ticket-update:{source['id']}",
+                "quote_scope": update_body["note"],
+                "estimate_eur": float(estimate),
+                "ceiling_eur": float(ceiling) if ceiling is not None else None,
+            },
+        )
+        quote.update(status="pending", decision_ticket_id=decision["id"], authorization=None)
+        status, outcome = "on_hold", "quote_approval_requested"
+    else:
+        authorization = "existing_cap" if ceiling is not None and ceiling >= estimate else "policy"
+        quote.update(status="approved", authorization=authorization)
+        fields["budget_ceiling_eur"] = max(estimate, ceiling or 0)
+        status = (
+            "blocked"
+            if update_body["blocked_on"] and resume_status == "accepted"
+            else resume_status
+        )
+        outcome = "quote_approved"
+
+    fields["brief"] = {**brief, "quote": quote}
+    row = await transition(tx, services, job, status, by=claims.sub, **fields)
+    await notify_sessions(
+        tx,
+        services,
+        row,
+        outcome,
+        by=claims.sub,
+        extra={
+            "vendor_id": vendor_id,
+            "quote_update_id": source["id"],
+            "decision_ticket_id": quote["decision_ticket_id"],
+        },
+    )
+    return row
+
+
+async def _record_vendor_progress(
+    tx: Tx,
+    services: Services,
+    row: Row,
+    claims: Claims,
+    *,
+    blocked_on: str | None,
+    eta: datetime | None,
+) -> None:
+    # Code reaction (section 17): blocked or new ETA updates linked fault, flags
+    # threatened promises, wakes linked cases, and re-ranks them.
+    if blocked_on or eta:
+        from app.db.models import promises as promises_tbl
+        from app.faults import service as fault_service
+        from app.ranking.score import rank_linked, rank_ticket
+
+        if row["fault_id"] and eta:
+            vendor = await tx.get(vendors, _vendor_id(claims))
+            await fault_service.set_eta(
+                tx,
+                services,
+                row["fault_id"],
+                eta_at=eta,
+                eta_status="confirmed",
+                by=vendor["name"] if vendor else claims.sub,
+            )
+        linked_cids = list(
+            dict.fromkeys(
+                [c for c in (row["case_ids"] or []) if c]
+                + ([row["case_id"]] if row["case_id"] else [])
+            )
+        )
+        if linked_cids:
+            open_proms = await tx.all(
+                tx.select(
+                    promises_tbl,
+                    promises_tbl.c.case_id.in_(linked_cids),
+                    promises_tbl.c.status == "open",
+                )
+            )
+            for pr in open_proms:
+                if blocked_on or (eta and pr["due_at"] and pr["due_at"] < eta):
+                    await tx.set(promises_tbl, pr["id"], status="renegotiated")
+            for cid in linked_cids:
+                await rank_linked(tx, services, case_id=cid)
+        await rank_ticket(tx, services, row["id"])
+
+
 @router.post("/vendor/tickets/{ticket_id}/update")
 async def vendor_update(ticket_id: int, body: UpdateIn, claims: Who, services: Svc):
     vid = _vendor_id(claims)
@@ -743,128 +1099,58 @@ async def vendor_update(ticket_id: int, body: UpdateIn, claims: Who, services: S
         t = await _ticket(tx, claims, ticket_id, lock=True)
         if t["status"] not in ("accepted", "blocked", "on_hold"):
             raise ApiError(409, "bad_state", f"Ticket is {t['status']}")
-        vendor = await tx.get(vendors, vid)
-        note = _clean_note(services, body.note, t, await _property_of(tx, t["unit_id"]))
-        ceiling = float(t["budget_ceiling_eur"]) if t["budget_ceiling_eur"] is not None else None
+        photos = await _uploaded_photos(tx, claims, body.photos)
         estimate = body.cost_estimate_eur
-        over = estimate is not None and ceiling is not None and estimate > ceiling
-        fields: dict[str, Any] = {}
+        property_id = await _property_of(tx, t["unit_id"])
+        update_body = {
+            "note": _clean_note(services, body.note, t, property_id),
+            "blocked_on": body.blocked_on,
+            "eta": body.eta.isoformat() if body.eta else None,
+            "cost_estimate_eur": float(estimate) if estimate is not None else None,
+            "photos": photos,
+            "vendor_id": vid,
+        }
         if estimate is not None:
-            fields["cost_estimate_eur"] = estimate
-        decision_id = None
-        if over:
-            status, kind, what = "on_hold", "estimate", "estimate_above_ceiling"
-        elif body.blocked_on:
+            row = await _submit_repair_quote(
+                tx, services, t, claims, property_id, estimate, update_body
+            )
+            quote = row["brief"]["quote"]
+            if decisions.repair_authorized(row):
+                await _record_vendor_progress(
+                    tx, services, row, claims, blocked_on=body.blocked_on, eta=body.eta
+                )
+            return jsonable(
+                {
+                    "id": ticket_id,
+                    "status": row["status"],
+                    "decision_ticket_id": quote["decision_ticket_id"],
+                    "cost_estimate_eur": row["cost_estimate_eur"],
+                    "budget_ceiling_eur": row["budget_ceiling_eur"],
+                }
+            )
+        if body.blocked_on and t["status"] != "on_hold":
             status, kind, what = "blocked", "blocked", "blocked"
         else:
             status = t["status"]
-            kind = "estimate" if estimate is not None else ("photo" if body.photos else "note")
+            kind = "photo" if photos else "note"
             what = kind
         try:
-            row = await transition(tx, services, t, status, by=claims.sub, **fields)
+            row = await transition(tx, services, t, status, by=claims.sub)
         except TicketError as exc:
             raise _ticket_error(exc) from exc
-        if over:
-            team = await store.pm_team_for_unit(tx, services, t["unit_id"])
-            dec = await decisions.request(
-                tx,
-                services,
-                kind="choice",
-                title=f"Estimate above budget: {t['title']}",
-                approver_type="team",
-                approver_ref=team,
-                question=f"{vendor['name']} estimates {estimate:.0f} EUR, above the ceiling of "
-                f"{ceiling:.0f} EUR. Go ahead?",
-                why="An estimate above the ticket's ceiling stops the work until a person decides.",
-                options=[
-                    {
-                        "id": "go_ahead",
-                        "label": f"Go ahead at up to {estimate:.0f} EUR",
-                        "cost": f"{estimate:.0f} EUR",
-                        "amount_eur": estimate,
-                    },
-                    {
-                        "id": "stop",
-                        "label": f"Stop; keep the ceiling of {ceiling:.0f} EUR",
-                        "cost": "no extra cost",
-                        "amount_eur": None,
-                    },
-                ],
-                amount_eur=estimate,
-                case_ids=list(t["case_ids"] or ([t["case_id"]] if t["case_id"] else [])),
-                fault_id=t["fault_id"],
-                need_id=t["need_id"],
-                reservation_id=t["reservation_id"],
-                unit_id=t["unit_id"],
-                extra={
-                    "for_ticket_id": t["id"],
-                    "vendor_id": vid,
-                    "estimate_eur": estimate,
-                    "ceiling_eur": ceiling,
-                },
-            )
-            decision_id = dec["id"]
-        await add_update(
-            tx,
-            t["id"],
-            by=claims.sub,
-            kind=kind,
-            body={
-                "note": note,
-                "blocked_on": body.blocked_on,
-                "eta": body.eta.isoformat() if body.eta else None,
-                "cost_estimate_eur": estimate,
-                "photos": body.photos,
-                "vendor_id": vid,
-                "decision_ticket_id": decision_id,
-            },
-            at=now,
+        await add_update(tx, t["id"], by=claims.sub, kind=kind, body=update_body, at=now)
+        await _record_vendor_progress(
+            tx, services, row, claims, blocked_on=body.blocked_on, eta=body.eta
         )
-        # Code reaction (section 17): blocked or new ETA updates linked fault, flags
-        # threatened promises, wakes linked cases, and re-ranks them.
-        if body.blocked_on or body.eta:
-            from app.db.models import promises as promises_tbl
-            from app.faults import service as fault_service
-            from app.ranking.score import rank_linked, rank_ticket
-
-            if row["fault_id"] and body.eta:
-                await fault_service.set_eta(
-                    tx,
-                    services,
-                    row["fault_id"],
-                    eta_at=body.eta,
-                    eta_status="confirmed",
-                    by=vendor["name"] if vendor else claims.sub,
-                )
-            linked_cids = list(
-                dict.fromkeys(
-                    [c for c in (row["case_ids"] or []) if c]
-                    + ([row["case_id"]] if row["case_id"] else [])
-                )
-            )
-            if linked_cids:
-                open_proms = await tx.all(
-                    tx.select(
-                        promises_tbl,
-                        promises_tbl.c.case_id.in_(linked_cids),
-                        promises_tbl.c.status == "open",
-                    )
-                )
-                for pr in open_proms:
-                    if body.blocked_on or (body.eta and pr["due_at"] and pr["due_at"] < body.eta):
-                        await tx.set(promises_tbl, pr["id"], status="renegotiated")
-                for cid in linked_cids:
-                    await rank_linked(tx, services, case_id=cid)
-            await rank_ticket(tx, services, row["id"])
         await notify_sessions(
             tx,
             services,
             row,
             what,
             by=claims.sub,
-            extra={"vendor_id": vid, "decision_ticket_id": decision_id},
+            extra={"vendor_id": vid},
         )
-    return jsonable({"id": ticket_id, "status": row["status"], "decision_ticket_id": decision_id})
+    return jsonable({"id": ticket_id, "status": row["status"], "decision_ticket_id": None})
 
 
 @router.post("/vendor/tickets/{ticket_id}/done")
@@ -873,13 +1159,29 @@ async def vendor_done(ticket_id: int, body: DoneIn, claims: Who, services: Svc):
     now = services.now()
     async with services.db.tx() as tx:
         t = await _ticket(tx, claims, ticket_id, lock=True)
-        if t["status"] not in ("accepted", "blocked"):
+        if not decisions.repair_authorized(t):
+            raise ApiError(409, "quote_required", "The repair quote needs approval before work")
+        brief = t["brief"] or {}
+        if brief.get("quote_required") and not brief.get("repair_outside_flat") and t["unit_id"]:
+            stay = await _live_stay(tx, t["unit_id"], t["planned_at"] or now)
+            if stay and await _consent_for(tx, t, stay) is None:
+                raise ApiError(409, "guest_consent_required", "The guest must agree to a visit")
+        proof_type = t["proof_type"]
+        existing_proof = list(t["proof"] or [])
+        adding_missing_photo = (
+            t["status"] == "done_claimed"
+            and proof_type == "photo"
+            and bool(body.photos)
+            and not any_satisfies(proof_type, existing_proof)
+        )
+        if t["status"] not in ("accepted", "blocked") and not adding_missing_photo:
             raise ApiError(409, "bad_state", f"Ticket is {t['status']}")
+        photos = await _uploaded_photos(tx, claims, body.photos)
         note = _clean_note(services, body.note, t, await _property_of(tx, t["unit_id"]))
         stamp = now.isoformat()
         items: list[dict[str, Any]] = []
-        if body.photos:
-            items.append({"kind": "photo", "urls": body.photos, "at": stamp, "by": claims.sub})
+        if photos:
+            items.append({"kind": "photo", "urls": photos, "at": stamp, "by": claims.sub})
         if note:
             items.append(
                 {
@@ -893,7 +1195,7 @@ async def vendor_done(ticket_id: int, body: DoneIn, claims: Who, services: Svc):
         reading: dict[str, Any] | None = None
         if body.reading is not None:
             handle = (t["brief"] or {}).get("handle")
-            if t["proof_type"] == "reading":
+            if proof_type == "reading":
                 code = str(body.reading.get("code") or body.reading.get("value") or "").strip()
                 match = False
                 if handle and code:
@@ -919,39 +1221,35 @@ async def vendor_done(ticket_id: int, body: DoneIn, claims: Who, services: Svc):
                 reading = {"match": match}
             else:
                 reading = {"given": True}
-        proof = list(t["proof"] or []) + items
-        result_body = {"note": note, "photos": body.photos, "done_at": stamp, "by": claims.sub}
-        if reading is not None:
-            result_body["reading"] = reading
+        proof = existing_proof + items
+        note_body = {"note": note, "photos": photos, "reading": reading, "vendor_id": vid}
+        if adding_missing_photo:
+            status = "proven"
+            result_body = {**(t["result"] or {}), "photos": photos}
+            note_body["outcome"] = "proof_added"
+        else:
+            status = "done_claimed"
+            result_body = {"note": note, "photos": photos, "done_at": stamp, "by": claims.sub}
+            if reading is not None:
+                result_body["reading"] = reading
+            note_body["outcome"] = "done_claimed"
         try:
             row = await transition(
-                tx, services, t, "done_claimed", by=claims.sub, proof=proof, result=result_body
+                tx, services, t, status, by=claims.sub, proof=proof, result=result_body
             )
         except TicketError as exc:
             raise _ticket_error(exc) from exc
-        await add_update(
-            tx,
-            t["id"],
-            by=claims.sub,
-            kind="note",
-            body={
-                "note": note,
-                "photos": body.photos,
-                "reading": reading,
-                "outcome": "done_claimed",
-                "vendor_id": vid,
-            },
-            at=now,
-        )
+        await add_update(tx, t["id"], by=claims.sub, kind="note", body=note_body, at=now)
         what = "done_claimed"
-        if t["proof_type"] != "device_reading" and any_satisfies(t["proof_type"], proof):
-            row = await transition(tx, services, row, "proven", by=claims.sub)
+        if proof_type != "device_reading" and any_satisfies(proof_type, proof):
+            if not adding_missing_photo:
+                row = await transition(tx, services, row, "proven", by=claims.sub)
             await add_update(
                 tx,
                 t["id"],
                 by=claims.sub,
                 kind="change",
-                body={"outcome": "proven", "proof_type": t["proof_type"], "vendor_id": vid},
+                body={"outcome": "proven", "proof_type": proof_type, "vendor_id": vid},
                 at=now,
             )
             what = "proven"

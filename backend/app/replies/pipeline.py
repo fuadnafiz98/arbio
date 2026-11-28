@@ -14,7 +14,7 @@ from typing import Any
 from sqlalchemy.dialects.postgresql import insert
 
 from app.cases.service import note_reply, response_times
-from app.db.models import assist_items, cases, messages, needs, reply_drafts
+from app.db.models import assist_items, cases, messages, needs, reply_drafts, tickets, vendors
 from app.db.session import Row, Tx
 from app.events.stream import Audience
 from app.ingest.credentials import known_values
@@ -23,6 +23,7 @@ from app.replies import critic as critic_mod
 from app.replies import draft as draft_mod
 from app.replies.brief import Brief
 from app.replies.checks import blocking_failed, code_checks, failed
+from app.tickets.proof import jobs_for_need, repair_work_proven
 from app.timeutil import DEFAULT_TZ, combine_local, to_local, tz_for_unit
 
 AGENT_SENDER = "Arbio assistant (automated)"
@@ -99,6 +100,55 @@ async def _situation(tx: Tx, brief: Brief, case: Row | None) -> str | None:
         where.append(needs.c.id.in_(brief.need_ids))
     row = await tx.first(tx.select(needs, *where).order_by(needs.c.id))
     return row["situation_type"] if row else None
+
+
+async def _repair_proof_checks(tx: Tx, case_id: int | None, brief: Brief) -> list[dict]:
+    """Check the repair records independently of the drafter's claim or cited source."""
+    checks = []
+    for need_id in {p.need_id for p in brief.points if p.key == "repair_work_reported"}:
+        need = await tx.get(needs, need_id) if need_id else None
+        verified = False
+        if need and need["case_id"] == case_id and need["situation_type"] == "something_broken":
+            verified = repair_work_proven(await jobs_for_need(tx, need))
+        checks.append(
+            {
+                "name": "repair_work_proven",
+                "passed": verified,
+                "blocking": True,
+                "detail": f"Need {need_id} has verified work"
+                if verified
+                else "Missing linked repair proof",
+            }
+        )
+    for point in brief.points:
+        if point.key != "repair_authorized":
+            continue
+        from app.tickets.decisions import repair_authorized
+
+        source = (point.source or "").removeprefix("ticket:")
+        job = (
+            await tx.get(tickets, int(source))
+            if source.isascii() and source.isdigit() and len(source) < 19
+            else None
+        )
+        quote = ((job["brief"] or {}).get("quote") or {}) if job else {}
+        vendor = await tx.get(vendors, quote["vendor_id"]) if quote.get("vendor_id") else None
+        checks.append(
+            {
+                "name": "repair_authorized",
+                "passed": bool(
+                    job
+                    and job["case_id"] == case_id
+                    and job["status"] in ("accepted", "blocked")
+                    and vendor
+                    and vendor["name"] == point.params.get("who")
+                    and repair_authorized(job)
+                ),
+                "blocking": True,
+                "detail": "The assigned vendor and spending authority must match the current job.",
+            }
+        )
+    return checks
 
 
 async def _result_from_row(tx: Tx, row: Row) -> dict[str, Any]:
@@ -226,6 +276,8 @@ async def run_pipeline(
         )
         rewritten = True
     verdict = {**verdict, "rewritten": rewritten}
+
+    checks.extend(await _repair_proof_checks(tx, case_id, brief))
 
     # Section 8 step 11 & section 20: re-read cases.mode under a row lock right before sending.
     # If a person took over while the turn was running, convert the reply to a suggestion!

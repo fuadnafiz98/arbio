@@ -35,6 +35,7 @@ export const loadField = once(() => import("@/pages/field"))
 export const loadOwner = once(() => import("@/pages/owner-portal"))
 export const loadPortfolio = once(() => import("@/pages/portfolio"))
 export const loadDocs = once(() => import("@/pages/docs"))
+export const loadDemo = once(() => import("@/pages/demo"))
 
 export function loaderFor(href: string) {
   if (href.startsWith("/teams/board")) return loadTeamsBoard
@@ -59,6 +60,7 @@ export function loaderFor(href: string) {
   if (href.startsWith("/owner")) return loadOwner
   if (href.startsWith("/portfolio")) return loadPortfolio
   if (href.startsWith("/docs")) return loadDocs
+  if (href.startsWith("/demo")) return loadDemo
   return loadHome
 }
 

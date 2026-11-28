@@ -25,6 +25,13 @@ PM_TEAM = {
 }
 
 
+def repair_cost_ceiling(
+    budget_ceiling_eur: float | None, amount_eur: float | None, surcharge_eur: float | None
+) -> float:
+    """The stated cap or quoted price with its additional call-out fee, whichever is higher."""
+    return max(budget_ceiling_eur or 0, (amount_eur or 0) + (surcharge_eur or 0))
+
+
 class TicketSpec(BaseModel):
     type: Literal["job", "handover", "outside_request", "fact_check"] = "job"
     title: str
@@ -55,10 +62,17 @@ class TicketSpec(BaseModel):
     proof_type: (
         Literal["photo", "staff_note", "reading", "device_reading", "guest_confirms", "none"] | None
     ) = None
-    budget_ceiling_eur: float | None = None
-    amount_eur: float | None = None
+    quote_required: bool = Field(
+        default=False,
+        description="Request a remote written estimate only. Omit all prices and planned times.",
+    )
+    budget_ceiling_eur: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    amount_eur: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     surcharge_eur: float | None = Field(
-        None, description="Extra cost when the vendor is only free at an emergency rate"
+        None,
+        ge=0,
+        allow_inf_nan=False,
+        description="Extra cost when the vendor is only free at an emergency rate",
     )
     alternative_planned_at: datetime | None = Field(
         None, description="The vendor's next regular time, offered as the cheaper option"
@@ -72,6 +86,10 @@ class TicketSpec(BaseModel):
     )
     need_id: int | None = None
     brief_language: str | None = None
+
+    @property
+    def cost_ceiling(self) -> float:
+        return repair_cost_ceiling(self.budget_ceiling_eur, self.amount_eur, self.surcharge_eur)
 
 
 class OpenTickets(BaseModel):
@@ -131,47 +149,79 @@ async def _live_surcharge(
     return 0.0
 
 
+def _resumed_choice(ctx: ToolCtx, ticket_id: int | None, *options: str) -> bool:
+    resumed = ctx.resumed_ticket
+    return (
+        resumed is not None
+        and resumed["kind"] == "choice"
+        and resumed["status"] == "decided"
+        and resumed["id"] == ticket_id
+        and (resumed["result"] or {}).get("option_id") in options
+    )
+
+
+async def with_live_callout(
+    tx: Tx, ctx: ToolCtx, args: "OpenTickets | AssignVendor"
+) -> "OpenTickets | AssignVendor":
+    """Use the vendor's current call-out rate in the gate and in the saved decision."""
+    if isinstance(args, OpenTickets):
+        specs = []
+        for spec in args.tickets:
+            if spec.owner_type == "vendor" and spec.vendor_id and not spec.quote_required:
+                fee = await _live_surcharge(
+                    tx,
+                    ctx,
+                    vendor_id=spec.vendor_id,
+                    trade=spec.trade or trade_for(spec.title),
+                    planned_at=spec.planned_at,
+                    worker_id=spec.worker_id,
+                )
+                if fee > (spec.surcharge_eur or 0):
+                    spec = spec.model_copy(update={"surcharge_eur": fee})
+            specs.append(spec)
+        return args.model_copy(update={"tickets": specs})
+
+    job = await tx.get(tickets, args.ticket_id)
+    fee = await _live_surcharge(
+        tx,
+        ctx,
+        vendor_id=args.vendor_id,
+        trade=job["trade"] if job else None,
+        planned_at=args.planned_at or (job["planned_at"] if job else None),
+        worker_id=args.worker_id,
+    )
+    return (
+        args.model_copy(update={"surcharge_eur": fee}) if fee > (args.surcharge_eur or 0) else args
+    )
+
+
 async def _open_permission(
     ctx: ToolCtx, tx: Tx, args: OpenTickets
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    surcharge = 0.0
-    amount = 0.0
-    first_unit: str | None = None
-    first_vendor: int | None = None
-    first_trade: str | None = None
-    for spec in args.tickets:
-        uid = (
-            spec.unit_id
-            or (ctx.case["unit_id"] if ctx.case else None)
-            or (ctx.fault["scope_id"] if ctx.fault and ctx.fault["scope"] == "unit" else None)
-        )
-        if first_unit is None and uid:
-            first_unit = uid
-        if first_vendor is None and spec.vendor_id:
-            first_vendor = spec.vendor_id
-        trade = spec.trade or (trade_for(spec.title) if spec.owner_type == "vendor" else None)
-        if first_trade is None and trade:
-            first_trade = trade
-        spec_surcharge = float(spec.surcharge_eur or 0)
-        if spec.owner_type == "vendor" and spec.vendor_id and not args.decision_ticket_id:
-            live = await _live_surcharge(
-                tx,
-                ctx,
-                vendor_id=spec.vendor_id,
-                trade=trade,
-                planned_at=spec.planned_at,
-                worker_id=spec.worker_id,
-            )
-            spec_surcharge = max(spec_surcharge, live)
-        surcharge = max(surcharge, spec_surcharge)
-        amount = max(amount, float(spec.amount_eur or spec.budget_ceiling_eur or 0))
+    # The permission service needs the property of the quoted work, which can differ
+    # from the case's home unit in a multi-unit repair.
+    costly = max(args.tickets, key=lambda item: item.surcharge_eur or 0)
+    quoted = max(args.tickets, key=lambda item: item.cost_ceiling)
+    surcharge_decided = _resumed_choice(ctx, args.decision_ticket_id, "now", "regular")
+    surcharge = 0 if surcharge_decided else costly.surcharge_eur or 0
+    spec = costly if surcharge else quoted
+    unit_id = (
+        spec.unit_id
+        or (ctx.case["unit_id"] if ctx.case else None)
+        or (ctx.fault["scope_id"] if ctx.fault and ctx.fault["scope"] == "unit" else None)
+    )
+    unit = await tx.get(units, unit_id) if unit_id else None
     return (
-        {"unit_id": first_unit, "city": await _unit_city(tx, first_unit)},
         {
-            "surcharge_eur": surcharge if not args.decision_ticket_id else 0,
-            "amount_eur": amount,
-            "vendor_id": first_vendor,
-            "trade": first_trade,
+            "unit_id": unit_id,
+            "city": unit["city"] if unit else None,
+            "property_id": unit["property_id"] if unit else None,
+        },
+        {
+            "surcharge_eur": surcharge,
+            "amount_eur": quoted.cost_ceiling,
+            "vendor_id": spec.vendor_id,
+            "trade": spec.trade or (trade_for(spec.title) if spec.vendor_id else None),
         },
     )
 
@@ -225,7 +275,13 @@ async def _open_decision(ctx: ToolCtx, tx: Tx, args: OpenTickets, answer: Any) -
     description=(
         "Open one or many tickets in one transaction: jobs for a vendor (pick one from "
         "find_vendors and give vendor_id and vendor_reason), hand-overs to a team, requests to "
-        "a property manager, fact checks. A ticket whose goal is already open links instead."
+        "a property manager, fact checks. For a repair reported by a guest without a recorded price, "
+        "offer the selected vendor a remote written estimate request with quote_required=true, "
+        "the trade and repair proof type. Leave prices and planned_at unset. For other quoted repairs, propose the job itself "
+        "with owner_type=vendor, vendor_id, trade, budget_ceiling_eur and proof_type. "
+        "The gate requests any required owner consent and resumes that exact job when approved. "
+        "A handover only asks a person to take work and cannot authorize or dispatch a vendor. "
+        "A ticket whose goal is already open links instead."
     ),
     group="work",
     permission=_open_permission,
@@ -308,11 +364,40 @@ async def open_tickets(ctx: ToolCtx, tx: Tx, args: OpenTickets) -> dict[str, Any
             if owner_type == "vendor" and status is None
             else None
         )
+        ceiling = spec.budget_ceiling_eur
+        title = scrubbed_title
+        if spec.quote_required:
+            title = f"Request written {spec.trade} estimate"
+            goal_key = f"quote-request:need:{ctx.need['id']}"
+            ceiling = 0
+            brief = {
+                "body": (
+                    "Provide a written estimate remotely. No call-out, entry or repair is authorized. "
+                    "Reported issue: "
+                    + await _guest_free_text(tx, ctx.reservation_id, ctx.need["summary"])
+                ),
+                "quote_required": True,
+                "repair_outside_flat": spec.outside_flat,
+            }
+        if ceiling is None and spec.amount_eur is not None:
+            ceiling = spec.cost_ceiling
+        if (
+            ceiling is None
+            and spec.surcharge_eur
+            and owner_type == "vendor"
+            and spec.type == "job"
+            and unit
+        ):
+            # A call-out plus hours has no quoted upper bound. The vendor must return
+            # to Property Management before crossing the property's spending threshold.
+            property_rules = await services.permission.property_rules(unit["property_id"])
+            ceiling = max(property_rules.consent_threshold_eur, spec.surcharge_eur or 0)
         row, was_created = await ticket_service.create(
             tx,
             services,
             type="job" if spec.type == "fact_check" else spec.type,
-            title=scrubbed_title,
+            kind="quote_request" if spec.quote_required else None,
+            title=title,
             owner_type=owner_type,
             owner_ref=owner_ref,
             case_id=ctx.case_id,
@@ -333,9 +418,13 @@ async def open_tickets(ctx: ToolCtx, tx: Tx, args: OpenTickets) -> dict[str, Any
             planned_at=spec.planned_at,
             depends_on=depends,
             goal_key=goal_key,
-            proof_type=("reading" if spec.type == "fact_check" else spec.proof_type)
-            or ("photo" if spec.trade == "cleaning" else "staff_note"),
-            budget_ceiling_eur=spec.budget_ceiling_eur,
+            proof_type=(
+                "photo"
+                if spec.quote_required
+                else ("reading" if spec.type == "fact_check" else spec.proof_type)
+                or ("photo" if spec.trade == "cleaning" else "staff_note")
+            ),
+            budget_ceiling_eur=ceiling,
             status=status,
         )
         ids.append(row["id"])
@@ -345,6 +434,7 @@ async def open_tickets(ctx: ToolCtx, tx: Tx, args: OpenTickets) -> dict[str, Any
                 "title": row["title"],
                 "status": row["status"],
                 "owner": owner_ref,
+                "quote_required": bool((row["brief"] or {}).get("quote_required")),
                 "created": was_created,
                 "linked_to_existing": not was_created,
                 "goal_key": row["goal_key"],
@@ -398,30 +488,21 @@ class AssignVendor(BaseModel):
     consent_ticket_id: int | None = None
     answer_within_minutes: int = 60
     decision_ticket_id: int | None = None
+    owner_consent_ticket_id: int | None = None
 
 
 async def _assign_permission(
     ctx: ToolCtx, tx: Tx, args: AssignVendor
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     t = await tx.get(tickets, args.ticket_id)
-    surcharge = float(args.surcharge_eur or 0)
-    if not args.decision_ticket_id:
-        live = await _live_surcharge(
-            tx,
-            ctx,
-            vendor_id=args.vendor_id,
-            trade=t["trade"] if t else None,
-            planned_at=args.planned_at or (t["planned_at"] if t else None),
-            worker_id=args.worker_id,
-        )
-        surcharge = max(surcharge, live)
+    surcharge_decided = _resumed_choice(ctx, args.decision_ticket_id, "approve")
     return (
         {
             "unit_id": t["unit_id"] if t else None,
             "city": await _unit_city(tx, t["unit_id"] if t else None),
         },
         {
-            "surcharge_eur": surcharge if not args.decision_ticket_id else 0,
+            "surcharge_eur": 0 if surcharge_decided else args.surcharge_eur or 0,
             "vendor_id": args.vendor_id,
             "trade": t["trade"] if t else None,
         },

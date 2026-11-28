@@ -25,27 +25,41 @@ import { cn } from "@workspace/ui/lib/utils"
 
 import { formatTimeShort } from "@/components/admin/admin-helpers"
 import { SwipeChecklistRow, VendorBottomDrawer } from "@/components/vendor/vendor-gestures"
+import { VendorRepairEstimate } from "@/components/vendor/vendor-repair-estimate"
 import { useArbioStore } from "@/data/store"
 import type {
   ArbioUnit,
   CaseProofAttachment,
   CaseRecord,
   CaseTimelineItem,
+  DevActorClaims,
   FieldJob,
   SmartLockDevice,
 } from "@/data/types"
-import { postVoiceNote } from "@/lib/api-client"
+import { resolveMediaUrl } from "@/lib/api-client"
+
+export interface PrimaryCompletePayload {
+  note?: string
+  files?: File[]
+  onResult?: (res: {
+    ok: boolean
+    status?: string
+    message?: string
+    missingProof?: boolean
+  }) => void
+}
 
 export interface VendorTicketDrawerProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   role: "technician" | "cleaner"
   authorName: string
+  vendorActor?: DevActorClaims
   caseRecord?: CaseRecord
   job?: FieldJob
   unit?: ArbioUnit
   primaryLock?: SmartLockDevice
-  onPrimaryComplete?: () => void
+  onPrimaryComplete?: (payload?: PrimaryCompletePayload) => void | Promise<unknown>
   primaryCompleteLabel?: string
   onOpenBlocker?: () => void
 }
@@ -65,11 +79,27 @@ function getInitials(name: string): string {
     .toUpperCase()
 }
 
+function isJobDone(job?: FieldJob): boolean {
+  if (!job) return false
+  if (job.ticketId != null) {
+    return job.rawStatus === "proven" || job.rawStatus === "closed"
+  }
+  return job.status === "finished"
+}
+
+function hasJobPhotoProof(job?: FieldJob): boolean {
+  if (!job) return false
+  return (job.proofLogs ?? []).some((log) =>
+    (log.attachments ?? []).some((att) => att.kind === "image" && Boolean(att.url))
+  )
+}
+
 export function VendorTicketDrawer({
   open,
   onOpenChange,
   role,
   authorName,
+  vendorActor,
   caseRecord,
   job,
   unit,
@@ -79,19 +109,25 @@ export function VendorTicketDrawer({
   onOpenBlocker,
 }: VendorTicketDrawerProps) {
   const {
-    backendConnected,
-    reservations,
+    guestEntryConsents,
     toggleCaseTask,
     toggleJobChecklist,
     addCaseComment,
     addJobComment,
+    acceptVendorJob,
+    requestVendorEntry,
     triggerRemoteUnlock,
   } = useArbioStore()
 
   // Ticket comment + multimedia proof composer state
   const [commentText, setCommentText] = React.useState("")
   const [pendingAttachments, setPendingAttachments] = React.useState<CaseProofAttachment[]>([])
-  const [isTranscribing, setIsTranscribing] = React.useState(false)
+  const [isAccepting, setIsAccepting] = React.useState(false)
+  const [isRequestingEntry, setIsRequestingEntry] = React.useState(false)
+  const [entryRequestedTicketId, setEntryRequestedTicketId] = React.useState<number | null>(null)
+  const [isSubmittingComplete, setIsSubmittingComplete] = React.useState(false)
+  const [isPostingProof, setIsPostingProof] = React.useState(false)
+  const [actionError, setActionError] = React.useState<string | null>(null)
   const [unlockFeedback, setUnlockFeedback] = React.useState<{ ok: boolean; message: string } | null>(
     null
   )
@@ -99,7 +135,7 @@ export function VendorTicketDrawer({
     null
   )
 
-  // Audio recording state (MediaRecorder + Voice API transcription)
+  // Audio recording state (MediaRecorder — local vendor audio attachment only)
   const [recordingAudio, setRecordingAudio] = React.useState(false)
   const [audioSeconds, setAudioSeconds] = React.useState(0)
   const audioRecorderRef = React.useRef<MediaRecorder | null>(null)
@@ -119,19 +155,6 @@ export function VendorTicketDrawer({
 
   const photoInputRef = React.useRef<HTMLInputElement>(null)
   const videoFileInputRef = React.useRef<HTMLInputElement>(null)
-
-  const linkedReservationId = React.useMemo(() => {
-    if (caseRecord?.reservationResourceIds[0]) return caseRecord.reservationResourceIds[0]
-    if (job?.reservationResourceId) return job.reservationResourceId
-    if (unit) {
-      return (
-        reservations.find(
-          (r) => r.unitResourceId === unit.resourceId && r.lifecycleState !== "completed"
-        )?.resourceId ?? reservations[0]?.resourceId
-      )
-    }
-    return reservations[0]?.resourceId
-  }, [caseRecord, job, unit, reservations])
 
   // Clean up active recorders/streams when drawer closes
   const cleanupMedia = React.useCallback(() => {
@@ -164,9 +187,18 @@ export function VendorTicketDrawer({
       cleanupMedia()
       setUnlockFeedback(null)
       setLightboxImage(null)
+      setActionError(null)
     }
     onOpenChange(nextOpen)
   }
+
+  const jobTicketId = job?.ticketId
+  const latestEntryConsent = React.useMemo(() => {
+    if (jobTicketId == null) return undefined
+    const matching = guestEntryConsents.filter((c) => c.jobTicketId === jobTicketId)
+    if (matching.length === 0) return undefined
+    return matching[matching.length - 1]
+  }, [guestEntryConsents, jobTicketId])
 
   // Combine timeline + job proof logs for the ticket thread
   const threadItems = React.useMemo<CaseTimelineItem[]>(() => {
@@ -184,10 +216,16 @@ export function VendorTicketDrawer({
     return items
   }, [caseRecord, job])
 
-  const proofCount = React.useMemo(
-    () => threadItems.reduce((acc, item) => acc + (item.attachments?.length ?? 0), 0),
-    [threadItems]
-  )
+  const proofCount = React.useMemo(() => {
+    const jobLogIds = new Set((job?.proofLogs ?? []).map((log) => log.id))
+    return threadItems.reduce((acc, item) => {
+      const attachmentCount = item.attachments?.length ?? 0
+      if (attachmentCount > 0) return acc + attachmentCount
+      const isVerifiedNote =
+        (jobLogIds.has(item.id) || item.kind === "comment") && Boolean(item.text?.trim())
+      return acc + (isVerifiedNote ? 1 : 0)
+    }, 0)
+  }, [threadItems, job])
 
   const handlePhotoFiles = (event: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? [])
@@ -199,6 +237,7 @@ export function VendorTicketDrawer({
       url: URL.createObjectURL(file),
       capturedAt: "Just now",
       verifiedProof: true,
+      file,
     }))
     setPendingAttachments((prev) => [...prev, ...next])
     event.target.value = ""
@@ -214,6 +253,7 @@ export function VendorTicketDrawer({
       url: URL.createObjectURL(file),
       capturedAt: "Just now",
       verifiedProof: true,
+      file,
     }))
     setPendingAttachments((prev) => [...prev, ...next])
     event.target.value = ""
@@ -236,31 +276,12 @@ export function VendorTicketDrawer({
         if (ev.data.size > 0) audioChunksRef.current.push(ev.data)
       }
 
-      recorder.onstop = async () => {
+      recorder.onstop = () => {
         for (const t of stream.getTracks()) t.stop()
         const duration = Math.max(1, audioSecondsRef.current)
         const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || "audio/webm" })
         const url = URL.createObjectURL(blob)
         const id = `aud-${Date.now()}`
-        let transcript: string | undefined
-
-        // Connect directly to existing frontend Voice API when backend is live!
-        if (backendConnected && linkedReservationId && blob.size > 0) {
-          setIsTranscribing(true)
-          try {
-            const res = await postVoiceNote(linkedReservationId, blob, {
-              filename: `vendor-proof-${Date.now()}.webm`,
-              wantAudioReply: false,
-            })
-            if (res?.transcript) {
-              transcript = res.transcript
-            }
-          } catch {
-            // Keep local audio attachment cleanly if transcription endpoint is unreachable
-          } finally {
-            setIsTranscribing(false)
-          }
-        }
 
         setPendingAttachments((prev) => [
           ...prev,
@@ -270,7 +291,6 @@ export function VendorTicketDrawer({
             filename: `voice-note-${duration}s.webm`,
             url,
             durationSec: duration,
-            transcript,
             capturedAt: "Just now",
             verifiedProof: true,
           },
@@ -378,27 +398,120 @@ export function VendorTicketDrawer({
     setRecordingVideo(false)
   }
 
-  const handleSubmitProof = (event?: React.FormEvent) => {
+  const handleSubmitProof = async (event?: React.FormEvent) => {
     event?.preventDefault()
-    if (!commentText.trim() && pendingAttachments.length === 0) return
-    if (caseRecord) {
-      addCaseComment(caseRecord.id, commentText, authorName, {
-        attachments: pendingAttachments,
-        role,
-      })
-    } else if (job) {
-      addJobComment(job.jobId, commentText, authorName, {
-        attachments: pendingAttachments,
-        role,
-      })
+    if (isPostingProof || (!commentText.trim() && pendingAttachments.length === 0)) return
+    setActionError(null)
+    setIsPostingProof(true)
+    try {
+      let ok = true
+      if (job?.ticketId != null) {
+        ok = await addJobComment(job.jobId, commentText, authorName, {
+          attachments: pendingAttachments,
+          role,
+          actorOverride: vendorActor,
+          onError: (msg) => setActionError(msg),
+        })
+      } else if (caseRecord) {
+        addCaseComment(caseRecord.id, commentText, authorName, {
+          attachments: pendingAttachments,
+          role,
+        })
+      } else if (job) {
+        ok = await addJobComment(job.jobId, commentText, authorName, {
+          attachments: pendingAttachments,
+          role,
+          actorOverride: vendorActor,
+          onError: (msg) => setActionError(msg),
+        })
+      }
+      if (ok) {
+        setCommentText("")
+        setPendingAttachments([])
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not upload proof.")
+    } finally {
+      setIsPostingProof(false)
     }
-    setCommentText("")
-    setPendingAttachments([])
+  }
+
+  const handlePrimaryCompleteClick = async () => {
+    if (!onPrimaryComplete || isSubmittingComplete || isPostingProof) return
+    setActionError(null)
+    setIsSubmittingComplete(true)
+    let reportedError: string | null = null
+    let reportedOk: boolean | null = null
+    try {
+      const files = pendingAttachments
+        .filter((a) => a.file && a.kind === "image")
+        .map((a) => a.file!)
+      const result = await onPrimaryComplete({
+        note: commentText.trim() || undefined,
+        files,
+        onResult: (res) => {
+          reportedOk = res.ok
+          if (!res.ok && res.message) {
+            reportedError = res.message
+          }
+        },
+      })
+      const succeeded = result === true || (result !== false && reportedOk !== false)
+      if (succeeded) {
+        setCommentText("")
+        setPendingAttachments([])
+        setActionError(null)
+        handleDrawerOpenChange(false)
+      } else {
+        setActionError(
+          reportedError ??
+            (job?.proofType === "photo"
+              ? "Photo proof is required. Attach at least one work photo below, then click Mark Finished again."
+              : "Could not finish this ticket yet. Check the missing requirement above and try again.")
+        )
+      }
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Could not complete this ticket. Please try again."
+      )
+    } finally {
+      setIsSubmittingComplete(false)
+    }
+  }
+
+  const handleRequestEntryClick = async () => {
+    if (!job || job.ticketId == null || isRequestingEntry) return
+    setActionError(null)
+    setIsRequestingEntry(true)
+    try {
+      const ok = await requestVendorEntry(job.jobId, vendorActor, {
+        onError: (msg) => setActionError(msg),
+      })
+      if (ok) {
+        setEntryRequestedTicketId(job.ticketId)
+      }
+    } finally {
+      setIsRequestingEntry(false)
+    }
+  }
+
+  const handleAcceptTicketClick = async () => {
+    if (!job || job.ticketId == null || isAccepting) return
+    setActionError(null)
+    setIsAccepting(true)
+    try {
+      await acceptVendorJob(job.jobId, vendorActor, {
+        onError: (msg) => setActionError(msg),
+      })
+    } finally {
+      setIsAccepting(false)
+    }
   }
 
   const title = caseRecord?.title ?? job?.name ?? "Field Ticket"
   const subtitle = [
-    caseRecord?.id ?? (job ? `#${job.jobId}` : ""),
+    job?.ticketId != null ? `Ticket #${job.ticketId}` : job ? `#${job.jobId}` : "",
+    caseRecord?.id ?? (job?.caseId ? `Case #${job.caseId}` : ""),
     unit?.name,
     unit?.city,
     unit ? (unit.floor === 0 ? "Ground floor" : `Floor ${unit.floor}`) : "",
@@ -406,7 +519,63 @@ export function VendorTicketDrawer({
     .filter(Boolean)
     .join(" · ")
 
-  const canPost = Boolean(commentText.trim() || pendingAttachments.length > 0) && !isTranscribing
+  const ticketStatusVariant =
+    job?.rawStatus === "proven" || job?.rawStatus === "closed"
+      ? "success"
+      : job?.rawStatus === "blocked" || job?.rawStatus === "needs_owner"
+        ? "destructive"
+        : job?.rawStatus === "offered" || job?.rawStatus === "done_claimed"
+          ? "warning"
+          : "secondary"
+
+  const ticketStatusLabel =
+    job?.rawStatus === "done_claimed"
+      ? "Awaiting proof"
+      : job?.rawStatus?.replace(/_/g, " ")
+
+  const isDoneClaimed = job?.rawStatus === "done_claimed"
+  const isOnHold = job?.rawStatus === "on_hold"
+  const isCancelled = job?.rawStatus === "cancelled"
+  const jobIsFinished = isJobDone(job)
+  const awaitingQuote = Boolean(
+    isOnHold ||
+      isCancelled ||
+      (job?.quoteRequired && job.costEstimateEur == null)
+  )
+  const hasAnyPhotoProof =
+    hasJobPhotoProof(job) || pendingAttachments.some((a) => a.kind === "image")
+  const entryBlocked = Boolean(job?.entryRequired)
+  const needsPhotoProof = Boolean(
+    job?.ticketId != null &&
+      job.proofType === "photo" &&
+      !jobIsFinished &&
+      !awaitingQuote &&
+      !entryBlocked &&
+      !hasAnyPhotoProof
+  )
+  const vendorActorMismatch = Boolean(
+    job?.ticketId != null &&
+      job.vendorId != null &&
+      vendorActor?.vendor_id !== job.vendorId
+  )
+  const canRequestEntry = Boolean(
+    job?.ticketId != null &&
+      job.entryRequired &&
+      job.rawStatus === "accepted" &&
+      !awaitingQuote &&
+      !jobIsFinished &&
+      !vendorActorMismatch &&
+      vendorActor?.role === "vendor"
+  )
+  const entryRequestedForJob =
+    (job?.ticketId != null && entryRequestedTicketId === job.ticketId) ||
+    latestEntryConsent?.status === "pending"
+  const entryDeclinedForJob = Boolean(job?.entryRequired && latestEntryConsent?.status === "declined")
+  const entryGrantedForJob = Boolean(!job?.entryRequired && latestEntryConsent?.status === "granted")
+
+  const canPost = Boolean(
+    !isPostingProof && !isSubmittingComplete && (commentText.trim() || pendingAttachments.length > 0)
+  )
 
   return (
     <VendorBottomDrawer
@@ -416,18 +585,55 @@ export function VendorTicketDrawer({
       description={subtitle}
       footer={
         <div className="flex flex-wrap items-center gap-2">
-          {onPrimaryComplete && (
+          {job?.ticketId != null && job.rawStatus === "offered" && (
             <Button
               type="button"
               variant="brand"
-              onClick={() => {
-                onPrimaryComplete()
-                handleDrawerOpenChange(false)
-              }}
+              disabled={isAccepting}
+              onClick={() => void handleAcceptTicketClick()}
+              className="min-h-11 gap-1.5 sm:min-h-9"
+            >
+              <CheckIcon className="size-4 shrink-0" />
+              <span>
+                {isAccepting
+                  ? "Accepting…"
+                  : job.quoteRequired
+                    ? "Accept to Quote"
+                    : "Accept Ticket"}
+              </span>
+            </Button>
+          )}
+          {canRequestEntry && (
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={isRequestingEntry}
+              onClick={() => void handleRequestEntryClick()}
+              className="min-h-11 gap-1.5 sm:min-h-9"
+            >
+              <span>
+                {isRequestingEntry
+                  ? "Requesting entry…"
+                  : entryRequestedForJob
+                    ? "Guest entry requested"
+                    : "Request guest entry"}
+              </span>
+            </Button>
+          )}
+          {onPrimaryComplete && !jobIsFinished && !awaitingQuote && !entryBlocked && (
+            <Button
+              type="button"
+              variant="brand"
+              disabled={isSubmittingComplete || isPostingProof}
+              onClick={() => void handlePrimaryCompleteClick()}
               className="min-h-11 flex-1 gap-1.5 sm:min-h-9"
             >
               <CheckIcon className="size-4 shrink-0" />
-              <span>{primaryCompleteLabel ?? (role === "technician" ? "Mark Fixed" : "Mark Ready")}</span>
+              <span>
+                {isSubmittingComplete
+                  ? "Finishing…"
+                  : (primaryCompleteLabel ?? (role === "technician" ? "Mark Fixed" : "Mark Ready"))}
+              </span>
             </Button>
           )}
           {primaryLock && (
@@ -465,6 +671,29 @@ export function VendorTicketDrawer({
         {/* ── CONTEXT: Status Badges + Brief Summary ── */}
         <div className="space-y-2.5">
           <div className="flex flex-wrap items-center gap-1.5">
+            {job?.ticketId != null && (
+              <Badge variant="brand" className="rounded-md font-mono text-[11px] tabular-nums">
+                Ticket #{job.ticketId}
+              </Badge>
+            )}
+            {job?.caseId && (
+              <Badge variant="secondary" className="rounded-md font-mono text-[11px] tabular-nums">
+                Case #{job.caseId}
+              </Badge>
+            )}
+            {ticketStatusLabel && (
+              <Badge
+                variant={ticketStatusVariant}
+                className="rounded-md font-mono text-[11px] capitalize"
+              >
+                {ticketStatusLabel}
+              </Badge>
+            )}
+            {vendorActorMismatch && job && (
+              <Badge variant="warning" className="rounded-md text-[11px]">
+                Assigned to {job.assignees[0] ?? `vendor #${job.vendorId}`}
+              </Badge>
+            )}
             {caseRecord && (
               <Badge
                 variant={caseRecord.priority === "urgent" ? "destructive" : "warning"}
@@ -475,7 +704,9 @@ export function VendorTicketDrawer({
             )}
             {job && !caseRecord && (
               <Badge variant="secondary" className="rounded-md font-mono text-[11px] tabular-nums">
-                {job.scheduledDate ?? "Scheduled"} {job.scheduledTime ? `· ${job.scheduledTime}` : ""}
+                {job.scheduledDate
+                  ? `${job.scheduledDate}${job.scheduledTime ? ` · ${job.scheduledTime}` : ""}`
+                  : "No visit scheduled"}
               </Badge>
             )}
             <Badge
@@ -488,6 +719,121 @@ export function VendorTicketDrawer({
               </span>
             </Badge>
           </div>
+
+          {(job?.quoteRequired || isOnHold) && job?.ticketId != null && (
+            <VendorRepairEstimate key={job.ticketId} job={job} actor={vendorActor} />
+          )}
+
+          {actionError && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-xl bg-destructive-muted px-3.5 py-2.5 text-xs font-medium text-destructive ring-1 ring-destructive/25"
+            >
+              <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />
+              <span>{actionError}</span>
+            </div>
+          )}
+
+          {canRequestEntry && (
+            <div
+              role="status"
+              className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl bg-warning-muted px-3.5 py-2.5 text-xs font-medium text-warning ring-1 ring-warning/25"
+            >
+              <div className="flex min-w-0 items-start gap-2">
+                <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />
+                <span>
+                  {entryDeclinedForJob
+                    ? "The guest declined the previous entry request. Request entry again once a new visit time is agreed."
+                    : entryRequestedForJob
+                      ? "Guest entry request sent — waiting for the guest to allow entry in their chat."
+                      : "Guest entry consent is still required before entering the apartment."}
+                </span>
+              </div>
+              <Button
+                type="button"
+                variant="brand"
+                size="sm"
+                disabled={isRequestingEntry}
+                onClick={() => void handleRequestEntryClick()}
+                className="shrink-0"
+              >
+                {isRequestingEntry
+                  ? "Requesting…"
+                  : entryRequestedForJob || entryDeclinedForJob
+                    ? "Request guest entry again"
+                    : "Request guest entry"}
+              </Button>
+            </div>
+          )}
+
+          {entryGrantedForJob && !jobIsFinished && (
+            <div
+              role="status"
+              className="flex items-start gap-2 rounded-xl bg-success-muted px-3.5 py-2.5 text-xs font-medium text-success ring-1 ring-success/25"
+            >
+              <CircleCheckIcon className="mt-0.5 size-4 shrink-0" />
+              <span>Guest allowed entry — you can complete the repair and upload proof below.</span>
+            </div>
+          )}
+
+          {isOnHold && (
+            <div
+              role="status"
+              className="flex items-start gap-2 rounded-xl bg-warning-muted px-3.5 py-2.5 text-xs font-medium text-warning ring-1 ring-warning/25"
+            >
+              <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />
+              <span>On hold — paid work must wait until the repair estimate is approved.</span>
+            </div>
+          )}
+
+          {isCancelled && (
+            <div
+              role="status"
+              className="flex items-start gap-2 rounded-xl bg-destructive-muted px-3.5 py-2.5 text-xs font-medium text-destructive ring-1 ring-destructive/25"
+            >
+              <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />
+              <span>Cancelled — this repair was declined. Do not perform paid work.</span>
+            </div>
+          )}
+
+          {isDoneClaimed && (
+            <div
+              role="status"
+              className="flex items-start gap-2 rounded-xl bg-warning-muted px-3.5 py-2.5 text-xs font-medium text-warning ring-1 ring-warning/25"
+            >
+              <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />
+              <span>
+                {job?.proofType === "photo"
+                  ? "Awaiting photo proof — attach at least one work photo below, then click Mark Finished."
+                  : job?.proofType === "reading"
+                    ? "Awaiting verified reading — submit the required reading before closing."
+                    : "Awaiting proof — attach the required proof photo or note to verify completion."}
+              </span>
+            </div>
+          )}
+
+          {needsPhotoProof && !isDoneClaimed && (
+            <div
+              role="status"
+              className="flex items-start gap-2 rounded-xl bg-warning-muted px-3.5 py-2.5 text-xs font-medium text-warning ring-1 ring-warning/25"
+            >
+              <ImageIcon className="mt-0.5 size-4 shrink-0" />
+              <span>Photo proof required — attach a photo below before clicking Mark Finished.</span>
+            </div>
+          )}
+
+          {vendorActorMismatch && job && (
+            <div
+              role="status"
+              className="flex items-start gap-2 rounded-xl bg-warning-muted px-3.5 py-2.5 text-xs font-medium text-warning ring-1 ring-warning/25"
+            >
+              <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />
+              <span>
+                Assigned to {job.assignees[0] ?? `vendor #${job.vendorId}`} — switch the vendor
+                selector to act on this ticket.
+              </span>
+            </div>
+          )}
 
           {caseRecord?.summary && (
             <p className="text-sm leading-relaxed text-pretty text-muted-foreground">
@@ -563,7 +909,7 @@ export function VendorTicketDrawer({
                   key={idx}
                   label={item.label}
                   checked={item.done}
-                  disabled={job.status === "finished"}
+                  disabled={jobIsFinished}
                   onToggle={() => toggleJobChecklist(job.jobId, idx)}
                 />
               ))}
@@ -617,11 +963,6 @@ export function VendorTicketDrawer({
               <div className="flex items-center gap-2 font-mono text-xs font-semibold text-destructive tabular-nums">
                 <span className="size-2 animate-pulse rounded-full bg-destructive" />
                 <span>REC VOICE · {formatTimer(audioSeconds)}</span>
-                {backendConnected && (
-                  <span className="font-sans text-[11px] font-normal text-muted-foreground">
-                    · Auto-transcribes via Voice API
-                  </span>
-                )}
               </div>
               <Button
                 type="button"
@@ -637,17 +978,21 @@ export function VendorTicketDrawer({
 
           {/* Single-Surface Mono Proof Composer (zero nested box-inside-box!) */}
           <form
-            onSubmit={handleSubmitProof}
+            onSubmit={(e) => void handleSubmitProof(e)}
             className="overflow-hidden rounded-xl bg-panel ring-1 ring-border/70 focus-within:bg-background focus-within:ring-foreground/25"
           >
             <textarea
               name="vendorTicketComment"
               value={commentText}
-              onChange={(e) => setCommentText(e.target.value)}
+              disabled={isPostingProof || isSubmittingComplete}
+              onChange={(e) => {
+                setCommentText(e.target.value)
+                if (actionError) setActionError(null)
+              }}
               onKeyDown={(e) => {
                 if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
                   e.preventDefault()
-                  handleSubmitProof()
+                  void handleSubmitProof()
                 }
               }}
               rows={2}
@@ -662,13 +1007,8 @@ export function VendorTicketDrawer({
             />
 
             {/* Pending Proof Attachment Previews */}
-            {(pendingAttachments.length > 0 || isTranscribing) && (
+            {pendingAttachments.length > 0 && (
               <div className="space-y-2 px-3 pb-2">
-                {isTranscribing && (
-                  <p className="font-mono text-[11px] text-muted-foreground">
-                    Transcribing voice proof via Arbio Voice API…
-                  </p>
-                )}
                 <div className="flex flex-wrap gap-2">
                   {pendingAttachments.map((att) => (
                     <div
@@ -810,14 +1150,14 @@ export function VendorTicketDrawer({
                   variant="default"
                   size="icon-sm"
                   disabled={!canPost}
-                  aria-label="Post update"
+                  aria-label={isPostingProof ? "Uploading update" : "Post update"}
                   className="relative rounded-lg"
                 >
                   <span
                     className="pointer-fine:hidden absolute top-1/2 left-1/2 size-[max(100%,2.75rem)] -translate-1/2"
                     aria-hidden="true"
                   />
-                  <ArrowUpIcon className="size-4 shrink-0" />
+                  <ArrowUpIcon className={cn("size-4 shrink-0", isPostingProof && "animate-pulse")} />
                 </Button>
               </div>
             </div>
@@ -916,22 +1256,25 @@ export function VendorTicketDrawer({
                           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                             {item.attachments
                               .filter((a) => a.kind === "image")
-                              .map((img) => (
-                                <button
-                                  key={img.id}
-                                  type="button"
-                                  onClick={() =>
-                                    setLightboxImage({ url: img.url, filename: img.filename })
-                                  }
-                                  className="group overflow-hidden rounded-lg bg-background ring-1 ring-border/60 outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
-                                >
-                                  <img
-                                    src={img.url}
-                                    alt={img.filename}
-                                    className="aspect-4/3 w-full object-cover"
-                                  />
-                                </button>
-                              ))}
+                              .map((img) => {
+                                const resolvedImgUrl = resolveMediaUrl(img.url) ?? img.url
+                                return (
+                                  <button
+                                    key={img.id}
+                                    type="button"
+                                    onClick={() =>
+                                      setLightboxImage({ url: resolvedImgUrl, filename: img.filename })
+                                    }
+                                    className="group overflow-hidden rounded-lg bg-background ring-1 ring-border/60 outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+                                  >
+                                    <img
+                                      src={resolvedImgUrl}
+                                      alt={img.filename}
+                                      className="aspect-4/3 w-full object-cover"
+                                    />
+                                  </button>
+                                )
+                              })}
                           </div>
                         )}
 

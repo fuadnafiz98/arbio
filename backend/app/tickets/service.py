@@ -227,6 +227,8 @@ def publish(services: Any, row: Row, what: str) -> None:
         if row["status"] == "offered" and what != "created":
             kind = "ticket.offered"
         services.bus.publish(kind, row["id"], summary, at, aud)
+        if kind == "ticket.updated":
+            return  # The vendor event already includes the admin audience.
     services.bus.publish("ticket.updated", row["id"], summary, at, Audience())
 
 

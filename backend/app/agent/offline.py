@@ -1037,6 +1037,9 @@ class OfflinePolicy:
                         surcharge_eur=avail.get("callout_eur"),
                         alternative_planned_at=avail.get("next_regular"),
                     )
+                elif need["reopened"]:
+                    # A failed repair needs a new estimate before a second visit.
+                    spec.update(quote_required=True, planned_at=None, hold_until_consent=False)
                 res = yield [call("open_tickets", tickets=[spec])]
                 r0 = res[0] if res else {}
                 if r0.get("status") == "pending_approval":
@@ -1045,7 +1048,15 @@ class OfflinePolicy:
                     self.expect(self.now + timedelta(minutes=90))
                 elif r0.get("status") == "done":
                     t = (r0.get("tickets") or [{}])[0]
-                    if t.get("status") == "on_hold":
+                    if spec.get("quote_required"):
+                        self.say(
+                            "vendor_requested",
+                            f"We’ve asked {top['name']} for a written estimate.",
+                            need["id"],
+                            who=top["name"],
+                            what=f"provide a written estimate to repair the {item}",
+                        )
+                    elif t.get("status") == "on_hold":
                         when = avail.get("earliest")
                         q = f"May a technician from {top['name']} enter the flat{(' on ' + local(datetime.fromisoformat(when)).strftime('%a %H:%M')) if when else ''} to repair the {item}?"
                         yield [

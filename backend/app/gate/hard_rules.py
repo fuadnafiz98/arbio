@@ -5,20 +5,25 @@ when the call may continue, a refusal reason, or a forced ``ask`` (owner consent
 """
 
 import re
-from dataclasses import dataclass
-from datetime import date, datetime, time
+from dataclasses import dataclass, field
+from datetime import date, datetime, time, timedelta
 from typing import Any
 
-from app.db.models import facts, faults, holds, reservations, tickets, units
-from app.db.session import Tx
+from app.db.models import events, facts, faults, holds, reservations, tickets, units, vendors
+from app.db.session import Row, Tx
 from app.ingest.redact import HANDLE_RE
 from app.timeutil import DEFAULT_ZONE as BERLIN
 from app.tools.registry import ToolCtx
+from app.tools.work import repair_cost_ceiling
 
 LIVE = ("booked", "confirmed", "pre_checkin", "during_stay")
 BUILDING_SYSTEMS = re.compile(
     r"boiler room|central heating|zentralheizung|umwälzpumpe|building heating|hot water of the building"
     r"|central hot water|lift|elevator|aufzug|building wiring|hausverteilung|heizungskeller",
+    re.I,
+)
+HEATING_WORK = re.compile(
+    r"\b(boiler|gastherme|heating|heizung|radiator|no hot water|lack of hot water|hot water outage|warmwasser)\b",
     re.I,
 )
 
@@ -27,10 +32,8 @@ BUILDING_SYSTEMS = re.compile(
 class RuleResult:
     refuse: str | None = None
     rule: int | None = None
-    force_ask: dict[str, Any] | None = None  # {"approver_type", "approver_ref", "kind", "why"}
-
-
-OK = RuleResult()
+    force_ask: dict[str, Any] | None = None
+    approved_owners: set[str] = field(default_factory=set)
 
 
 async def decided(tx: Tx, ticket_id: int | None, *, kind: str | None = None) -> Any:
@@ -109,10 +112,19 @@ async def check(ctx: ToolCtx, tx: Tx, name: str, args: Any) -> RuleResult:
         if not verified or verified["value"] != "passed":
             return RuleResult("Guest is not verified; start a verification first", 3)
 
+    result = RuleResult()
+    job = None
+    if name == "assign_vendor":
+        job = await tx.get(tickets, a["ticket_id"]) if a.get("ticket_id") else None
+        if job and (job["brief"] or {}).get("quote_required"):
+            quote = job["brief"].get("quote") or {}
+            if quote.get("status") != "approved":
+                return RuleResult("A written estimate request cannot be scheduled as a repair", 5)
+
     # Rule 9: nobody from Arbio and no vendor touches building heating, hot water, lift, wiring.
     if name in ("open_tickets", "assign_vendor"):
         if name == "assign_vendor":
-            t_row = await tx.get(tickets, a.get("ticket_id")) if a.get("ticket_id") else None
+            t_row = job
             merged = dict(a)
             if t_row:
                 brief = t_row["brief"] if isinstance(t_row["brief"], dict) else {}
@@ -128,9 +140,51 @@ async def check(ctx: ToolCtx, tx: Tx, name: str, args: Any) -> RuleResult:
             specs = [merged]
         else:
             specs = a.get("tickets") or [a]
-        for spec in specs:
+        guest_repair = name == "open_tickets" and await _guest_reported_repair(ctx, tx)
+        resumed = ctx.resumed_ticket
+        regular_callout_approved = bool(
+            resumed
+            and resumed["kind"] == "choice"
+            and resumed["status"] == "decided"
+            and resumed["id"] == a.get("decision_ticket_id")
+            and (resumed["result"] or {}).get("option_id") == "regular"
+        )
+        for index, spec in enumerate(specs):
             text = " ".join(str(spec.get(k) or "") for k in ("title", "body", "goal", "trade"))
             unit_id = spec.get("unit_id") or (ctx.case["unit_id"] if ctx.case else None)
+            if not unit_id and ctx.fault and ctx.fault["scope"] == "unit":
+                unit_id = ctx.fault["scope_id"]
+            quote_only = spec.get("quote_required") is True
+            vendor_job = spec.get("type") == "job" and spec.get("owner_type") == "vendor"
+            if quote_only and (
+                not vendor_job
+                or not ctx.need
+                or not ctx.case
+                or not unit_id
+                or unit_id != ctx.case["unit_id"]
+                or spec.get("need_id") not in (None, ctx.need["id"])
+                or spec.get("reservation_id") not in (None, ctx.reservation_id)
+                or not spec.get("trade")
+                or any(
+                    spec.get(key)
+                    for key in (
+                        "amount_eur",
+                        "budget_ceiling_eur",
+                        "surcharge_eur",
+                        "planned_at",
+                        "alternative_planned_at",
+                        "hold_until_consent",
+                        "consent_ticket_id",
+                        "owner_consent_ticket_id",
+                        "depends_on",
+                        "depends_on_index",
+                    )
+                )
+            ):
+                return RuleResult(
+                    "An estimate request needs a vendor, trade and the current repair need, with no spend or visit",
+                    5,
+                )
             if spec.get("type", "job") in ("job", "handover") and spec.get(
                 "owner_type", "vendor"
             ) in (
@@ -142,17 +196,27 @@ async def check(ctx: ToolCtx, tx: Tx, name: str, args: Any) -> RuleResult:
                         "Building heating, hot water, lift and wiring belong to building management; use contact_outside",
                         9,
                     )
-                if unit_id and (
-                    spec.get("trade") in ("heating", "plumbing")
-                    or re.search(r"\b(heating|heizung|hot water|warmwasser|boiler)\b", text, re.I)
-                ):
+                if unit_id and (spec.get("trade") == "heating" or HEATING_WORK.search(text)):
                     if await _building_runs_heating(tx, unit_id):
                         return RuleResult(
                             "This flat's heating and hot water are run by the building management; use contact_outside",
                             9,
                         )
             # Rule 2: no entry to an occupied flat without the guest's recorded consent.
-            entering = spec.get("type", "job") == "job" and not spec.get("outside_flat")
+            if (
+                guest_repair
+                and vendor_job
+                and not quote_only
+                and not regular_callout_approved
+                and not await _recorded_callout(tx, spec)
+            ):
+                return RuleResult(
+                    "No vendor estimate is recorded for this guest report. Request a written estimate with quote_required=true and omit prices and planned_at",
+                    5,
+                )
+            entering = (
+                spec.get("type", "job") == "job" and not spec.get("outside_flat") and not quote_only
+            )
             if entering and unit_id and not spec.get("hold_until_consent"):
                 when = _parse(spec.get("planned_at")) or ctx.now()
                 stay = await stay_live_at(tx, unit_id, when)
@@ -169,27 +233,56 @@ async def check(ctx: ToolCtx, tx: Tx, name: str, args: Any) -> RuleResult:
                             2,
                         )
             # Rule 5: above the property's consent threshold needs the owner's consent in writing.
-            amount = (
-                spec.get("budget_ceiling_eur")
-                or spec.get("amount_eur")
-                or spec.get("surcharge_eur")
+            amount = repair_cost_ceiling(
+                spec.get("budget_ceiling_eur"),
+                spec.get("amount_eur"),
+                spec.get("surcharge_eur"),
             )
-            if amount and unit_id:
-                threshold, owner = await _threshold(ctx, tx, unit_id)
-                if float(amount) > threshold:
+            cap = spec.get("budget_ceiling_eur")
+            if cap is not None and amount > cap:
+                return RuleResult(
+                    "The quoted repair and call-out exceed the specified budget ceiling", 5
+                )
+            if amount:
+                if not unit_id:
+                    return RuleResult("A quoted repair needs a unit to check owner consent", 5)
+                threshold, owner, property_id = await _threshold(ctx, tx, unit_id)
+                if amount > threshold:
+                    if not property_id:
+                        return RuleResult("Cannot resolve the property for owner consent", 5)
                     consent = await decided(
                         tx, spec.get("owner_consent_ticket_id"), kind="owner_consent"
                     )
-                    if not _said_yes(consent):
-                        return RuleResult(
-                            force_ask={
-                                "approver_type": "property_manager",
-                                "approver_ref": owner,
-                                "kind": "owner_consent",
-                                "why": f"Above the property's consent threshold of {threshold:.0f} EUR",
+                    repair = {
+                        "index": index,
+                        "title": spec.get("title"),
+                        "goal_key": spec.get("goal_key"),
+                        "vendor_id": spec.get("vendor_id"),
+                        "owner_ref": spec.get("owner_ref"),
+                    }
+                    if _covers_repair(consent, repair, ctx, owner, unit_id, property_id, amount):
+                        result.approved_owners.add(owner)
+                    elif result.force_ask is None:
+                        vendor_id = repair["vendor_id"]
+                        vendor = await tx.get(vendors, vendor_id) if vendor_id is not None else None
+                        result.rule = 5
+                        result.force_ask = {
+                            "approver_type": "property_manager",
+                            "approver_ref": owner,
+                            "kind": "owner_consent",
+                            "title": f"Approve {spec['title']}",
+                            "question": f"Approve up to {amount:g} EUR for {spec['title']}?",
+                            "why": f"Above the property's consent threshold of {threshold:g} EUR",
+                            "options": [],
+                            "amount_eur": amount,
+                            "unit_id": unit_id,
+                            "property_ids": [property_id],
+                            "limits": {"consent_threshold_eur": threshold},
+                            "extra": {
+                                "repair": repair,
+                                "vendor": vendor["name"] if vendor else None,
                             },
-                            rule=5,
-                        )
+                        }
 
     # Rule 4: no spend without a decision from someone allowed to grant it.
     if name == "pay_out":
@@ -238,7 +331,29 @@ async def check(ctx: ToolCtx, tx: Tx, name: str, args: Any) -> RuleResult:
             return RuleResult(
                 "A real credential value may not appear in a tool call; use the handle", 3
             )
-    return OK
+    return result
+
+
+async def _guest_reported_repair(ctx: ToolCtx, tx: Tx) -> bool:
+    if not ctx.need or ctx.need["situation_type"] != "something_broken":
+        return False
+    source = await tx.get(events, ctx.need["source_event_id"])
+    return bool(source and source["kind"] in ("guest_message", "voice_turn"))
+
+
+async def _recorded_callout(tx: Tx, spec: dict[str, Any]) -> bool:
+    from app.vendors.availability import slots
+
+    if spec.get("amount_eur") or spec.get("budget_ceiling_eur") or not spec.get("surcharge_eur"):
+        return False
+    when = _parse(spec.get("planned_at"))
+    vendor_id = spec.get("vendor_id")
+    if when is None or not vendor_id:
+        return False
+    return any(
+        slot.mode == "emergency" and slot.callout_eur == spec["surcharge_eur"]
+        for slot in await slots(tx, vendor_id, when, when + timedelta(minutes=1))
+    )
 
 
 def _strings(obj: Any) -> list[str]:
@@ -281,12 +396,35 @@ async def _building_runs_heating(tx: Tx, unit_id: str) -> bool:
     return open_building is not None
 
 
-async def _threshold(ctx: ToolCtx, tx: Tx, unit_id: str) -> tuple[float, str]:
+def _covers_repair(
+    consent: Row | None,
+    repair: dict[str, Any],
+    ctx: ToolCtx,
+    owner: str,
+    unit_id: str,
+    property_id: str,
+    amount: float,
+) -> bool:
+    if not _said_yes(consent):
+        return False
+    terms = consent["decision"] or {}
+    return (
+        consent["owner_ref"] == owner
+        and consent["unit_id"] == unit_id
+        and consent["case_id"] == ctx.case_id
+        and consent["fault_id"] == ctx.fault_id
+        and property_id in terms.get("property_ids", [])
+        and amount <= (terms.get("amount_eur") or 0)
+        and terms.get("repair") == repair
+    )
+
+
+async def _threshold(ctx: ToolCtx, tx: Tx, unit_id: str) -> tuple[float, str, str | None]:
     unit = await tx.get(units, unit_id)
     prop = unit["property_id"] if unit else None
     rules = await ctx.services.permission.property_rules(prop or "")
     owner = (rules.managers or [{"sub": "unknown"}])[0]["sub"]
-    return float(rules.consent_threshold_eur), owner
+    return float(rules.consent_threshold_eur), owner, prop
 
 
 def emergency_number(city: str | None) -> str:

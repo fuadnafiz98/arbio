@@ -218,8 +218,36 @@ export interface Conversation {
   messages: ChatMessage[]
 }
 
+export interface DevActorClaims {
+  role: "guest" | "admin" | "vendor" | "property_manager" | "service"
+  sub: string
+  name?: string | null
+  reservation_ids?: string[]
+  verified?: boolean
+  team?: string | null
+  vendor_id?: number | null
+  worker_id?: number | null
+  property_ids?: string[]
+  step_up?: boolean
+  language?: string | null
+}
+
+export interface DevPersona {
+  label: string
+  claims: DevActorClaims
+}
+
 export interface FieldJob {
   jobId: number
+  ticketId?: number
+  caseId?: string | null
+  vendorId?: number | null
+  rawStatus?: string
+  proofType?: string | null
+  quoteRequired?: boolean
+  costEstimateEur?: number | null
+  budgetCeilingEur?: number | null
+  entryRequired?: boolean
   listingExternalId: string
   unitResourceId: string
   reservationResourceId: string | null
@@ -298,6 +326,10 @@ export interface CaseTask {
   assignee?: string
   done: boolean
   dueLabel: string
+  ticketType?: string | null
+  ownerType?: string | null
+  ownerRef?: string | null
+  rawStatus?: string | null
 }
 
 export interface CaseProofAttachment {
@@ -309,6 +341,7 @@ export interface CaseProofAttachment {
   transcript?: string
   capturedAt?: string
   verifiedProof?: boolean
+  file?: File
 }
 
 export interface CaseTimelineItem {
@@ -347,6 +380,8 @@ export interface CaseRecord {
 
 export interface OwnerApproval {
   id: string
+  propertyId?: string
+  ownerActorSub?: string
   ownerName: string
   ownerContact: string
   propertyManager: string
@@ -360,9 +395,33 @@ export interface OwnerApproval {
   budgetLimitEur: number
   summary: string
   quoteRef?: string
+  jobTicketId?: number | null
   status: "pending" | "approved" | "call_requested" | "declined"
   createdAt: string
   decisionNote?: string
+}
+
+export type GuestEntryConsentStatus =
+  | "pending"
+  | "granted"
+  | "declined"
+  | "expired"
+  | "cancelled"
+
+export interface GuestEntryConsent {
+  decisionTicketId: number
+  reservationResourceId: string
+  caseId: string
+  jobTicketId: number | null
+  vendorName: string | null
+  visitAt: string | null
+  question: string
+  status: GuestEntryConsentStatus
+  requestedAt: string
+  answeredAt: string | null
+  answer: "yes" | "no" | null
+  updatedAt: string
+  revision?: number
 }
 
 export interface OwnerMessage {

@@ -31,12 +31,16 @@ import {
 import { VendorCalendarView } from "@/components/vendor/vendor-calendar-view"
 import { SwipeChecklistRow, VendorBottomDrawer } from "@/components/vendor/vendor-gestures"
 import { VendorHeader } from "@/components/vendor/vendor-header"
-import { VendorTicketDrawer } from "@/components/vendor/vendor-ticket-drawer"
+import {
+  VendorTicketDrawer,
+  type PrimaryCompletePayload,
+} from "@/components/vendor/vendor-ticket-drawer"
 import { useArbioStore } from "@/data/store"
 import type {
   AccessCode,
   ArbioUnit,
   CaseRecord,
+  DevActorClaims,
   FieldJob,
   KnowledgeEntry,
   Reservation,
@@ -114,6 +118,63 @@ function getJobCommentProofCount(job: FieldJob): number {
     (acc, item) => acc + Math.max(item.kind === "comment" ? 1 : 0, item.attachments?.length ?? 0),
     0
   )
+}
+
+function isJobDone(job: FieldJob): boolean {
+  if (job.ticketId != null) {
+    return job.rawStatus === "proven" || job.rawStatus === "closed"
+  }
+  return job.status === "finished"
+}
+
+function hasJobPhotoProof(job: FieldJob): boolean {
+  return (job.proofLogs ?? []).some((log) =>
+    (log.attachments ?? []).some((att) => att.kind === "image" && Boolean(att.url))
+  )
+}
+
+function isQuoteOrHoldBlocked(job: FieldJob): boolean {
+  return (
+    job.rawStatus === "on_hold" ||
+    job.rawStatus === "cancelled" ||
+    Boolean(job.quoteRequired && job.costEstimateEur == null) ||
+    Boolean(job.entryRequired)
+  )
+}
+
+function needsEstimate(job: FieldJob): boolean {
+  return Boolean(
+    job.quoteRequired &&
+      job.costEstimateEur == null &&
+      job.rawStatus !== "cancelled" &&
+      !isJobDone(job)
+  )
+}
+
+function formatEurCompact(amount: number): string {
+  return `€${amount.toLocaleString("de-DE")}`
+}
+
+function getJobEstimateBadge(
+  job: FieldJob
+): { label: string; variant: "warning" | "destructive" | "success" } | null {
+  if (job.rawStatus === "cancelled") {
+    return { label: "Cancelled", variant: "destructive" }
+  }
+  if (job.rawStatus === "on_hold") {
+    const eur = job.costEstimateEur != null ? `${formatEurCompact(job.costEstimateEur)} · ` : ""
+    return { label: `${eur}On hold (awaiting approval)`, variant: "warning" }
+  }
+  if (needsEstimate(job)) {
+    return { label: "Estimate required", variant: "warning" }
+  }
+  if (job.entryRequired) {
+    return { label: "Guest entry required", variant: "warning" }
+  }
+  if (job.quoteRequired && job.costEstimateEur != null && job.rawStatus === "accepted") {
+    return { label: `${formatEurCompact(job.costEstimateEur)} approved`, variant: "success" }
+  }
+  return null
 }
 
 function isTechnicalCase(cs: CaseRecord): boolean {
@@ -310,12 +371,14 @@ export function VendorTechnicianPage() {
     reservations,
     accessCodes,
     knowledge,
+    personas,
     triggerRemoteUnlock,
     updateSmartLockBattery,
     toggleCaseTask,
     updateCaseStatus,
     recordCaseDecision,
     toggleJobChecklist,
+    acceptVendorJob,
     completeJob,
     flagJobBlocker,
   } = useArbioStore()
@@ -338,6 +401,9 @@ export function VendorTechnicianPage() {
   )
 
   const [city, setCity] = React.useState<CityFilter>("all")
+  const [selectedVendorSub, setSelectedVendorSub] = React.useState<string>("")
+  const [acceptingJobId, setAcceptingJobId] = React.useState<number | null>(null)
+  const [completingKey, setCompletingKey] = React.useState<string | null>(null)
   const [showHealthyLocks, setShowHealthyLocks] = React.useState(false)
   const [showCompleted, setShowCompleted] = React.useState(false)
   const [unlockFeedbackByLock, setUnlockFeedbackByLock] = React.useState<
@@ -355,6 +421,19 @@ export function VendorTechnicianPage() {
 
   // 1-Tap Ticket & Multimedia Proof Drawer state
   const [ticketTarget, setTicketTarget] = React.useState<TicketTarget | null>(null)
+
+  // Guarantee only one modal drawer is ever open at a time (no competing backdrops)
+  const openTicketDrawer = React.useCallback((target: TicketTarget) => {
+    setInfoTarget(null)
+    setBlockerTarget(null)
+    setTicketTarget(target)
+  }, [])
+
+  const openInfoDrawer = React.useCallback((target: InfoTarget) => {
+    setTicketTarget(null)
+    setBlockerTarget(null)
+    setInfoTarget(target)
+  }, [])
 
   const unitsById = React.useMemo(() => {
     const map = new Map<string, ArbioUnit>()
@@ -398,7 +477,7 @@ export function VendorTechnicianPage() {
 
   const maintenanceJobs = React.useMemo(() => {
     return jobs.filter((job) => {
-      if (job.department !== "maintenance") return false
+      if (job.department === "housekeeping" || job.department === "cleaning") return false
       const unit = unitsById.get(job.unitResourceId)
       if (city !== "all" && unit?.city !== city) return false
       return true
@@ -406,14 +485,64 @@ export function VendorTechnicianPage() {
   }, [jobs, unitsById, city])
 
   const openMaintenanceJobs = React.useMemo(
-    () => maintenanceJobs.filter((j) => j.status !== "finished"),
+    () => maintenanceJobs.filter((j) => !isJobDone(j)),
     [maintenanceJobs]
   )
 
-  const finishedMaintenanceJobs = React.useMemo(
-    () => maintenanceJobs.filter((j) => j.status === "finished"),
-    [maintenanceJobs]
+  const vendorPersonas = React.useMemo(
+    () => personas.filter((p) => p.claims.role === "vendor"),
+    [personas]
   )
+
+  // Stable default vendor derived solely from personas (never shifts when SSE jobs stream in)
+  const defaultVendorPersona = React.useMemo(() => {
+    if (vendorPersonas.length === 0) return undefined
+    return (
+      vendorPersonas.find((p) =>
+        `${p.label} ${p.claims.name ?? ""}`.toLowerCase().includes("kowalczyk")
+      ) ?? vendorPersonas[0]
+    )
+  }, [vendorPersonas])
+
+  const activeVendorPersona = React.useMemo(
+    () =>
+      (selectedVendorSub
+        ? vendorPersonas.find((p) => p.claims.sub === selectedVendorSub)
+        : undefined) ?? defaultVendorPersona,
+    [selectedVendorSub, vendorPersonas, defaultVendorPersona]
+  )
+
+  const selectedVendorActor: DevActorClaims | undefined = activeVendorPersona?.claims
+  const activeVendorAuthorName = activeVendorPersona?.claims.name ?? "Sophie Wendt"
+
+  const openBackendJobs = React.useMemo(() => {
+    const selectedVendorId = selectedVendorActor?.vendor_id ?? null
+    return openMaintenanceJobs
+      .filter((j) => {
+        if (j.ticketId == null) return false
+        if (selectedVendorId != null && j.vendorId != null) {
+          return j.vendorId === selectedVendorId
+        }
+        return true
+      })
+      .sort((a, b) => (b.ticketId ?? 0) - (a.ticketId ?? 0))
+  }, [openMaintenanceJobs, selectedVendorActor?.vendor_id])
+
+  const openBacklogJobs = React.useMemo(
+    () => openMaintenanceJobs.filter((j) => j.ticketId == null),
+    [openMaintenanceJobs]
+  )
+
+  const finishedMaintenanceJobs = React.useMemo(() => {
+    const selectedVendorId = selectedVendorActor?.vendor_id ?? null
+    return maintenanceJobs.filter((j) => {
+      if (!isJobDone(j)) return false
+      if (selectedVendorId != null && j.ticketId != null && j.vendorId != null) {
+        return j.vendorId === selectedVendorId
+      }
+      return true
+    })
+  }, [maintenanceJobs, selectedVendorActor?.vendor_id])
 
   const filteredLocks = React.useMemo(() => {
     return smartLocks
@@ -449,7 +578,7 @@ export function VendorTechnicianPage() {
         id: "urgent",
         label: "Urgent",
         icon: TriangleAlertIcon,
-        badge: urgentCases.length,
+        badge: urgentCases.length + openBackendJobs.length,
         badgeTone: "destructive",
       },
       {
@@ -468,7 +597,7 @@ export function VendorTechnicianPage() {
         id: "backlog",
         label: "Backlog",
         icon: ClipboardIcon,
-        badge: openMaintenanceJobs.length + scheduledCases.length,
+        badge: openBacklogJobs.length + scheduledCases.length,
         badgeTone: "neutral",
       },
       {
@@ -481,8 +610,9 @@ export function VendorTechnicianPage() {
     ],
     [
       urgentCases.length,
+      openBackendJobs.length,
       criticalLockCount,
-      openMaintenanceJobs.length,
+      openBacklogJobs.length,
       scheduledCases.length,
       completedTotal,
     ]
@@ -502,8 +632,135 @@ export function VendorTechnicianPage() {
     [triggerRemoteUnlock]
   )
 
+  const handleAcceptVendorJob = React.useCallback(
+    async (jobId: number, options?: { openDrawerOnSuccess?: boolean }): Promise<boolean> => {
+      if (acceptingJobId === jobId) return false
+      setAcceptingJobId(jobId)
+      try {
+        const ok = await acceptVendorJob(jobId, selectedVendorActor)
+        if (ok && options?.openDrawerOnSuccess) {
+          openTicketDrawer({ kind: "job", jobId })
+        }
+        return ok
+      } finally {
+        setAcceptingJobId((prev) => (prev === jobId ? null : prev))
+      }
+    },
+    [acceptVendorJob, acceptingJobId, openTicketDrawer, selectedVendorActor]
+  )
+
+  const handleQuickCompleteJob = React.useCallback(
+    async (job: FieldJob): Promise<boolean> => {
+      const key = `job:${job.jobId}`
+      if (completingKey === key) return false
+      if (isQuoteOrHoldBlocked(job)) {
+        toast.add({
+          title:
+            job.rawStatus === "cancelled"
+              ? `Ticket #${job.ticketId ?? job.jobId} is cancelled`
+              : job.rawStatus === "on_hold"
+                ? `Ticket #${job.ticketId ?? job.jobId} is on hold`
+                : job.entryRequired
+                  ? `Guest entry consent required for Ticket #${job.ticketId ?? job.jobId}`
+                  : `Estimate required for Ticket #${job.ticketId ?? job.jobId}`,
+          description:
+            job.rawStatus === "cancelled"
+              ? "Cancelled tickets cannot be completed."
+              : job.rawStatus === "on_hold"
+                ? "Paid work must wait until owner approval is recorded."
+                : job.entryRequired
+                  ? "Request guest entry in the ticket drawer before completing this repair."
+                  : "Submit a repair estimate before starting or completing paid work.",
+          type: "warning",
+        })
+        openTicketDrawer({ kind: "job", jobId: job.jobId })
+        return false
+      }
+      if (job.ticketId != null && job.proofType === "photo" && !hasJobPhotoProof(job)) {
+        toast.add({
+          title: `Photo proof required for Ticket #${job.ticketId}`,
+          description: "Attach a work photo in the proof drawer before marking finished.",
+          type: "warning",
+        })
+        openTicketDrawer({ kind: "job", jobId: job.jobId })
+        return false
+      }
+      setCompletingKey(key)
+      try {
+        return await completeJob(job.jobId, undefined, { actorOverride: selectedVendorActor })
+      } finally {
+        setCompletingKey((prev) => (prev === key ? null : prev))
+      }
+    },
+    [completeJob, completingKey, openTicketDrawer, selectedVendorActor]
+  )
+
   const handleResolveCase = React.useCallback(
-    (cs: CaseRecord, linkedLock?: SmartLockDevice) => {
+    async (
+      cs: CaseRecord,
+      linkedLock?: SmartLockDevice,
+      payload?: PrimaryCompletePayload
+    ): Promise<boolean> => {
+      const key = `case:${cs.id}`
+      if (!payload && completingKey === key) return false
+      const linkedJob = jobs.find(
+        (j) => j.caseId === cs.id && j.ticketId != null && !isJobDone(j)
+      )
+      if (linkedJob) {
+        if (isQuoteOrHoldBlocked(linkedJob)) {
+          const msg =
+            linkedJob.rawStatus === "cancelled"
+              ? "Cancelled tickets cannot be completed."
+              : linkedJob.rawStatus === "on_hold"
+                ? "Paid work must wait until owner approval is recorded."
+                : linkedJob.entryRequired
+                  ? "Request guest entry and wait for guest approval before completing."
+                  : "Open the estimate form to submit a repair quote first."
+          payload?.onResult?.({ ok: false, message: msg })
+          toast.add({
+            title:
+              linkedJob.rawStatus === "cancelled"
+                ? `Ticket #${linkedJob.ticketId} is cancelled`
+                : linkedJob.rawStatus === "on_hold"
+                  ? `Ticket #${linkedJob.ticketId} is on hold`
+                  : linkedJob.entryRequired
+                    ? `Guest entry required for Ticket #${linkedJob.ticketId}`
+                    : `Estimate required for Ticket #${linkedJob.ticketId}`,
+            description: msg,
+            type: "warning",
+          })
+          openTicketDrawer({ kind: "job", jobId: linkedJob.jobId })
+          return false
+        }
+        if (
+          linkedJob.proofType === "photo" &&
+          !hasJobPhotoProof(linkedJob) &&
+          !(payload?.files && payload.files.length > 0)
+        ) {
+          const msg = "Photo proof is required. Attach at least one work photo before marking finished."
+          payload?.onResult?.({ ok: false, message: msg, missingProof: true })
+          toast.add({
+            title: `Photo proof required for Ticket #${linkedJob.ticketId}`,
+            description: msg,
+            type: "warning",
+          })
+          if (!ticketTarget) {
+            openTicketDrawer({ kind: "case", caseId: cs.id })
+          }
+          return false
+        }
+        setCompletingKey(key)
+        try {
+          return await completeJob(linkedJob.jobId, payload?.note, {
+            files: payload?.files,
+            actorOverride: selectedVendorActor,
+            onResult: payload?.onResult,
+          })
+        } finally {
+          setCompletingKey((prev) => (prev === key ? null : prev))
+        }
+      }
+
       const isBatterySwap =
         Boolean(linkedLock && linkedLock.batteryLevel !== null && linkedLock.batteryLevel <= 15) ||
         cs.id === "CAS-02"
@@ -523,9 +780,12 @@ export function VendorTechnicianPage() {
           { silent: true }
         )
       } else {
-        recordCaseDecision(cs.id, "Field repair completed & verified on site", "Field Technician", {
-          silent: true,
-        })
+        recordCaseDecision(
+          cs.id,
+          payload?.note?.trim() || "Field repair completed & verified on site",
+          "Field Technician",
+          { silent: true }
+        )
       }
 
       updateCaseStatus(cs.id, "resolved")
@@ -536,8 +796,20 @@ export function VendorTechnicianPage() {
           : "Synced live to Operations & Guest Communication.",
         type: "success",
       })
+      return true
     },
-    [recordCaseDecision, toggleCaseTask, updateCaseStatus, updateSmartLockBattery]
+    [
+      completeJob,
+      completingKey,
+      jobs,
+      openTicketDrawer,
+      recordCaseDecision,
+      selectedVendorActor,
+      ticketTarget,
+      toggleCaseTask,
+      updateCaseStatus,
+      updateSmartLockBattery,
+    ]
   )
 
   const handleSwapLockBattery = React.useCallback(
@@ -578,6 +850,8 @@ export function VendorTechnicianPage() {
   )
 
   const handleOpenBlocker = (target: BlockerTarget) => {
+    setInfoTarget(null)
+    setTicketTarget(null)
     setBlockerTarget(target)
     setSelectedBlockerChip("")
     setBlockerNote("")
@@ -598,22 +872,32 @@ export function VendorTechnicianPage() {
     }
 
     if (blockerTarget.kind === "job") {
-      flagJobBlocker(blockerTarget.item.jobId, combined)
+      flagJobBlocker(blockerTarget.item.jobId, combined, selectedVendorActor)
     } else {
-      const nextStatus =
-        selectedBlockerChip === "Owner sign-off > limit" ? "waiting_owner" : "waiting_team"
-      recordCaseDecision(
-        blockerTarget.item.id,
-        `Field blocker: ${combined}`,
-        "Field Technician",
-        { silent: true }
+      const linkedJob = jobs.find(
+        (j) =>
+          j.caseId === blockerTarget.item.id &&
+          j.ticketId != null &&
+          !isJobDone(j)
       )
-      updateCaseStatus(blockerTarget.item.id, nextStatus)
-      toast.add({
-        title: `Blocker logged on ${blockerTarget.item.id}`,
-        description: combined,
-        type: "error",
-      })
+      if (linkedJob) {
+        flagJobBlocker(linkedJob.jobId, combined, selectedVendorActor)
+      } else {
+        const nextStatus =
+          selectedBlockerChip === "Owner sign-off > limit" ? "waiting_owner" : "waiting_team"
+        recordCaseDecision(
+          blockerTarget.item.id,
+          `Field blocker: ${combined}`,
+          activeVendorAuthorName,
+          { silent: true }
+        )
+        updateCaseStatus(blockerTarget.item.id, nextStatus)
+        toast.add({
+          title: `Blocker logged on ${blockerTarget.item.id}`,
+          description: combined,
+          type: "error",
+        })
+      }
     }
 
     setBlockerTarget(null)
@@ -658,17 +942,30 @@ export function VendorTechnicianPage() {
   const activeInfoCodes = getActiveCodesForUnit(activeInfoUnit, accessCodes, smartLocks)
   const activeInfoKnowledge = getUnitKnowledge(activeInfoUnit, knowledge)
 
+  const activeInfoCaseLinkedJob = activeInfoCase
+    ? jobs.find((j) => j.caseId === activeInfoCase.id && j.ticketId != null && !isJobDone(j))
+    : undefined
+
   // Derive live objects for Ticket & Proof drawer
   const activeTicketCase =
     ticketTarget?.kind === "case" ? cases.find((c) => c.id === ticketTarget.caseId) : undefined
   const activeTicketJob =
     ticketTarget?.kind === "job" ? jobs.find((j) => j.jobId === ticketTarget.jobId) : undefined
+  const activeTicketLinkedJob = React.useMemo(() => {
+    if (activeTicketJob) return activeTicketJob
+    if (!activeTicketCase) return undefined
+    return (
+      jobs.find(
+        (j) => j.caseId === activeTicketCase.id && j.ticketId != null && !isJobDone(j)
+      ) ?? jobs.find((j) => j.caseId === activeTicketCase.id && j.ticketId != null)
+    )
+  }, [activeTicketJob, activeTicketCase, jobs])
   const activeTicketUnit = (() => {
     if (activeTicketCase?.unitResourceIds[0]) {
       return unitsById.get(activeTicketCase.unitResourceIds[0])
     }
-    if (activeTicketJob?.unitResourceId) {
-      return unitsById.get(activeTicketJob.unitResourceId)
+    if (activeTicketLinkedJob?.unitResourceId) {
+      return unitsById.get(activeTicketLinkedJob.unitResourceId)
     }
     return undefined
   })()
@@ -677,11 +974,27 @@ export function VendorTechnicianPage() {
     activeTicketLock && activeTicketLock.batteryLevel !== null && activeTicketLock.batteryLevel <= 15
   )
   const activeTicketPrimaryComplete = (() => {
-    if (activeTicketCase && activeTicketCase.status !== "resolved") {
-      return () => handleResolveCase(activeTicketCase, activeTicketLock)
+    if (activeTicketJob) {
+      if (isJobDone(activeTicketJob) || isQuoteOrHoldBlocked(activeTicketJob)) {
+        return undefined
+      }
+      return (payload?: PrimaryCompletePayload) =>
+        completeJob(activeTicketJob.jobId, payload?.note, {
+          files: payload?.files,
+          actorOverride: selectedVendorActor,
+          onResult: payload?.onResult,
+        })
     }
-    if (activeTicketJob && activeTicketJob.status !== "finished") {
-      return () => completeJob(activeTicketJob.jobId)
+    if (activeTicketLinkedJob && isQuoteOrHoldBlocked(activeTicketLinkedJob)) {
+      return undefined
+    }
+    if (
+      activeTicketCase &&
+      (activeTicketCase.status !== "resolved" ||
+        Boolean(activeTicketLinkedJob && !isJobDone(activeTicketLinkedJob)))
+    ) {
+      return (payload?: PrimaryCompletePayload) =>
+        handleResolveCase(activeTicketCase, activeTicketLock, payload)
     }
     return undefined
   })()
@@ -733,7 +1046,8 @@ export function VendorTechnicianPage() {
           <VendorCalendarView
             role="technician"
             cityFilter={city}
-            onOpenTicket={setTicketTarget}
+            vendorActor={selectedVendorActor}
+            onOpenTicket={openTicketDrawer}
           />
         </main>
       ) : (
@@ -749,6 +1063,14 @@ export function VendorTechnicianPage() {
                 <span className="hidden font-mono text-xs text-faint sm:inline">Sat 28 Nov</span>
               </div>
               <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
+                {openBackendJobs.length > 0 && (
+                  <>
+                    <span className="font-semibold text-title">
+                      {openBackendJobs.length} live {openBackendJobs.length === 1 ? "ticket" : "tickets"}
+                    </span>
+                    {" · "}
+                  </>
+                )}
                 <span className={cn("font-semibold", urgentCases.length > 0 ? "text-destructive" : "text-success")}>
                   {urgentCases.length} urgent now
                 </span>
@@ -756,22 +1078,44 @@ export function VendorTechnicianPage() {
                 <span className={cn("font-semibold", criticalLockCount > 0 ? "text-destructive" : "text-title")}>
                   {criticalLockCount} critical {criticalLockCount === 1 ? "lock" : "locks"}
                 </span>
-                {openMaintenanceJobs.length + scheduledCases.length > 0 && (
+                {openBacklogJobs.length + scheduledCases.length > 0 && (
                   <>
                     {" · "}
-                    <span>{openMaintenanceJobs.length + scheduledCases.length} backlog</span>
+                    <span>{openBacklogJobs.length + scheduledCases.length} backlog</span>
                   </>
                 )}
               </p>
             </div>
 
-            <SegmentedFilter
-              ariaLabel="Filter dispatches by city"
-              value={city}
-              onChange={setCity}
-              options={CITY_OPTIONS}
-              className="shrink-0"
-            />
+            <div className="flex flex-wrap items-center gap-2">
+              {vendorPersonas.length > 0 && (
+                <label className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-panel px-2.5 py-1 text-xs ring-1 ring-border/70">
+                  <span className="font-mono text-[10px] font-semibold tracking-wide text-faint uppercase">
+                    Vendor
+                  </span>
+                  <select
+                    aria-label="Select active vendor persona"
+                    value={activeVendorPersona?.claims.sub ?? ""}
+                    onChange={(e) => setSelectedVendorSub(e.target.value)}
+                    className="max-w-48 truncate bg-transparent py-0.5 text-xs font-medium text-title outline-none"
+                  >
+                    {vendorPersonas.map((p) => (
+                      <option key={p.claims.sub} value={p.claims.sub}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              <SegmentedFilter
+                ariaLabel="Filter dispatches by city"
+                value={city}
+                onChange={setCity}
+                options={CITY_OPTIONS}
+                className="shrink-0"
+              />
+            </div>
           </div>
 
           {/* Responsive 2-column Desktop (Dispatch Queue 7 cols + Smart Lock Monitor 5 cols) / Single-tab Mobile */}
@@ -781,7 +1125,7 @@ export function VendorTechnicianPage() {
               activeMobileTab === "done" ? "hidden" : "grid"
             )}
           >
-            {/* LEFT COLUMN: PRIORITY 1 (URGENT NOW) + PRIORITY 3 (BACKLOG) */}
+            {/* LEFT COLUMN: LIVE BACKEND TICKETS + PRIORITY 1 (URGENT NOW) + PRIORITY 3 (BACKLOG) */}
             <div
               className={cn(
                 "min-w-0 space-y-5 lg:col-span-7",
@@ -790,6 +1134,304 @@ export function VendorTechnicianPage() {
                   : "hidden lg:block"
               )}
             >
+              {/* LIVE BACKEND VENDOR TICKETS (immediately visible above urgent cases) */}
+              {openBackendJobs.length > 0 && (
+                <section
+                  aria-labelledby="live-vendor-tickets-heading"
+                  className={cn(
+                    "min-w-0 space-y-3",
+                    activeMobileTab === "urgent" ? "block" : "hidden lg:block"
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="size-2 shrink-0 rounded-full bg-brand" aria-hidden="true" />
+                      <h2
+                        id="live-vendor-tickets-heading"
+                        className="text-sm font-semibold text-title sm:text-base"
+                      >
+                        Live Repair Tickets
+                      </h2>
+                      <Badge variant="brand" className="rounded-md font-mono text-[11px] tabular-nums">
+                        {openBackendJobs.length}
+                      </Badge>
+                    </div>
+                    <span className="font-mono text-xs text-faint">Synced with backend</span>
+                  </div>
+
+                  <div className="space-y-3">
+                    {openBackendJobs.map((job) => {
+                      const unit = unitsById.get(job.unitResourceId)
+                      const isBlocked = job.status === "blocked" || job.rawStatus === "blocked"
+                      const isOffered = job.rawStatus === "offered"
+                      const isOnHold = job.rawStatus === "on_hold"
+                      const isCancelled = job.rawStatus === "cancelled"
+                      const isDoneClaimed = job.rawStatus === "done_claimed"
+                      const quoteBlocked = isQuoteOrHoldBlocked(job)
+                      const estimateNeeded = needsEstimate(job)
+                      const estimateBadge = getJobEstimateBadge(job)
+                      const isVendorMismatch = Boolean(
+                        job.vendorId != null && selectedVendorActor?.vendor_id !== job.vendorId
+                      )
+                      const commentProofCount = getJobCommentProofCount(job)
+                      const rawStatusVariant =
+                        job.rawStatus === "proven" || job.rawStatus === "closed"
+                          ? "success"
+                          : isBlocked || isCancelled || job.rawStatus === "needs_owner"
+                            ? "destructive"
+                            : isOffered || isDoneClaimed || isOnHold
+                              ? "warning"
+                              : "secondary"
+                      const rawStatusLabel = isDoneClaimed
+                        ? "Awaiting proof"
+                        : (job.rawStatus ?? job.statusName).replace(/_/g, " ")
+
+                      return (
+                        <article
+                          key={job.jobId}
+                          className="min-w-0 space-y-3 rounded-xl bg-panel p-4 ring-1 ring-brand/30"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {job.ticketId != null && (
+                                <Badge variant="brand" className="rounded-md font-mono text-[11px] tabular-nums">
+                                  Ticket #{job.ticketId}
+                                </Badge>
+                              )}
+                              {job.caseId && (
+                                <Badge variant="secondary" className="rounded-md font-mono text-[11px] tabular-nums">
+                                  Case #{job.caseId}
+                                </Badge>
+                              )}
+                              <Badge
+                                variant={rawStatusVariant}
+                                className="rounded-md font-mono text-[11px] capitalize"
+                              >
+                                {rawStatusLabel}
+                              </Badge>
+                              {estimateBadge && (
+                                <Badge
+                                  variant={estimateBadge.variant}
+                                  className="rounded-md font-mono text-[11px] tabular-nums"
+                                >
+                                  {estimateBadge.label}
+                                </Badge>
+                              )}
+                              <Badge variant="secondary" className="rounded-md text-[11px] capitalize">
+                                {job.department}
+                              </Badge>
+                              {isVendorMismatch && (
+                                <Badge variant="warning" className="rounded-md text-[11px]">
+                                  Assigned to {job.assignees[0] ?? `vendor #${job.vendorId}`}
+                                </Badge>
+                              )}
+                            </div>
+                            <span className="font-mono text-xs text-faint tabular-nums">
+                              #{job.jobId}
+                            </span>
+                          </div>
+
+                          <div className="min-w-0 space-y-1">
+                            <h3 className="text-base font-semibold text-balance text-title">
+                              <button
+                                type="button"
+                                onClick={() => setTicketTarget({ kind: "job", jobId: job.jobId })}
+                                className="w-full rounded-md text-left underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/30"
+                              >
+                                {job.name}
+                              </button>
+                            </h3>
+                            <p className="text-xs text-muted-foreground">
+                              {unit?.name ?? job.listingExternalId}
+                              {unit ? ` · ${formatFloorLabel(unit)} · ${unit.city}` : ""}
+                              {job.assignees.length > 0 ? ` · ${job.assignees.join(", ")}` : ""}
+                            </p>
+                            {job.notes && (
+                              <p className="rounded-lg bg-background px-3 py-2 text-xs text-pretty text-muted-foreground">
+                                {job.notes}
+                              </p>
+                            )}
+                          </div>
+
+                          {job.blocker && (
+                            <div className="flex items-start gap-2 rounded-lg bg-destructive-muted px-3 py-2 text-xs font-medium text-destructive">
+                              <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
+                              <span>Blocker: {job.blocker}</span>
+                            </div>
+                          )}
+
+                          {job.checklist && job.checklist.length > 0 && (
+                            <div className="space-y-1.5">
+                              {job.checklist.map((step, idx) => (
+                                <SwipeChecklistRow
+                                  key={idx}
+                                  label={step.label}
+                                  checked={step.done}
+                                  onToggle={() => toggleJobChecklist(job.jobId, idx)}
+                                />
+                              ))}
+                            </div>
+                          )}
+
+                          <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
+                            {isOffered && job.quoteRequired ? (
+                              <>
+                                <Button
+                                  type="button"
+                                  variant="brand"
+                                  disabled={acceptingJobId === job.jobId}
+                                  onClick={() =>
+                                    void handleAcceptVendorJob(job.jobId, {
+                                      openDrawerOnSuccess: true,
+                                    })
+                                  }
+                                  className="col-span-2 min-h-11 gap-1.5 px-3 sm:col-span-1 sm:min-h-9"
+                                >
+                                  <CheckIcon className="size-4 shrink-0" />
+                                  <span>
+                                    {acceptingJobId === job.jobId
+                                      ? "Accepting…"
+                                      : "Accept to Quote"}
+                                  </span>
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  onClick={() =>
+                                    setTicketTarget({ kind: "job", jobId: job.jobId })
+                                  }
+                                  className="col-span-2 min-h-11 gap-1.5 bg-background px-3 text-title hover:bg-chip sm:col-span-1 sm:min-h-9"
+                                >
+                                  <PenIcon className="size-4 shrink-0" />
+                                  <span>Open Estimate</span>
+                                </Button>
+                              </>
+                            ) : job.rawStatus === "accepted" && estimateNeeded ? (
+                              <Button
+                                type="button"
+                                variant="brand"
+                                onClick={() =>
+                                  setTicketTarget({ kind: "job", jobId: job.jobId })
+                                }
+                                className="col-span-2 min-h-11 gap-1.5 px-3 sm:col-span-1 sm:min-h-9"
+                              >
+                                <PenIcon className="size-4 shrink-0" />
+                                <span>Give Estimate</span>
+                              </Button>
+                            ) : isOnHold ? (
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                onClick={() =>
+                                  setTicketTarget({ kind: "job", jobId: job.jobId })
+                                }
+                                className="col-span-2 min-h-11 gap-1.5 bg-background px-3 text-title hover:bg-chip sm:col-span-1 sm:min-h-9"
+                              >
+                                <PenIcon className="size-4 shrink-0" />
+                                <span>View Estimate</span>
+                              </Button>
+                            ) : job.entryRequired && job.rawStatus === "accepted" ? (
+                              <Button
+                                type="button"
+                                variant="brand"
+                                onClick={() =>
+                                  setTicketTarget({ kind: "job", jobId: job.jobId })
+                                }
+                                className="col-span-2 min-h-11 gap-1.5 px-3 sm:col-span-1 sm:min-h-9"
+                              >
+                                <PenIcon className="size-4 shrink-0" />
+                                <span>Request Guest Entry</span>
+                              </Button>
+                            ) : isCancelled ? null : (
+                              <>
+                                {isOffered && (
+                                  <Button
+                                    type="button"
+                                    variant="default"
+                                    disabled={acceptingJobId === job.jobId}
+                                    onClick={() => void handleAcceptVendorJob(job.jobId)}
+                                    className="col-span-2 min-h-11 gap-1.5 px-3 sm:col-span-1 sm:min-h-9"
+                                  >
+                                    <CheckIcon className="size-4 shrink-0" />
+                                    <span>
+                                      {acceptingJobId === job.jobId ? "Accepting…" : "Accept"}
+                                    </span>
+                                  </Button>
+                                )}
+                                <Button
+                                  type="button"
+                                  variant="brand"
+                                  onClick={() =>
+                                    setTicketTarget({ kind: "job", jobId: job.jobId })
+                                  }
+                                  className="col-span-2 min-h-11 gap-1.5 px-3 sm:col-span-1 sm:min-h-9"
+                                >
+                                  <PenIcon className="size-4 shrink-0" />
+                                  <span>Complete / Proof</span>
+                                  {commentProofCount > 0 && (
+                                    <span className="inline-flex min-w-4.5 shrink-0 items-center justify-center rounded-md bg-background/20 px-1 font-mono text-[10px] leading-tight font-semibold tabular-nums">
+                                      {commentProofCount}
+                                    </span>
+                                  )}
+                                </Button>
+                                {!quoteBlocked && (
+                                  <Button
+                                    type="button"
+                                    variant="secondary"
+                                    disabled={completingKey === `job:${job.jobId}`}
+                                    onClick={() => void handleQuickCompleteJob(job)}
+                                    className="min-h-11 min-w-0 gap-1.5 bg-background px-2.5 text-title hover:bg-chip sm:min-h-9 sm:px-3"
+                                  >
+                                    <CheckIcon className="size-4 shrink-0" />
+                                    <span className="truncate">
+                                      {completingKey === `job:${job.jobId}`
+                                        ? "Finishing…"
+                                        : "Quick Finish"}
+                                    </span>
+                                  </Button>
+                                )}
+                              </>
+                            )}
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              onClick={() =>
+                                openInfoDrawer({
+                                  kind: "job",
+                                  jobId: job.jobId,
+                                  unitId: unit?.resourceId,
+                                })
+                              }
+                              className="min-h-11 min-w-0 gap-1.5 bg-background px-2.5 text-title hover:bg-chip sm:min-h-9 sm:px-3"
+                            >
+                              <InfoIcon className="size-4 shrink-0" />
+                              <span className="truncate">Access &amp; Info</span>
+                            </Button>
+                            {!isCancelled && (
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                onClick={() =>
+                                  handleOpenBlocker({
+                                    kind: "job",
+                                    item: job,
+                                    unitName: unit?.name ?? job.listingExternalId,
+                                  })
+                                }
+                                className="min-h-11 min-w-0 gap-1.5 bg-background px-2.5 text-title hover:bg-chip sm:min-h-9 sm:px-3"
+                              >
+                                <TriangleAlertIcon className="size-4 shrink-0 text-destructive" />
+                                <span className="truncate">Blocker</span>
+                              </Button>
+                            )}
+                          </div>
+                        </article>
+                      )
+                    })}
+                  </div>
+                </section>
+              )}
+
               <section
                 aria-labelledby="urgent-now-heading"
                 className={cn(
@@ -841,6 +1483,19 @@ export function VendorTechnicianPage() {
                       const alreadyChecked = getAlreadyCheckedLine(cs)
                       const nextArrival = getNextArrivalLabel(unit?.resourceId, reservations)
                       const commentProofCount = getCaseCommentProofCount(cs)
+                      const linkedBackendJob = jobs.find(
+                        (j) => j.caseId === cs.id && j.ticketId != null && !isJobDone(j)
+                      )
+                      const linkedJobEstimateBadge = linkedBackendJob
+                        ? getJobEstimateBadge(linkedBackendJob)
+                        : null
+                      const linkedJobQuoteBlocked = Boolean(
+                        linkedBackendJob && isQuoteOrHoldBlocked(linkedBackendJob)
+                      )
+                      const linkedJobMismatch = Boolean(
+                        linkedBackendJob?.vendorId != null &&
+                          selectedVendorActor?.vendor_id !== linkedBackendJob.vendorId
+                      )
 
                       return (
                         <article
@@ -866,6 +1521,43 @@ export function VendorTechnicianPage() {
                               ) : (
                                 <Badge variant="destructive" className="rounded-md text-[11px] font-semibold">
                                   Urgent
+                                </Badge>
+                              )}
+                              {linkedBackendJob?.ticketId != null && (
+                                <Badge variant="brand" className="rounded-md font-mono text-[11px] tabular-nums">
+                                  Ticket #{linkedBackendJob.ticketId}
+                                </Badge>
+                              )}
+                              {linkedBackendJob?.rawStatus && (
+                                <Badge
+                                  variant={
+                                    linkedBackendJob.rawStatus === "done_claimed" ||
+                                    linkedBackendJob.rawStatus === "on_hold"
+                                      ? "warning"
+                                      : linkedBackendJob.rawStatus === "cancelled"
+                                        ? "destructive"
+                                        : "secondary"
+                                  }
+                                  className="rounded-md font-mono text-[11px] capitalize"
+                                >
+                                  {linkedBackendJob.rawStatus === "done_claimed"
+                                    ? "Awaiting proof"
+                                    : linkedBackendJob.rawStatus.replace(/_/g, " ")}
+                                </Badge>
+                              )}
+                              {linkedJobEstimateBadge && (
+                                <Badge
+                                  variant={linkedJobEstimateBadge.variant}
+                                  className="rounded-md font-mono text-[11px] tabular-nums"
+                                >
+                                  {linkedJobEstimateBadge.label}
+                                </Badge>
+                              )}
+                              {linkedJobMismatch && linkedBackendJob && (
+                                <Badge variant="warning" className="rounded-md text-[11px]">
+                                  Assigned to{" "}
+                                  {linkedBackendJob.assignees[0] ??
+                                    `vendor #${linkedBackendJob.vendorId}`}
                                 </Badge>
                               )}
                               <span className="inline-flex items-center gap-1 rounded-md bg-background py-0.5 pr-2 pl-1.5 font-mono text-[11px] text-title ring-1 ring-border/60 tabular-nums">
@@ -985,15 +1677,70 @@ export function VendorTechnicianPage() {
 
                           {/* Fewest-Click Action Bar (44px min touch targets & balanced 2-col symmetry on mobile) */}
                           <div className="grid grid-cols-2 gap-2 pt-0.5 sm:flex sm:flex-wrap sm:items-center">
-                            <Button
-                              type="button"
-                              variant={isHeroCritical ? "default" : "brand"}
-                              onClick={() => handleResolveCase(cs, primaryLock)}
-                              className="col-span-2 min-h-11 gap-1.5 px-3 sm:col-span-1 sm:min-h-9"
-                            >
-                              <CheckIcon className="size-4 shrink-0" />
-                              <span>{isCriticalLock ? "Log Swap Done" : "Mark Fixed"}</span>
-                            </Button>
+                            {linkedBackendJob?.ticketId != null && linkedBackendJob.rawStatus === "offered" && (
+                              <Button
+                                type="button"
+                                variant={linkedBackendJob.quoteRequired ? "brand" : "default"}
+                                disabled={acceptingJobId === linkedBackendJob.jobId}
+                                onClick={() =>
+                                  void handleAcceptVendorJob(linkedBackendJob.jobId, {
+                                    openDrawerOnSuccess: Boolean(linkedBackendJob.quoteRequired),
+                                  })
+                                }
+                                className="col-span-2 min-h-11 gap-1.5 px-3 sm:col-span-1 sm:min-h-9"
+                              >
+                                <CheckIcon className="size-4 shrink-0" />
+                                <span>
+                                  {acceptingJobId === linkedBackendJob.jobId
+                                    ? "Accepting…"
+                                    : linkedBackendJob.quoteRequired
+                                      ? "Accept to Quote"
+                                      : "Accept"}
+                                </span>
+                              </Button>
+                            )}
+                            {linkedJobQuoteBlocked && linkedBackendJob ? (
+                              linkedBackendJob.rawStatus !== "cancelled" ? (
+                                <Button
+                                  type="button"
+                                  variant={needsEstimate(linkedBackendJob) ? "brand" : "secondary"}
+                                  onClick={() =>
+                                    setTicketTarget({ kind: "job", jobId: linkedBackendJob.jobId })
+                                  }
+                                  className={cn(
+                                    "col-span-2 min-h-11 gap-1.5 px-3 sm:col-span-1 sm:min-h-9",
+                                    !needsEstimate(linkedBackendJob) &&
+                                      "bg-background text-title hover:bg-chip"
+                                  )}
+                                >
+                                  <PenIcon className="size-4 shrink-0" />
+                                  <span>
+                                    {needsEstimate(linkedBackendJob)
+                                      ? linkedBackendJob.rawStatus === "offered"
+                                        ? "Open Estimate"
+                                        : "Give Estimate"
+                                      : "View Estimate"}
+                                  </span>
+                                </Button>
+                              ) : null
+                            ) : (
+                              <Button
+                                type="button"
+                                variant={isHeroCritical ? "default" : "brand"}
+                                disabled={completingKey === `case:${cs.id}`}
+                                onClick={() => void handleResolveCase(cs, primaryLock)}
+                                className="col-span-2 min-h-11 gap-1.5 px-3 sm:col-span-1 sm:min-h-9"
+                              >
+                                <CheckIcon className="size-4 shrink-0" />
+                                <span>
+                                  {completingKey === `case:${cs.id}`
+                                    ? "Finishing…"
+                                    : isCriticalLock
+                                      ? "Log Swap Done"
+                                      : "Mark Fixed"}
+                                </span>
+                              </Button>
+                            )}
 
                             <Button
                               type="button"
@@ -1074,19 +1821,26 @@ export function VendorTechnicianPage() {
               >
                 <BacklogSectionContent
                   headingId="scheduled-backlog-heading"
-                  openMaintenanceJobs={openMaintenanceJobs}
+                  openMaintenanceJobs={openBacklogJobs}
+                  allJobs={jobs}
                   scheduledCases={scheduledCases}
                   unitsById={unitsById}
                   smartLocks={smartLocks}
                   unlockFeedbackByLock={unlockFeedbackByLock}
+                  selectedVendorActor={selectedVendorActor}
+                  acceptingJobId={acceptingJobId}
+                  completingKey={completingKey}
+                  onAcceptJob={(jobId, openDrawerOnSuccess) =>
+                    void handleAcceptVendorJob(jobId, { openDrawerOnSuccess })
+                  }
                   onToggleJobChecklist={toggleJobChecklist}
-                  onCompleteJob={(jobId) => completeJob(jobId)}
+                  onCompleteJob={(job) => void handleQuickCompleteJob(job)}
                   onToggleCaseTask={toggleCaseTask}
-                  onResolveCase={handleResolveCase}
+                  onResolveCase={(cs, lock) => void handleResolveCase(cs, lock)}
                   onTestUnlock={handleTestUnlock}
                   onOpenBlocker={handleOpenBlocker}
-                  onOpenInfo={setInfoTarget}
-                  onOpenTicket={setTicketTarget}
+                  onOpenInfo={openInfoDrawer}
+                  onOpenTicket={openTicketDrawer}
                 />
               </section>
             </div>
@@ -1414,8 +2168,13 @@ export function VendorTechnicianPage() {
                         className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-panel px-4 py-3"
                       >
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-mono text-xs text-faint">#{job.jobId}</span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-xs text-faint">
+                              {job.ticketId != null ? `Ticket #${job.ticketId}` : `#${job.jobId}`}
+                            </span>
+                            {job.caseId && (
+                              <span className="font-mono text-xs text-faint">Case #{job.caseId}</span>
+                            )}
                             <button
                               type="button"
                               onClick={() => setTicketTarget({ kind: "job", jobId: job.jobId })}
@@ -1429,8 +2188,8 @@ export function VendorTechnicianPage() {
                             {job.finishedAt?.slice(11, 16) ?? "today"}
                           </p>
                         </div>
-                        <Badge variant="success" className="rounded-md text-[11px]">
-                          Synced
+                        <Badge variant="success" className="rounded-md text-[11px] capitalize">
+                          {(job.rawStatus ?? "Synced").replace(/_/g, " ")}
                         </Badge>
                       </div>
                     )
@@ -1542,35 +2301,89 @@ export function VendorTechnicianPage() {
         }
         footer={
           <div className="flex w-full gap-2">
-            {activeInfoCase && activeInfoCase.status !== "resolved" && (
-              <Button
-                type="button"
-                variant="brand"
-                onClick={() => {
-                  const lock = getPrimaryLockForUnit(activeInfoUnit, smartLocks)
-                  handleResolveCase(activeInfoCase, lock)
-                  setInfoTarget(null)
-                }}
-                className="min-h-11 flex-1 gap-1.5 sm:min-h-9"
-              >
-                <CheckIcon className="size-4" />
-                <span>Mark Fixed</span>
-              </Button>
-            )}
-            {activeInfoJob && activeInfoJob.status !== "finished" && (
-              <Button
-                type="button"
-                variant="brand"
-                onClick={() => {
-                  completeJob(activeInfoJob.jobId)
-                  setInfoTarget(null)
-                }}
-                className="min-h-11 flex-1 gap-1.5 sm:min-h-9"
-              >
-                <CheckIcon className="size-4" />
-                <span>Mark Finished</span>
-              </Button>
-            )}
+            {activeInfoCase &&
+              activeInfoCase.status !== "resolved" &&
+              (activeInfoCaseLinkedJob && isQuoteOrHoldBlocked(activeInfoCaseLinkedJob) ? (
+                activeInfoCaseLinkedJob.rawStatus !== "cancelled" ? (
+                  <Button
+                    type="button"
+                    variant="brand"
+                    onClick={() => {
+                      openTicketDrawer({ kind: "job", jobId: activeInfoCaseLinkedJob.jobId })
+                    }}
+                    className="min-h-11 flex-1 gap-1.5 sm:min-h-9"
+                  >
+                    <PenIcon className="size-4" />
+                    <span>
+                      {needsEstimate(activeInfoCaseLinkedJob)
+                        ? "Give Estimate"
+                        : activeInfoCaseLinkedJob.entryRequired
+                          ? "Request Guest Entry"
+                          : "View Estimate"}
+                    </span>
+                  </Button>
+                ) : null
+              ) : (
+                <Button
+                  type="button"
+                  variant="brand"
+                  disabled={completingKey === `case:${activeInfoCase.id}`}
+                  onClick={() => {
+                    const lock = getPrimaryLockForUnit(activeInfoUnit, smartLocks)
+                    void handleResolveCase(activeInfoCase, lock).then((ok) => {
+                      if (ok) setInfoTarget(null)
+                    })
+                  }}
+                  className="min-h-11 flex-1 gap-1.5 sm:min-h-9"
+                >
+                  <CheckIcon className="size-4" />
+                  <span>
+                    {completingKey === `case:${activeInfoCase.id}` ? "Finishing…" : "Mark Fixed"}
+                  </span>
+                </Button>
+              ))}
+            {activeInfoJob &&
+              !isJobDone(activeInfoJob) &&
+              (isQuoteOrHoldBlocked(activeInfoJob) ? (
+                activeInfoJob.rawStatus !== "cancelled" ? (
+                  <Button
+                    type="button"
+                    variant="brand"
+                    onClick={() => {
+                      openTicketDrawer({ kind: "job", jobId: activeInfoJob.jobId })
+                    }}
+                    className="min-h-11 flex-1 gap-1.5 sm:min-h-9"
+                  >
+                    <PenIcon className="size-4" />
+                    <span>
+                      {needsEstimate(activeInfoJob)
+                        ? "Give Estimate"
+                        : activeInfoJob.entryRequired
+                          ? "Request Guest Entry"
+                          : "View Estimate"}
+                    </span>
+                  </Button>
+                ) : null
+              ) : (
+                <Button
+                  type="button"
+                  variant="brand"
+                  disabled={completingKey === `job:${activeInfoJob.jobId}`}
+                  onClick={() => {
+                    void handleQuickCompleteJob(activeInfoJob).then((ok) => {
+                      if (ok) setInfoTarget(null)
+                    })
+                  }}
+                  className="min-h-11 flex-1 gap-1.5 sm:min-h-9"
+                >
+                  <CheckIcon className="size-4" />
+                  <span>
+                    {completingKey === `job:${activeInfoJob.jobId}`
+                      ? "Finishing…"
+                      : "Mark Finished"}
+                  </span>
+                </Button>
+              ))}
             <Button
               type="button"
               variant="secondary"
@@ -1791,7 +2604,7 @@ export function VendorTechnicianPage() {
                     key={idx}
                     label={step.label}
                     checked={step.done}
-                    disabled={activeInfoJob.status === "finished"}
+                    disabled={isJobDone(activeInfoJob)}
                     onToggle={() => toggleJobChecklist(activeInfoJob.jobId, idx)}
                   />
                 ))}
@@ -1808,9 +2621,10 @@ export function VendorTechnicianPage() {
           if (!open) setTicketTarget(null)
         }}
         role="technician"
-        authorName="Sophie Wendt"
+        authorName={activeVendorAuthorName}
+        vendorActor={selectedVendorActor}
         caseRecord={activeTicketCase}
-        job={activeTicketJob}
+        job={activeTicketLinkedJob}
         unit={activeTicketUnit}
         primaryLock={activeTicketLock}
         onPrimaryComplete={activeTicketPrimaryComplete}
@@ -1824,12 +2638,17 @@ export function VendorTechnicianPage() {
 interface BacklogSectionProps {
   headingId: string
   openMaintenanceJobs: FieldJob[]
+  allJobs: FieldJob[]
   scheduledCases: CaseRecord[]
   unitsById: Map<string, ArbioUnit>
   smartLocks: SmartLockDevice[]
   unlockFeedbackByLock: Record<string, UnlockFeedback>
+  selectedVendorActor?: DevActorClaims
+  acceptingJobId: number | null
+  completingKey: string | null
+  onAcceptJob: (jobId: number, openDrawerOnSuccess?: boolean) => void
   onToggleJobChecklist: (jobId: number, index: number) => void
-  onCompleteJob: (jobId: number) => void
+  onCompleteJob: (job: FieldJob) => void
   onToggleCaseTask: (caseId: string, taskId: string) => void
   onResolveCase: (cs: CaseRecord, linkedLock?: SmartLockDevice) => void
   onTestUnlock: (lockId: string) => void
@@ -1841,10 +2660,15 @@ interface BacklogSectionProps {
 function BacklogSectionContent({
   headingId,
   openMaintenanceJobs,
+  allJobs,
   scheduledCases,
   unitsById,
   smartLocks,
   unlockFeedbackByLock,
+  selectedVendorActor,
+  acceptingJobId,
+  completingKey,
+  onAcceptJob,
   onToggleJobChecklist,
   onCompleteJob,
   onToggleCaseTask,
@@ -1880,21 +2704,49 @@ function BacklogSectionContent({
           {/* Maintenance Field Jobs (e.g. #31143390 Washing Machine Repair) */}
           {openMaintenanceJobs.map((job) => {
             const unit = unitsById.get(job.unitResourceId)
-            const isBlocked = job.status === "blocked"
+            const isBlocked = job.status === "blocked" || job.rawStatus === "blocked"
+            const isCancelled = job.rawStatus === "cancelled"
+            const quoteBlocked = isQuoteOrHoldBlocked(job)
+            const estimateBadge = getJobEstimateBadge(job)
+            const isVendorMismatch = Boolean(
+              job.ticketId != null &&
+                job.vendorId != null &&
+                selectedVendorActor?.vendor_id !== job.vendorId
+            )
             const commentProofCount = getJobCommentProofCount(job)
             return (
               <article key={job.jobId} className="min-w-0 space-y-3 rounded-xl bg-panel p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
-                    <Badge variant="brand" className="rounded-md text-[11px]">
-                      Field Job
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge variant="brand" className="rounded-md text-[11px] font-mono tabular-nums">
+                      {job.ticketId != null ? `Ticket #${job.ticketId}` : "Field Job"}
                     </Badge>
+                    {job.caseId && (
+                      <Badge variant="secondary" className="rounded-md font-mono text-[11px] tabular-nums">
+                        Case #{job.caseId}
+                      </Badge>
+                    )}
                     <Badge
-                      variant={isBlocked ? "destructive" : "warning"}
-                      className="rounded-md text-[11px]"
+                      variant={isBlocked || isCancelled ? "destructive" : "warning"}
+                      className="rounded-md text-[11px] capitalize"
                     >
-                      {job.statusName}
+                      {job.rawStatus === "done_claimed"
+                        ? "Awaiting proof"
+                        : (job.rawStatus ?? job.statusName).replace(/_/g, " ")}
                     </Badge>
+                    {estimateBadge && (
+                      <Badge
+                        variant={estimateBadge.variant}
+                        className="rounded-md font-mono text-[11px] tabular-nums"
+                      >
+                        {estimateBadge.label}
+                      </Badge>
+                    )}
+                    {isVendorMismatch && (
+                      <Badge variant="warning" className="rounded-md text-[11px]">
+                        Assigned to {job.assignees[0] ?? `vendor #${job.vendorId}`}
+                      </Badge>
+                    )}
                   </div>
                   <span className="font-mono text-xs text-faint tabular-nums">#{job.jobId}</span>
                 </div>
@@ -1942,15 +2794,59 @@ function BacklogSectionContent({
                 )}
 
                 <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
-                  <Button
-                    type="button"
-                    variant="brand"
-                    onClick={() => onCompleteJob(job.jobId)}
-                    className="col-span-2 min-h-11 gap-1.5 px-3 sm:col-span-1 sm:min-h-9"
-                  >
-                    <CheckIcon className="size-4 shrink-0" />
-                    <span>Mark Finished</span>
-                  </Button>
+                  {job.ticketId != null && job.rawStatus === "offered" && (
+                    <Button
+                      type="button"
+                      variant={job.quoteRequired ? "brand" : "default"}
+                      disabled={acceptingJobId === job.jobId}
+                      onClick={() => onAcceptJob(job.jobId, Boolean(job.quoteRequired))}
+                      className="col-span-2 min-h-11 gap-1.5 px-3 sm:col-span-1 sm:min-h-9"
+                    >
+                      <CheckIcon className="size-4 shrink-0" />
+                      <span>
+                        {acceptingJobId === job.jobId
+                          ? "Accepting…"
+                          : job.quoteRequired
+                            ? "Accept to Quote"
+                            : "Accept"}
+                      </span>
+                    </Button>
+                  )}
+                  {quoteBlocked ? (
+                    !isCancelled ? (
+                      <Button
+                        type="button"
+                        variant={needsEstimate(job) ? "brand" : "secondary"}
+                        onClick={() => onOpenTicket({ kind: "job", jobId: job.jobId })}
+                        className={cn(
+                          "col-span-2 min-h-11 gap-1.5 px-3 sm:col-span-1 sm:min-h-9",
+                          !needsEstimate(job) && "bg-background text-title hover:bg-chip"
+                        )}
+                      >
+                        <PenIcon className="size-4 shrink-0" />
+                        <span>
+                          {needsEstimate(job)
+                            ? job.rawStatus === "offered"
+                              ? "Open Estimate"
+                              : "Give Estimate"
+                            : "View Estimate"}
+                        </span>
+                      </Button>
+                    ) : null
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="brand"
+                      disabled={completingKey === `job:${job.jobId}`}
+                      onClick={() => onCompleteJob(job)}
+                      className="col-span-2 min-h-11 gap-1.5 px-3 sm:col-span-1 sm:min-h-9"
+                    >
+                      <CheckIcon className="size-4 shrink-0" />
+                      <span>
+                        {completingKey === `job:${job.jobId}` ? "Finishing…" : "Mark Finished"}
+                      </span>
+                    </Button>
+                  )}
                   <Button
                     type="button"
                     variant="secondary"
@@ -2010,6 +2906,15 @@ function BacklogSectionContent({
             const alreadyChecked = getAlreadyCheckedLine(cs)
             const visibleTasks = cs.tasks.slice(0, 2)
             const commentProofCount = getCaseCommentProofCount(cs)
+            const linkedBackendJob = allJobs.find(
+              (j) => j.caseId === cs.id && j.ticketId != null && !isJobDone(j)
+            )
+            const linkedEstimateBadge = linkedBackendJob
+              ? getJobEstimateBadge(linkedBackendJob)
+              : null
+            const linkedQuoteBlocked = Boolean(
+              linkedBackendJob && isQuoteOrHoldBlocked(linkedBackendJob)
+            )
 
             return (
               <article key={cs.id} className="min-w-0 space-y-3 rounded-xl bg-panel p-4">
@@ -2018,6 +2923,19 @@ function BacklogSectionContent({
                     <Badge variant="warning" className="rounded-md text-[11px] capitalize">
                       {cs.priority}
                     </Badge>
+                    {linkedBackendJob?.ticketId != null && (
+                      <Badge variant="brand" className="rounded-md font-mono text-[11px] tabular-nums">
+                        Ticket #{linkedBackendJob.ticketId}
+                      </Badge>
+                    )}
+                    {linkedEstimateBadge && (
+                      <Badge
+                        variant={linkedEstimateBadge.variant}
+                        className="rounded-md font-mono text-[11px] tabular-nums"
+                      >
+                        {linkedEstimateBadge.label}
+                      </Badge>
+                    )}
                     <span className="inline-flex items-center gap-1 rounded-md bg-background px-2 py-0.5 font-mono text-[11px] text-title tabular-nums">
                       <ClockIcon className="size-3 shrink-0 text-faint" />
                       {cs.slaLabel}
@@ -2079,15 +2997,40 @@ function BacklogSectionContent({
                 )}
 
                 <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    onClick={() => onResolveCase(cs, primaryLock)}
-                    className="col-span-2 min-h-11 gap-1.5 bg-brand px-3 text-brand-foreground hover:bg-brand-hover sm:col-span-1 sm:min-h-9"
-                  >
-                    <CheckIcon className="size-4 shrink-0" />
-                    <span>Mark Fixed</span>
-                  </Button>
+                  {linkedQuoteBlocked && linkedBackendJob ? (
+                    linkedBackendJob.rawStatus !== "cancelled" ? (
+                      <Button
+                        type="button"
+                        variant={needsEstimate(linkedBackendJob) ? "brand" : "secondary"}
+                        onClick={() =>
+                          onOpenTicket({ kind: "job", jobId: linkedBackendJob.jobId })
+                        }
+                        className={cn(
+                          "col-span-2 min-h-11 gap-1.5 px-3 sm:col-span-1 sm:min-h-9",
+                          !needsEstimate(linkedBackendJob) &&
+                            "bg-background text-title hover:bg-chip"
+                        )}
+                      >
+                        <PenIcon className="size-4 shrink-0" />
+                        <span>
+                          {needsEstimate(linkedBackendJob) ? "Give Estimate" : "View Estimate"}
+                        </span>
+                      </Button>
+                    ) : null
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={completingKey === `case:${cs.id}`}
+                      onClick={() => onResolveCase(cs, primaryLock)}
+                      className="col-span-2 min-h-11 gap-1.5 bg-brand px-3 text-brand-foreground hover:bg-brand-hover sm:col-span-1 sm:min-h-9"
+                    >
+                      <CheckIcon className="size-4 shrink-0" />
+                      <span>
+                        {completingKey === `case:${cs.id}` ? "Finishing…" : "Mark Fixed"}
+                      </span>
+                    </Button>
+                  )}
                   <Button
                     type="button"
                     variant="secondary"

@@ -60,6 +60,7 @@ import {
 } from "@/components/teams/schedule-helpers"
 import { formatUnitAddress } from "@/components/teams/team-helpers"
 import { useArbioStore } from "@/data/store"
+import type { DevActorClaims } from "@/data/types"
 
 type CalendarView = "day" | "week" | "month" | "schedule"
 
@@ -146,6 +147,7 @@ function defaultGroupsForRole(role: "technician" | "cleaner"): Set<CalendarGroup
 export interface VendorCalendarViewProps {
   role: "technician" | "cleaner"
   cityFilter?: "all" | "Berlin" | "Vienna"
+  vendorActor?: DevActorClaims
   onOpenTicket?: (target: { kind: "case"; caseId: string } | { kind: "job"; jobId: number }) => void
 }
 
@@ -158,6 +160,7 @@ export interface VendorCalendarViewProps {
 export function VendorCalendarView({
   role,
   cityFilter = "all",
+  vendorActor,
   onOpenTicket,
 }: VendorCalendarViewProps) {
   const { jobs, cases, units, reservations, people, completeJob, recordCaseDecision } =
@@ -181,6 +184,8 @@ export function VendorCalendarView({
     () => loadPersistedCalendarState().customEvents ?? []
   )
   const [activeEventId, setActiveEventId] = React.useState<string | null>(null)
+  const [completingEventId, setCompletingEventId] = React.useState<string | null>(null)
+  const [sheetError, setSheetError] = React.useState<string | null>(null)
   const [mobileRailOpen, setMobileRailOpen] = React.useState(false)
 
   React.useEffect(() => {
@@ -694,10 +699,73 @@ export function VendorCalendarView({
     })
   }
 
-  const handleToggleDone = (ev: ScheduleEvent) => {
+  const handleToggleDone = async (ev: ScheduleEvent) => {
+    if (completingEventId === ev.id) return
+    setSheetError(null)
     const nextDone = ev.status !== "done"
     if (ev.jobId && nextDone) {
-      completeJob(ev.jobId, `Completed from ${role === "technician" ? "Technician" : "Cleaner"} Calendar`)
+      const targetJob = jobs.find((j) => j.jobId === ev.jobId)
+      if (targetJob?.ticketId != null) {
+        const quoteBlocked =
+          targetJob.rawStatus === "on_hold" ||
+          targetJob.rawStatus === "cancelled" ||
+          Boolean(targetJob.quoteRequired && targetJob.costEstimateEur == null) ||
+          Boolean(targetJob.entryRequired)
+        if (quoteBlocked) {
+          setActiveEventId(null)
+          onOpenTicket?.({ kind: "job", jobId: ev.jobId })
+          return
+        }
+        const hasPhoto = (targetJob.proofLogs ?? []).some((log) =>
+          (log.attachments ?? []).some((att) => att.kind === "image" && Boolean(att.url))
+        )
+        if (targetJob.proofType === "photo" && !hasPhoto) {
+          setActiveEventId(null)
+          onOpenTicket?.({ kind: "job", jobId: ev.jobId })
+          return
+        }
+        setCompletingEventId(ev.id)
+        let failureMsg: string | null = null
+        let missingProof = false
+        try {
+          const ok = await completeJob(
+            ev.jobId,
+            `Completed from ${role === "technician" ? "Technician" : "Cleaner"} Calendar`,
+            {
+              actorOverride: vendorActor,
+              onResult: (res) => {
+                if (!res.ok) {
+                  failureMsg = res.message ?? "Could not mark this ticket done."
+                  missingProof = Boolean(res.missingProof)
+                }
+              },
+            }
+          )
+          if (!ok) {
+            if (missingProof && onOpenTicket) {
+              setActiveEventId(null)
+              onOpenTicket({ kind: "job", jobId: ev.jobId })
+            } else {
+              setSheetError(failureMsg ?? "Could not mark this ticket done.")
+            }
+            return
+          }
+        } finally {
+          setCompletingEventId((prev) => (prev === ev.id ? null : prev))
+        }
+      } else {
+        setCompletingEventId(ev.id)
+        try {
+          const ok = await completeJob(
+            ev.jobId,
+            `Completed from ${role === "technician" ? "Technician" : "Cleaner"} Calendar`,
+            { actorOverride: vendorActor }
+          )
+          if (!ok) return
+        } finally {
+          setCompletingEventId((prev) => (prev === ev.id ? null : prev))
+        }
+      }
     }
     setOverrides((prev) => ({
       ...prev,
@@ -706,6 +774,9 @@ export function VendorCalendarView({
         status: nextDone ? "done" : "upcoming",
       },
     }))
+    if (nextDone) {
+      setActiveEventId(null)
+    }
   }
 
   const toolbarTitle =
@@ -1783,14 +1854,27 @@ export function VendorCalendarView({
                 </div>
 
                 <div className="space-y-2 border-t border-border/60 pt-4">
+                  {sheetError && (
+                    <p
+                      role="alert"
+                      className="rounded-lg bg-destructive-muted px-3 py-2 text-xs font-medium text-destructive"
+                    >
+                      {sheetError}
+                    </p>
+                  )}
                   <Button
                     type="button"
                     variant="brand"
+                    disabled={completingEventId === activeEvent.id}
                     className="min-h-11 w-full sm:min-h-9"
-                    onClick={() => handleToggleDone(activeEvent)}
+                    onClick={() => void handleToggleDone(activeEvent)}
                   >
                     <CheckIcon className="size-4 shrink-0" />
-                    {activeEvent.status === "done" ? "Reopen task" : "Mark done"}
+                    {completingEventId === activeEvent.id
+                      ? "Finishing…"
+                      : activeEvent.status === "done"
+                        ? "Reopen task"
+                        : "Mark done"}
                   </Button>
 
                   {onOpenTicket && (activeEvent.caseId || activeEvent.jobId) && (

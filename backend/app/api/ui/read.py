@@ -258,6 +258,10 @@ async def case_record(tx: Tx, case: Row) -> schema.CaseRecord:
                 assignee=t["accepted_by"],
                 done=t["status"] in ("proven", "closed", "decided"),
                 due_label=mappers.iso(t["due_at"] or t["decide_by"]),
+                ticket_type=t["type"],
+                owner_type=t["owner_type"],
+                owner_ref=t["owner_ref"],
+                raw_status=t["status"],
             )
             for t in ticket_rows
         ],
@@ -277,6 +281,115 @@ async def case_record(tx: Tx, case: Row) -> schema.CaseRecord:
         opened_at=mappers.iso(case["created_at"]),
         updated_at=mappers.iso(case["updated_at"]),
     )
+
+
+async def vendor_job_updates(tx: Tx, job_ids: list[int]) -> dict[int, list[Row]]:
+    updates = defaultdict(list)
+    rows = await tx.all(
+        tx.select(
+            db.ticket_updates,
+            db.ticket_updates.c.ticket_id.in_(job_ids),
+            db.ticket_updates.c.kind.in_(("note", "photo", "blocked", "estimate")),
+            db.ticket_updates.c.body["vendor_id"].astext.isnot(None),
+            # Completion evidence is already projected from tickets.proof.
+            db.ticket_updates.c.body["outcome"].astext.is_(None),
+        ).order_by(db.ticket_updates.c.id)
+    )
+    for row in rows:
+        updates[row["ticket_id"]].append(row)
+    return updates
+
+
+async def field_job(tx: Tx, services: Services, job: Row, updates: list[Row]) -> schema.FieldJob:
+    view = mappers.job(job, updates)
+    if (
+        view.quote_required
+        and job["status"] == "accepted"
+        and job["unit_id"]
+        and not (job["brief"] or {}).get("repair_outside_flat")
+    ):
+        from app.api.vendor import _consent_for, _live_stay
+        from app.tickets.decisions import repair_authorized
+
+        if repair_authorized(job):
+            stay = await _live_stay(tx, job["unit_id"], job["planned_at"] or services.now())
+            view.entry_required = stay is not None and await _consent_for(tx, job, stay) is None
+    return view
+
+
+def is_entry_consent_card(row: Row) -> bool:
+    terms = row["decision"] or {}
+    return (
+        row["type"] == "decision"
+        and row["kind"] == "guest_consent"
+        and row["owner_type"] == "guest"
+        and bool(row["reservation_id"])
+        and row["owner_ref"] == row["reservation_id"]
+        and row["case_id"] is not None
+        and terms.get("consent_kind") == "entry"
+        and isinstance(terms.get("for_ticket_id"), int)
+        and isinstance(terms.get("vendor_id"), int)
+        and isinstance(terms.get("repair_quote_update_id"), int)
+        and isinstance(terms.get("visit_at"), str)
+    )
+
+
+async def entry_consent_card(tx: Tx, services: Services, row: Row) -> schema.GuestEntryConsent:
+    from app.tickets.decisions import matches_repair_entry, repair_authorized
+
+    terms = row["decision"]
+    answer = (row["result"] or {}).get("answer")
+    status = {
+        "open": "pending",
+        "decided": {"yes": "granted", "no": "declined"}.get(answer, "cancelled"),
+        "expired": "expired",
+    }.get(row["status"], "cancelled")
+    updated_at = row["updated_at"]
+    if status == "pending":
+        job = await tx.get(db.tickets, terms["for_ticket_id"])
+        if (
+            job is None
+            or job["status"] not in ("accepted", "blocked")
+            or not repair_authorized(job)
+            or not matches_repair_entry(job, row)
+        ):
+            status = "cancelled"
+            if job:
+                updated_at = max(updated_at, job["updated_at"])
+        elif row["decide_by"] and services.now() >= row["decide_by"]:
+            status = "expired"
+            updated_at = row["decide_by"]
+    vendor = await tx.get(db.vendors, terms["vendor_id"])
+    return schema.GuestEntryConsent(
+        decision_ticket_id=row["id"],
+        reservation_resource_id=row["reservation_id"],
+        case_id=str(row["case_id"]),
+        job_ticket_id=terms["for_ticket_id"],
+        vendor_name=vendor["name"] if vendor else None,
+        visit_at=terms["visit_at"],
+        question=terms.get("question") or row["title"],
+        status=status,
+        requested_at=mappers.iso(row["created_at"]),
+        answered_at=mappers.iso(row["decided_at"]) if row["decided_at"] else None,
+        answer=answer if answer in ("yes", "no") else None,
+        updated_at=mappers.iso(updated_at),
+        revision=1 if status == "pending" else 2,
+    )
+
+
+async def guest_entry_consents(tx: Tx, services: Services) -> list[schema.GuestEntryConsent]:
+    rows = await tx.all(
+        tx.select(
+            db.tickets,
+            db.tickets.c.type == "decision",
+            db.tickets.c.kind == "guest_consent",
+            db.tickets.c.owner_type == "guest",
+            db.tickets.c.decision["repair_quote_update_id"].astext.is_not(None),
+        ).order_by(db.tickets.c.id)
+    )
+    return [
+        await entry_consent_card(tx, services, row) for row in rows if is_entry_consent_card(row)
+    ]
 
 
 async def bootstrap(services: Services) -> schema.BootstrapPayload:
@@ -303,6 +416,7 @@ async def bootstrap(services: Services) -> schema.BootstrapPayload:
         jobs = await tx.all(
             tx.select(db.tickets, db.tickets.c.type == "job").order_by(db.tickets.c.id)
         )
+        job_updates = await vendor_job_updates(tx, [j["id"] for j in jobs])
         path = (
             Path(state["pack_path"])
             if state and state["pack_path"]
@@ -328,7 +442,7 @@ async def bootstrap(services: Services) -> schema.BootstrapPayload:
                 for row in convs
                 if row["counterpart_type"] == "guest"
             ],
-            jobs=[mappers.job(row) for row in jobs],
+            jobs=[await field_job(tx, services, row, job_updates[row["id"]]) for row in jobs],
             knowledge=[mappers.knowledge(row) for row in await tx.all(tx.select(db.knowledge))],
             people=[mappers.person(row) for row in await tx.all(tx.select(db.people))],
             emails=[mappers.email(row) for row in await tx.all(tx.select(db.emails))],
@@ -340,6 +454,7 @@ async def bootstrap(services: Services) -> schema.BootstrapPayload:
             else [],
             cases=[await case_record(tx, case) for case in case_rows],
             owner_approvals=await approvals(tx, layers),
+            guest_entry_consents=await guest_entry_consents(tx, services),
             owner_messages=[
                 schema.OwnerMessage(
                     id=mappers.external_id(msg),
@@ -382,40 +497,62 @@ async def approvals(tx: Tx, layers: dict[str, Row]) -> list[schema.OwnerApproval
             db.tickets.c.status.in_(("open", "decided")),
         ).order_by(db.tickets.c.id)
     )
-    result = []
-    for row in rows:
-        decision = row["decision"] or {}
-        answer = row["result"] or {}
-        owner = await tx.get(db.people, row["owner_ref"])
-        unit = await tx.get(db.units, row["unit_id"]) if row["unit_id"] else None
-        property_id = (decision.get("property_ids") or [unit["property_id"] if unit else None])[0]
-        prop = layers.get(property_id)
-        case = await tx.get(db.cases, row["case_id"]) if row["case_id"] else None
-        name = owner["name"] if owner else row["owner_ref"]
-        contacts = (owner["raw"].get("contacts") or []) if owner else []
-        status = {"yes": "approved", "no": "declined", "call_me": "call_requested"}.get(
-            answer.get("answer"),
-            "pending",
+    return [await approval(tx, row, layers) for row in rows]
+
+
+async def approval(tx: Tx, row: Row, layers: dict[str, Row] | None = None) -> schema.OwnerApproval:
+    decision = row["decision"] or {}
+    answer = row["result"] or {}
+    if row["status"] == "open" and row["kind"] == "owner_consent":
+        callback = await tx.first(
+            tx.select(
+                db.ticket_updates,
+                db.ticket_updates.c.ticket_id == row["id"],
+                db.ticket_updates.c.body["answer"].astext == "call_me",
+            ).order_by(db.ticket_updates.c.id.desc())
         )
-        result.append(
-            schema.OwnerApproval(
-                id=str(row["id"]),
-                owner_name=name,
-                owner_contact=next((c["value"] for c in contacts if c.get("value")), ""),
-                property_manager=(case["behind_person_name"] if case else None) or "",
-                property_name=(prop["name"] if prop else None) or "",
-                unit_resource_id=row["unit_id"] or "",
-                unit_name=unit["name"] if unit else "",
-                case_id=str(row["case_id"]) if row["case_id"] else "",
-                title=row["title"],
-                vendor=decision.get("vendor") or "",
-                amount_eur=decision.get("amount_eur") or 0,
-                budget_limit_eur=(decision.get("limits") or {}).get("consent_threshold_eur") or 0,
-                summary=decision.get("why") or decision.get("question") or "",
-                quote_ref=decision.get("quote_ref"),
-                status=status,
-                created_at=mappers.iso(row["created_at"]),
-                decision_note=answer.get("note"),
-            )
-        )
-    return result
+        if callback:
+            answer = callback["body"]
+    owner = await tx.get(db.people, row["owner_ref"])
+    unit = await tx.get(db.units, row["unit_id"]) if row["unit_id"] else None
+    property_id = (decision.get("property_ids") or [unit["property_id"] if unit else None])[0]
+    prop = layers.get(property_id) if layers is not None else None
+    if layers is None and property_id:
+        prop = await tx.get(db.properties, property_id)
+    case = await tx.get(db.cases, row["case_id"]) if row["case_id"] else None
+    name = owner["name"] if owner else row["owner_ref"]
+    contacts = (owner["raw"].get("contacts") or []) if owner else []
+    status = {"yes": "approved", "no": "declined", "call_me": "call_requested"}.get(
+        answer.get("answer"),
+        "pending",
+    )
+    vendor_name = decision.get("vendor") or ""
+    vendor_id = (decision.get("repair") or {}).get("vendor_id")
+    if not vendor_name and vendor_id:
+        vendor = await tx.get(db.vendors, vendor_id)
+        vendor_name = vendor["name"] if vendor else ""
+    return schema.OwnerApproval(
+        id=str(row["id"]),
+        owner_actor_sub=row["owner_ref"],
+        property_id=property_id,
+        owner_name=name,
+        owner_contact=next((c["value"] for c in contacts if c.get("value")), ""),
+        property_manager=(case["behind_person_name"] if case else None) or "",
+        property_name=(prop["name"] if prop else None) or "",
+        unit_resource_id=row["unit_id"] or "",
+        unit_name=unit["name"] if unit else "",
+        case_id=str(row["case_id"]) if row["case_id"] else "",
+        title=row["title"],
+        vendor=vendor_name,
+        amount_eur=decision.get("amount_eur") or 0,
+        budget_limit_eur=(decision.get("limits") or {}).get("consent_threshold_eur") or 0,
+        summary=decision.get("quote_scope")
+        or decision.get("why")
+        or decision.get("question")
+        or "",
+        job_ticket_id=decision.get("for_ticket_id"),
+        quote_ref=decision.get("quote_ref"),
+        status=status,
+        created_at=mappers.iso(row["created_at"]),
+        decision_note=answer.get("note"),
+    )

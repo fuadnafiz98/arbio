@@ -30,6 +30,7 @@ from app.db.models import (
     cases,
     decisions,
     faults,
+    messages,
     needs,
     pending_calls,
     tickets,
@@ -38,6 +39,7 @@ from app.db.session import Row
 from app.events.stream import Audience
 from app.gate import gate
 from app.llm.types import ModelOutput, ToolCall
+from app.messages.acknowledgment import ACKNOWLEDGMENT
 from app.ranking.score import rank_linked
 from app.replies.brief import TurnReply
 from app.rules import evaluator, lanes
@@ -530,6 +532,11 @@ async def _flush_staged_reply(ctx: ToolCtx, reply: TurnReply) -> None:
     brief = reply.build()
     if brief is None:
         return
+    if ctx.intake_acknowledged:
+        points = [point for point in brief.points if point.key != "ack"]
+        if not points:
+            return
+        brief = brief.model_copy(update={"points": points})
     from app.tools.guest import send_brief
 
     async with ctx.services.db.tx() as tx:
@@ -578,6 +585,15 @@ async def run_turn(
 
         # Step 3 & 4: Build fact snapshot (using routing's observations) and re-rank linked records.
         async with services.db.tx() as tx:
+            intake_acknowledged = bool(
+                case
+                and await tx.count(
+                    messages,
+                    messages.c.case_id == case["id"],
+                    messages.c.event_id.in_([event["id"] for event in batch]),
+                    messages.c.category == ACKNOWLEDGMENT,
+                )
+            )
             snap = await build_snapshot(
                 tx,
                 services,
@@ -615,6 +631,7 @@ async def run_turn(
             snapshot=snap.to_dict(),
             snapshot_hash=snap.snapshot_hash(),
             staged_reply=turn_reply if case is not None else None,
+            intake_acknowledged=intake_acknowledged,
         )
 
         if mode == "assist" and case:
@@ -891,6 +908,8 @@ async def _prompt(services: Any, ctx: ToolCtx, batch: list[Row]):
             session_id=ctx.session_id,
             situation_type=ctx.situation_type,
         )
+        if ctx.intake_acknowledged:
+            pack["intake_acknowledged"] = True
         playbook = None
         if ctx.need and ctx.need["playbook_version_id"]:
             from app.playbooks import store as playbook_store

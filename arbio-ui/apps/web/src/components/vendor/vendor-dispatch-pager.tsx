@@ -31,6 +31,7 @@ import { useArbioStore } from "@/data/store"
 import type {
   ArbioUnit,
   CaseRecord,
+  DevActorClaims,
   FieldJob,
   PersonRecord,
   SmartLockDevice,
@@ -96,6 +97,57 @@ function getInitials(name: string): string {
 function nowTimeLabel(): string {
   const now = new Date()
   return `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`
+}
+
+function isJobDone(job: FieldJob): boolean {
+  if (job.ticketId != null) {
+    return job.rawStatus === "proven" || job.rawStatus === "closed"
+  }
+  return job.status === "finished"
+}
+
+function isQuoteOrHoldBlocked(job: FieldJob): boolean {
+  return (
+    job.rawStatus === "on_hold" ||
+    job.rawStatus === "cancelled" ||
+    Boolean(job.quoteRequired && job.costEstimateEur == null) ||
+    Boolean(job.entryRequired)
+  )
+}
+
+function needsEstimate(job: FieldJob): boolean {
+  return Boolean(
+    job.quoteRequired &&
+      job.costEstimateEur == null &&
+      job.rawStatus !== "cancelled" &&
+      !isJobDone(job)
+  )
+}
+
+function formatEurCompact(amount: number): string {
+  return `€${amount.toLocaleString("de-DE")}`
+}
+
+function getJobEstimateBadge(
+  job: FieldJob
+): { label: string; variant: "warning" | "destructive" | "success" } | null {
+  if (job.rawStatus === "cancelled") {
+    return { label: "Cancelled", variant: "destructive" }
+  }
+  if (job.rawStatus === "on_hold") {
+    const eur = job.costEstimateEur != null ? `${formatEurCompact(job.costEstimateEur)} · ` : ""
+    return { label: `${eur}On hold (awaiting approval)`, variant: "warning" }
+  }
+  if (needsEstimate(job)) {
+    return { label: "Estimate required", variant: "warning" }
+  }
+  if (job.entryRequired) {
+    return { label: "Guest entry required", variant: "warning" }
+  }
+  if (job.quoteRequired && job.costEstimateEur != null && job.rawStatus === "accepted") {
+    return { label: `${formatEurCompact(job.costEstimateEur)} approved`, variant: "success" }
+  }
+  return null
 }
 
 function buildDivertContacts(role: PagerRole, people: PersonRecord[]): DivertContact[] {
@@ -188,6 +240,7 @@ function playPagerChime() {
 
 export function VendorDispatchPager({ role }: { role: PagerRole }) {
   const {
+    backendConnected,
     cases,
     jobs,
     units,
@@ -195,17 +248,22 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
     accessCodes,
     reservations,
     people,
+    personas,
     recordCaseDecision,
     addCaseComment,
     addJobComment,
     updateCaseStatus,
+    acceptVendorJob,
     completeJob,
   } = useArbioStore()
 
   const [online, setOnline] = React.useState(true)
+  const [selectedVendorSub, setSelectedVendorSub] = React.useState<string>("")
   const [handledIds, setHandledIds] = React.useState<Set<string>>(() => new Set())
   const [outcomes, setOutcomes] = React.useState<OfferOutcome[]>([])
   const [acceptedSpotlight, setAcceptedSpotlight] = React.useState<PagerOffer | null>(null)
+  const [isAcceptingOffer, setIsAcceptingOffer] = React.useState(false)
+  const [acceptError, setAcceptError] = React.useState<string | null>(null)
   const [secondsLeft, setSecondsLeft] = React.useState<number>(OFFER_TIMER_SECONDS)
   const [offerTransitionKey, setOfferTransitionKey] = React.useState(0)
 
@@ -256,10 +314,155 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
     [reservations]
   )
 
+  const vendorPersonas = React.useMemo(
+    () => personas.filter((p) => p.claims.role === "vendor"),
+    [personas]
+  )
+
+  // Stable default vendor derived solely from personas (never shifts when SSE jobs stream in)
+  const defaultVendorPersona = React.useMemo(() => {
+    if (vendorPersonas.length === 0) return undefined
+    if (role === "technician") {
+      return (
+        vendorPersonas.find((p) =>
+          `${p.label} ${p.claims.name ?? ""}`.toLowerCase().includes("kowalczyk")
+        ) ?? vendorPersonas[0]
+      )
+    }
+    return vendorPersonas[0]
+  }, [vendorPersonas, role])
+
+  const activeVendorPersona = React.useMemo(
+    () =>
+      (selectedVendorSub
+        ? vendorPersonas.find((p) => p.claims.sub === selectedVendorSub)
+        : undefined) ?? defaultVendorPersona,
+    [vendorPersonas, selectedVendorSub, defaultVendorPersona]
+  )
+  const selectedVendorActor: DevActorClaims | undefined = activeVendorPersona?.claims
+  const activeVendorAuthorName =
+    activeVendorPersona?.claims.name ?? (role === "technician" ? "Sophie Wendt" : "Dario Lukić")
+
   const allOffers = React.useMemo<PagerOffer[]>(() => {
     if (role === "technician") {
+      const selectedVendorId = selectedVendorActor?.vendor_id ?? null
+      const openRepairJobs = jobs
+        .filter((j) => {
+          if (j.department === "housekeeping" || j.department === "cleaning") return false
+          if (isJobDone(j) || j.rawStatus === "cancelled") return false
+          if (selectedVendorId != null && j.ticketId != null) {
+            return j.vendorId === selectedVendorId
+          }
+          return true
+        })
+        .sort((a, b) => {
+          const aBackend = a.ticketId != null ? 0 : 1
+          const bBackend = b.ticketId != null ? 0 : 1
+          if (aBackend !== bBackend) return aBackend - bBackend
+          const aOffered = a.rawStatus === "offered" ? 0 : 1
+          const bOffered = b.rawStatus === "offered" ? 0 : 1
+          if (aOffered !== bOffered) return aOffered - bOffered
+          return (b.ticketId ?? b.jobId) - (a.ticketId ?? a.jobId)
+        })
+
+      const jobCoveredCaseIds = new Set(
+        openRepairJobs.map((j) => j.caseId).filter((id): id is string => Boolean(id))
+      )
+
+      const repairJobOffers: PagerOffer[] = openRepairJobs
+        .filter((j) => j.ticketId != null)
+        .map((job, idx) => {
+          const unit = unitsById.get(job.unitResourceId)
+          const linkedCase = job.caseId
+            ? cases.find((c) => c.id === job.caseId)
+            : cases.find(
+                (c) => c.status !== "resolved" && c.unitResourceIds.includes(job.unitResourceId)
+              )
+          const primaryLock = unit
+            ? smartLocks.find(
+                (l) => unit.lockIds.includes(l.resourceId) && l.batteryLevel !== null && l.batteryLevel <= 35
+              ) ?? smartLocks.find((l) => unit.lockIds.includes(l.resourceId))
+            : undefined
+          const floorText = unit ? (unit.floor === 0 ? "Ground floor" : `Floor ${unit.floor}`) : ""
+          const distances = ["1.4 km · 6 min", "2.1 km · 9 min", "3.4 km · 12 min", "1.9 km · 8 min"]
+          const statusLabel =
+            job.rawStatus === "done_claimed"
+              ? "Awaiting proof"
+              : job.rawStatus === "on_hold"
+                ? "On hold"
+                : job.rawStatus
+                  ? job.rawStatus.replace(/_/g, " ")
+                  : job.department
+          const payoutLabel =
+            job.costEstimateEur != null
+              ? formatEurCompact(job.costEstimateEur)
+              : "Estimate"
+          const payoutSublabel =
+            job.rawStatus === "on_hold"
+              ? "On hold"
+              : job.costEstimateEur == null
+                ? "Estimate requested"
+                : job.rawStatus === "offered"
+                  ? "Live offer"
+                  : job.rawStatus === "done_claimed"
+                    ? "Awaiting proof"
+                    : "Approved"
+          return {
+            id: `job-${job.jobId}`,
+            kind: "job",
+            job,
+            caseRecord: linkedCase,
+            unit,
+            primaryLock,
+            refCode: job.ticketId != null ? `Ticket #${job.ticketId}` : `#${job.jobId}`,
+            urgencyLabel: `${job.department} · ${statusLabel}`,
+            urgencyVariant:
+              job.rawStatus === "offered"
+                ? "destructive"
+                : job.rawStatus === "done_claimed" ||
+                    job.rawStatus === "on_hold" ||
+                    needsEstimate(job)
+                  ? "warning"
+                  : "brand",
+            title: job.name,
+            locationLine: [
+              unit?.name ?? job.listingExternalId,
+              floorText,
+              unit?.city ?? linkedCase?.city,
+            ]
+              .filter(Boolean)
+              .join(" · "),
+            arrivalLine:
+              getArrivalLine(unit) ??
+              (job.caseId
+                ? `Case #${job.caseId}`
+                : job.scheduledDate
+                  ? `${job.scheduledDate}${job.scheduledTime ? ` · ${job.scheduledTime}` : ""}`
+                  : "No visit scheduled"),
+            guardrail:
+              job.notes ??
+              linkedCase?.contradiction ??
+              linkedCase?.safetyChecks[0] ??
+              (job.quoteRequired
+                ? "Submit a cost estimate before starting paid repair work."
+                : "Upload repair photo proof before marking finished."),
+            payoutLabel,
+            payoutSublabel,
+            slaLabel: job.scheduledTime ? `Slot ${job.scheduledTime}` : "No visit yet",
+            etaLabel: "~45 min repair",
+            distanceLabel: distances[idx % distances.length] ?? "2.0 km · 8 min",
+            doorCode: getDoorCode(unit),
+          }
+        })
+
+      // In live backend mode with a selected vendor persona, show only that vendor's assigned work
+      if (backendConnected && selectedVendorId != null) {
+        return repairJobOffers
+      }
+
       const urgentTechCases = cases
         .filter((cs) => {
+          if (jobCoveredCaseIds.has(cs.id)) return false
           if (cs.status === "resolved") return false
           if (cs.priority !== "urgent") return false
           if (cs.ownerTeam === "Maintenance") return true
@@ -283,7 +486,7 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
           return a.id.localeCompare(b.id)
         })
 
-      return urgentTechCases.map((cs, idx) => {
+      const caseOffers: PagerOffer[] = urgentTechCases.map((cs, idx) => {
         const unit = unitsById.get(cs.unitResourceIds[0] ?? "")
         const primaryLock = unit
           ? smartLocks.find(
@@ -327,11 +530,17 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
           doorCode: getDoorCode(unit),
         }
       })
+
+      return [...repairJobOffers, ...caseOffers]
     }
 
     // Cleaner urgent turnovers & clash dispatches
     const openCleanJobs = jobs
-      .filter((j) => j.department === "housekeeping" && j.status !== "finished")
+      .filter(
+        (j) =>
+          (j.department === "housekeeping" || j.department === "cleaning") &&
+          !isJobDone(j)
+      )
       .sort((a, b) => {
         const da = a.scheduledDate ?? "9999-99-99"
         const db = b.scheduledDate ?? "9999-99-99"
@@ -388,7 +597,17 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
         doorCode: getDoorCode(unit),
       }
     })
-  }, [role, cases, jobs, unitsById, smartLocks, getArrivalLine, getDoorCode])
+  }, [
+    role,
+    backendConnected,
+    selectedVendorActor?.vendor_id,
+    cases,
+    jobs,
+    unitsById,
+    smartLocks,
+    getArrivalLine,
+    getDoorCode,
+  ])
 
   const pendingOffers = React.useMemo(
     () => allOffers.filter((o) => !handledIds.has(o.id)),
@@ -444,53 +663,98 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
     return () => window.clearInterval(timer)
   }, [online, currentOffer, detailsOpen, divertOpen, acceptedSpotlight, handleSkip])
 
-  const handleAccept = (offer: PagerOffer) => {
-    const actor = role === "technician" ? "Sophie Wendt" : "Dario Lukić"
-    if (offer.caseRecord) {
-      recordCaseDecision(
-        offer.caseRecord.id,
-        `Accepted urgent pager dispatch (${offer.payoutLabel}) — en route (${offer.distanceLabel})`,
-        actor,
-        { silent: true }
-      )
-      if (offer.caseRecord.status === "open") {
-        updateCaseStatus(offer.caseRecord.id, "in_progress")
+  const handleAccept = async (offer: PagerOffer) => {
+    if (isAcceptingOffer) return
+    setAcceptError(null)
+    const linkedJob =
+      offer.job ??
+      (offer.caseRecord
+        ? jobs.find(
+            (j) =>
+              j.caseId === offer.caseRecord!.id &&
+              j.ticketId != null &&
+              !isJobDone(j)
+          )
+        : undefined)
+
+    if (linkedJob?.ticketId != null) {
+      if (linkedJob.rawStatus === "offered") {
+        setIsAcceptingOffer(true)
+        try {
+          const ok = await acceptVendorJob(linkedJob.jobId, selectedVendorActor, {
+            onError: (msg) => setAcceptError(msg),
+          })
+          if (!ok) return
+        } finally {
+          setIsAcceptingOffer(false)
+        }
       }
-    }
-    if (offer.job) {
-      addJobComment(
-        offer.job.jobId,
-        `Accepted urgent pager dispatch (${offer.payoutLabel}) — heading to unit now.`,
-        actor,
-        { role }
-      )
+      if (isQuoteOrHoldBlocked(linkedJob) || linkedJob.rawStatus === "accepted") {
+        setHandledIds((prev) => new Set(prev).add(offer.id))
+        setOutcomes((prev) => [{ offer, action: "accepted", at: nowTimeLabel() }, ...prev])
+        setDetailsOpen(false)
+        setDivertOpen(false)
+        setAcceptedSpotlight(offer)
+        setTicketTarget({ kind: "job", jobId: linkedJob.jobId })
+        secondsLeftRef.current = OFFER_TIMER_SECONDS
+        setSecondsLeft(OFFER_TIMER_SECONDS)
+        return
+      }
+    } else {
+      if (offer.caseRecord) {
+        recordCaseDecision(
+          offer.caseRecord.id,
+          `Accepted urgent pager dispatch (${offer.payoutLabel}) — en route (${offer.distanceLabel})`,
+          activeVendorAuthorName,
+          { silent: true }
+        )
+        if (offer.caseRecord.status === "open") {
+          updateCaseStatus(offer.caseRecord.id, "waiting_team")
+        }
+      }
+      if (offer.job) {
+        void addJobComment(
+          offer.job.jobId,
+          `Accepted urgent pager dispatch (${offer.payoutLabel}) — heading to unit now.`,
+          activeVendorAuthorName,
+          { role, actorOverride: selectedVendorActor }
+        )
+      }
+      toast.add({
+        title: `Dispatch accepted · ${offer.refCode}`,
+        description: `${offer.unit?.name ?? offer.locationLine} locked to you & synced with Ops.`,
+        type: "success",
+      })
     }
 
     setHandledIds((prev) => new Set(prev).add(offer.id))
     setOutcomes((prev) => [{ offer, action: "accepted", at: nowTimeLabel() }, ...prev])
     setDetailsOpen(false)
+    setDivertOpen(false)
     setAcceptedSpotlight(offer)
     secondsLeftRef.current = OFFER_TIMER_SECONDS
     setSecondsLeft(OFFER_TIMER_SECONDS)
-    toast.add({
-      title: `Dispatch accepted · ${offer.refCode}`,
-      description: `${offer.unit?.name ?? offer.locationLine} locked to you & synced with Ops.`,
-      type: "success",
-    })
   }
 
   const handleDivertToContact = (contact: DivertContact) => {
     if (!currentOffer) return
-    const actor = role === "technician" ? "Sophie Wendt" : "Dario Lukić"
     const noteText = divertNote.trim()
     const summary = noteText
       ? `Diverted ${currentOffer.refCode} to ${contact.name} (${contact.city}): "${noteText}"`
       : `Diverted ${currentOffer.refCode} to ${contact.name} (${contact.city}) via Pager`
 
-    if (currentOffer.caseRecord) {
-      addCaseComment(currentOffer.caseRecord.id, summary, actor, { role })
+    if (currentOffer.job?.ticketId != null) {
+      addJobComment(currentOffer.job.jobId, summary, activeVendorAuthorName, {
+        role,
+        actorOverride: selectedVendorActor,
+      })
+    } else if (currentOffer.caseRecord) {
+      addCaseComment(currentOffer.caseRecord.id, summary, activeVendorAuthorName, { role })
     } else if (currentOffer.job) {
-      addJobComment(currentOffer.job.jobId, summary, actor, { role })
+      addJobComment(currentOffer.job.jobId, summary, activeVendorAuthorName, {
+        role,
+        actorOverride: selectedVendorActor,
+      })
     }
 
     setHandledIds((prev) => new Set(prev).add(currentOffer.id))
@@ -557,11 +821,50 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
     ticketTarget?.kind === "job"
       ? jobs.find((j) => j.jobId === ticketTarget.jobId)
       : undefined
+  const activeTicketLinkedJob = React.useMemo(() => {
+    if (activeTicketJob) return activeTicketJob
+    if (!activeTicketCase) return undefined
+    return (
+      jobs.find(
+        (j) => j.caseId === activeTicketCase.id && j.ticketId != null && !isJobDone(j)
+      ) ?? jobs.find((j) => j.caseId === activeTicketCase.id && j.ticketId != null)
+    )
+  }, [activeTicketJob, activeTicketCase, jobs])
   const activeTicketUnit = activeTicketCase
     ? unitsById.get(activeTicketCase.unitResourceIds[0] ?? "")
-    : activeTicketJob
-      ? unitsById.get(activeTicketJob.unitResourceId)
+    : activeTicketLinkedJob
+      ? unitsById.get(activeTicketLinkedJob.unitResourceId)
       : undefined
+
+  const spotlightLiveJob = acceptedSpotlight?.job
+    ? jobs.find((j) => j.jobId === acceptedSpotlight.job!.jobId) ?? acceptedSpotlight.job
+    : undefined
+  const currentOfferEstimateBadge = currentOffer?.job
+    ? getJobEstimateBadge(currentOffer.job)
+    : null
+  const currentOfferAcceptLabel = (() => {
+    if (!currentOffer) return ""
+    const job = currentOffer.job
+    if (job?.quoteRequired && job.rawStatus === "offered") {
+      return "Accept to Quote"
+    }
+    if (job && needsEstimate(job)) {
+      return "Give Estimate"
+    }
+    if (job?.rawStatus === "on_hold") {
+      return "View Estimate"
+    }
+    if (job?.entryRequired && job.rawStatus === "accepted") {
+      return "Request Guest Entry"
+    }
+    if (job?.ticketId != null && job.rawStatus === "accepted") {
+      return "Open Ticket & Proof"
+    }
+    if (job?.ticketId != null && job.costEstimateEur == null) {
+      return "Accept Dispatch"
+    }
+    return `Accept Dispatch · ${currentOffer.payoutLabel}`
+  })()
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background text-foreground">
@@ -594,8 +897,8 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
       {/* Main Centered Pager Viewport (mobile-first, 16px grid, clean desktop frame) */}
       <main className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-y-contain">
         <div className="mx-auto flex w-full max-w-lg flex-1 flex-col px-4 pt-3.5 pb-5 sm:px-6 sm:pt-5">
-          {/* Top Status Strip: Back link + Queue Progress + Demo Ping button */}
-          <div className="mb-3.5 flex items-center justify-between gap-2">
+          {/* Top Status Strip: Back link + Pinned Vendor Selector + Queue Progress + Demo Ping button */}
+          <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
             <Link
               href={backHref}
               className="inline-flex min-h-8 items-center gap-1 rounded-lg px-2 -ml-2 text-xs font-medium text-muted-foreground hover:bg-panel hover:text-title"
@@ -603,7 +906,33 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
               <span>← {backLabel}</span>
             </Link>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {vendorPersonas.length > 0 && (
+                <label className="inline-flex min-h-8 items-center gap-1.5 rounded-lg bg-panel px-2 py-0.5 text-xs ring-1 ring-border/70">
+                  <span className="font-mono text-[10px] font-semibold tracking-wide text-faint uppercase">
+                    Vendor
+                  </span>
+                  <select
+                    aria-label="Select active vendor persona"
+                    value={activeVendorPersona?.claims.sub ?? ""}
+                    onChange={(e) => {
+                      setSelectedVendorSub(e.target.value)
+                      setAcceptedSpotlight(null)
+                      setDetailsOpen(false)
+                      setDivertOpen(false)
+                      setTicketTarget(null)
+                      setAcceptError(null)
+                    }}
+                    className="max-w-40 truncate bg-transparent py-0.5 text-xs font-medium text-title outline-none"
+                  >
+                    {vendorPersonas.map((p) => (
+                      <option key={p.claims.sub} value={p.claims.sub}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
               {pendingOffers.length > 0 && (
                 <span className="font-mono text-xs text-muted-foreground tabular-nums">
                   {pendingOffers.length} urgent {pendingOffers.length === 1 ? "ping" : "pings"}
@@ -655,13 +984,22 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
                 <div className="grid grid-cols-2 divide-x divide-border/60 rounded-lg bg-background ring-1 ring-border/60">
                   <div className="px-3.5 py-2.5">
                     <p className="font-mono text-[10px] tracking-wide text-faint uppercase">
-                      Confirmed Rate
+                      {spotlightLiveJob?.ticketId != null ? "Estimate" : "Confirmed Rate"}
                     </p>
                     <p className="mt-0.5 font-mono text-base font-semibold text-title tabular-nums">
-                      {acceptedSpotlight.payoutLabel}
+                      {spotlightLiveJob?.costEstimateEur != null
+                        ? formatEurCompact(spotlightLiveJob.costEstimateEur)
+                        : acceptedSpotlight.payoutLabel}
                     </p>
                     <p className="text-[11px] text-muted-foreground">
-                      {acceptedSpotlight.payoutSublabel}
+                      {spotlightLiveJob?.rawStatus === "on_hold"
+                        ? "Waiting for approval"
+                        : spotlightLiveJob?.entryRequired
+                          ? "Guest entry required"
+                          : spotlightLiveJob?.costEstimateEur == null &&
+                              spotlightLiveJob?.ticketId != null
+                            ? "Estimate requested"
+                            : acceptedSpotlight.payoutSublabel}
                     </p>
                   </div>
                   <div className="px-3.5 py-2.5">
@@ -691,16 +1029,24 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
                     type="button"
                     variant="default"
                     onClick={() => {
-                      if (acceptedSpotlight.caseRecord) {
-                        setTicketTarget({ kind: "case", caseId: acceptedSpotlight.caseRecord.id })
-                      } else if (acceptedSpotlight.job) {
+                      if (acceptedSpotlight.job) {
                         setTicketTarget({ kind: "job", jobId: acceptedSpotlight.job.jobId })
+                      } else if (acceptedSpotlight.caseRecord) {
+                        setTicketTarget({ kind: "case", caseId: acceptedSpotlight.caseRecord.id })
                       }
                     }}
                     className="min-h-11 gap-1.5"
                   >
                     <PenIcon className="size-4 shrink-0" />
-                    <span>Open Ticket &amp; Proof</span>
+                    <span>
+                      {spotlightLiveJob && needsEstimate(spotlightLiveJob)
+                        ? "Give Estimate"
+                        : spotlightLiveJob?.rawStatus === "on_hold"
+                          ? "View Estimate"
+                          : spotlightLiveJob?.entryRequired
+                            ? "Request Guest Entry"
+                            : "Open Ticket & Proof"}
+                    </span>
                   </Button>
                   <Button
                     type="button"
@@ -881,6 +1227,23 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
                         <BoltIcon className="size-3 shrink-0" />
                         <span>{currentOffer.urgencyLabel}</span>
                       </Badge>
+                      {currentOfferEstimateBadge && (
+                        <Badge
+                          variant={currentOfferEstimateBadge.variant}
+                          className="rounded-md font-mono text-[11px] tabular-nums"
+                        >
+                          {currentOfferEstimateBadge.label}
+                        </Badge>
+                      )}
+                      {currentOffer.job?.ticketId != null &&
+                        currentOffer.job.vendorId != null &&
+                        selectedVendorActor?.vendor_id !== currentOffer.job.vendorId && (
+                          <Badge variant="warning" className="rounded-md text-[11px]">
+                            Assigned to{" "}
+                            {currentOffer.job.assignees[0] ??
+                              `vendor #${currentOffer.job.vendorId}`}
+                          </Badge>
+                        )}
                       {currentOffer.arrivalLine && (
                         <span className="truncate text-xs font-medium text-muted-foreground tabular-nums">
                           {currentOffer.arrivalLine}
@@ -919,10 +1282,19 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
 
               {/* THUMB-ZONE UBER ACTION DOCK: Live Countdown Accept + Divert / Skip */}
               <div className="space-y-2.5 pt-1 pb-[env(safe-area-inset-bottom,0px)]">
+                {acceptError && (
+                  <p
+                    role="alert"
+                    className="rounded-xl bg-destructive-muted px-3.5 py-2.5 text-xs font-medium text-destructive ring-1 ring-destructive/25"
+                  >
+                    {acceptError}
+                  </p>
+                )}
                 <Button
                   type="button"
                   variant="brand"
-                  onClick={() => handleAccept(currentOffer)}
+                  disabled={isAcceptingOffer}
+                  onClick={() => void handleAccept(currentOffer)}
                   className="relative min-h-14 w-full overflow-hidden rounded-xl bg-brand/75 text-base font-semibold text-brand-foreground hover:bg-brand/85 transition-transform duration-150 ease-out motion-safe:active:scale-[0.98]"
                 >
                   {/* Uber-style GPU-only live countdown sweep inside Accept CTA */}
@@ -933,7 +1305,7 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
                   />
                   <span className="relative z-10 inline-flex items-center gap-2">
                     <CheckIcon className="size-5 shrink-0" />
-                    <span>Accept Dispatch · {currentOffer.payoutLabel}</span>
+                    <span>{isAcceptingOffer ? "Accepting…" : currentOfferAcceptLabel}</span>
                   </span>
                 </Button>
 
@@ -1080,11 +1452,28 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
               <Button
                 type="button"
                 variant="brand"
-                onClick={() => handleAccept(currentOffer)}
+                disabled={isAcceptingOffer}
+                onClick={() => void handleAccept(currentOffer)}
                 className="min-h-11 flex-1 gap-1.5 font-semibold sm:min-h-9"
               >
                 <CheckIcon className="size-4 shrink-0" />
-                <span>Accept · {currentOffer.payoutLabel}</span>
+                <span>
+                  {isAcceptingOffer
+                    ? "Accepting…"
+                    : currentOffer.job?.quoteRequired && currentOffer.job.rawStatus === "offered"
+                      ? "Accept to Quote"
+                      : currentOffer.job && needsEstimate(currentOffer.job)
+                        ? "Give Estimate"
+                        : currentOffer.job?.rawStatus === "on_hold"
+                          ? "View Estimate"
+                          : currentOffer.job?.entryRequired && currentOffer.job.rawStatus === "accepted"
+                            ? "Request Guest Entry"
+                            : currentOffer.job?.ticketId != null && currentOffer.job.rawStatus === "accepted"
+                              ? "Open Ticket & Proof"
+                              : currentOffer.job?.ticketId != null && currentOffer.job.costEstimateEur == null
+                                ? "Accept Dispatch"
+                                : `Accept · ${currentOffer.payoutLabel}`}
+                </span>
               </Button>
               <Button
                 type="button"
@@ -1334,15 +1723,33 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
           if (!open) setTicketTarget(null)
         }}
         role={role}
-        authorName={role === "technician" ? "Sophie Wendt" : "Dario Lukić"}
+        authorName={activeVendorAuthorName}
+        vendorActor={selectedVendorActor}
         caseRecord={activeTicketCase}
-        job={activeTicketJob}
+        job={activeTicketLinkedJob}
         unit={activeTicketUnit}
         onPrimaryComplete={
-          activeTicketCase
-            ? () => updateCaseStatus(activeTicketCase.id, "resolved")
-            : activeTicketJob
-              ? () => completeJob(activeTicketJob.jobId)
+          activeTicketLinkedJob
+            ? !isJobDone(activeTicketLinkedJob) && !isQuoteOrHoldBlocked(activeTicketLinkedJob)
+              ? async (payload) => {
+                  const ok = await completeJob(activeTicketLinkedJob.jobId, payload?.note, {
+                    files: payload?.files,
+                    actorOverride: selectedVendorActor,
+                    onResult: payload?.onResult,
+                  })
+                  if (ok) {
+                    setAcceptedSpotlight(null)
+                    setOfferTransitionKey((k) => k + 1)
+                  }
+                  return ok
+                }
+              : undefined
+            : activeTicketCase
+              ? () => {
+                  updateCaseStatus(activeTicketCase.id, "resolved")
+                  setAcceptedSpotlight(null)
+                  setOfferTransitionKey((k) => k + 1)
+                }
               : undefined
         }
       />

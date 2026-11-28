@@ -26,7 +26,7 @@ import { preloadFor } from "@/lib/pages"
 */
 
 interface AppRouterLike {
-  navigate: (to: To | number, opts?: NavigateOptions) => Promise<void> | void
+  navigate: (to: To, opts?: NavigateOptions) => Promise<void> | void
 }
 
 const _globalRouterHolder = globalThis as typeof globalThis & {

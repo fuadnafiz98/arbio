@@ -198,7 +198,7 @@ async def test_accept_and_a_colleague_gets_409(app_client):
 
 
 async def test_repair_consent_and_completion_survive_turn_end_and_event_retry(
-    app_client, monkeypatch
+    app_client, monkeypatch, tmp_path
 ):
     from pydantic import SecretStr
 
@@ -217,6 +217,7 @@ async def test_repair_consent_and_completion_survive_turn_end_and_event_retry(
     vendor = as_vendor(vendor_id)
     services.settings.llm_enabled = True
     services.settings.gemini_api_key = SecretStr("scripted-key")
+    monkeypatch.setattr(services.settings, "upload_dir", tmp_path)
     asked_tools = []
 
     async def scripted(key, model, tier, prompt, tools, schema, **kwargs):
@@ -253,7 +254,8 @@ async def test_repair_consent_and_completion_survive_turn_end_and_event_retry(
                                 "owner_type": "vendor",
                                 "vendor_id": vendor_id,
                                 "trade": "appliance",
-                                "hold_until_consent": True,
+                                "quote_required": True,
+                                "proof_type": "photo",
                             }
                         ]
                     },
@@ -273,24 +275,47 @@ async def test_repair_consent_and_completion_survive_turn_end_and_event_retry(
     assert "ask_guest_consent" not in asked_tools[-1]
     services.settings.llm_enabled = False
 
+    async with services.db.tx() as tx:
+        case = await tx.first(tx.select(cases, cases.c.reservation_id == reservation))
+        job = await tx.first(
+            tx.select(tickets, tickets.c.case_id == case["id"], tickets.c.type == "job")
+        )
+    job_id = job["id"]
+    job_url = f"{API}/vendor/tickets/{job_id}"
+    accepted = await client.post(f"{job_url}/accept", headers=vendor, json={})
+    assert accepted.status_code == 200, accepted.text
+    quote = await client.post(
+        f"{job_url}/update",
+        headers=vendor,
+        json={"note": "Clean the filter and run a test cycle.", "cost_estimate_eur": 60},
+    )
+    assert quote.status_code == 200 and quote.json()["status"] == "accepted", quote.text
+    requested = await client.post(f"{job_url}/request-entry", headers=vendor, json={})
+    assert requested.status_code == 200, requested.text
     home = (await client.get(f"{API}/guest", headers=guest)).json()
     [consent] = home["pending_consents"]
     decision = await ticket(services, consent["id"])
-    job_id = decision["decision"]["then"]["args"]["ticket_id"]
-    assert (await ticket(services, job_id))["status"] == "on_hold"
+    assert decision["decision"]["for_ticket_id"] == job_id
+    assert requested.json()["consent_ticket_id"] == consent["id"]
     approved = await client.post(
         f"{API}/guest/consents/{consent['id']}", headers=guest, json={"answer": "yes"}
     )
     assert approved.status_code == 200, approved.text
     await drain(services)
-    assert (await ticket(services, job_id))["status"] == "offered"
-    accepted = await client.post(f"{API}/vendor/tickets/{job_id}/accept", headers=vendor, json={})
-    assert accepted.status_code == 200, accepted.text
-    await drain(services)
+    assert (await ticket(services, job_id))["status"] == "accepted"
+    photo = await client.post(
+        f"{API}/uploads",
+        headers=vendor,
+        files={"file": ("repair.jpg", b"\xff\xd8\xfftest", "image/jpeg")},
+    )
+    assert photo.status_code == 201, photo.text
     done = await client.post(
         f"{API}/vendor/tickets/{job_id}/done",
         headers=vendor,
-        json={"note": "Ran a successful test cycle after cleaning the filter."},
+        json={
+            "note": "Ran a successful test cycle after cleaning the filter.",
+            "photos": [photo.json()["url"]],
+        },
     )
     assert done.status_code == 200, done.text
     assert done.json()["status"] == "proven"
@@ -313,7 +338,7 @@ async def test_repair_consent_and_completion_survive_turn_end_and_event_retry(
     updates = [
         m
         for m in thread["items"]
-        if m["sender_type"] == "agent" and "completed the work" in m["text"]
+        if m["sender_type"] == "agent" and "reported completing the repair" in m["text"]
     ]
     assert len(updates) == 1
     async with services.db.tx() as tx:
@@ -367,7 +392,9 @@ async def test_repair_consent_and_completion_survive_turn_end_and_event_retry(
         need = await tx.get(needs, need["id"])
     assert retry["trade"] == "appliance"
     assert retry["owner_ref"] == str(vendor_id)
-    assert retry["status"] == "on_hold"
+    assert retry["status"] == "offered"
+    assert retry["brief"]["quote_required"]
+    assert retry["planned_at"] is None and retry["cost_estimate_eur"] is None
     assert need["status"] == "open"
     assert "guest_confirms" not in need["proof_seen"]
     assert "vendor_done_proven" not in need["proof_seen"]
@@ -492,13 +519,31 @@ async def test_update_blocked_and_estimate_above_ceiling(app_client):
     body = r.json()
     assert body["status"] == "on_hold"
     dec = await ticket(services, body["decision_ticket_id"])
-    assert dec["owner_ref"] == "property_management_de"
-    assert {o["id"] for o in dec["decision"]["options"]} == {"go_ahead", "stop"}
+    assert dec["kind"] == "owner_consent"
+    assert dec["owner_ref"] == "7744564f62565b04b93a2314"
+    assert dec["decision"]["options"] == []
     row = await ticket(services, job)
     assert float(row["cost_estimate_eur"]) == 420
 
 
-async def test_done_with_photos_is_proven(app_client):
+@pytest.fixture
+def upload_vendor_photo(app_client, monkeypatch, tmp_path):
+    client, services = app_client
+    monkeypatch.setattr(services.settings, "upload_dir", tmp_path)
+
+    async def upload(headers):
+        response = await client.post(
+            f"{API}/uploads",
+            headers=headers,
+            files={"file": ("work.jpg", b"\xff\xd8\xffsample", "image/jpeg")},
+        )
+        assert response.status_code == 201
+        return response.json()["url"]
+
+    return upload
+
+
+async def test_done_with_photos_is_proven(app_client, upload_vendor_photo):
     client, services = app_client
     v = await ids(services)
     clean = v["CleanCrew Berlin"]
@@ -524,11 +569,87 @@ async def test_done_with_photos_is_proven(app_client):
     r = await client.post(
         f"{API}/vendor/tickets/{job2}/done",
         headers=headers,
-        json={"note": "Five sets", "photos": ["/uploads/towels.jpg"]},
+        json={"note": "Five sets", "photos": [await upload_vendor_photo(headers)]},
     )
     assert r.json()["status"] == "proven"
     row = await ticket(services, job2)
     assert any(p["kind"] == "photo" for p in row["proof"])
+
+
+async def test_done_can_add_missing_photo_to_a_claimed_ticket(app_client, upload_vendor_photo):
+    client, services = app_client
+    vendor_ids = await ids(services)
+    vendor_id = vendor_ids["CleanCrew Berlin"]
+    headers = as_vendor(vendor_id)
+    job = await new_job(services, vendor_id, proof_type="photo", status="accepted")
+    job_url = f"{API}/vendor/tickets/{job}"
+    done_url = f"{job_url}/done"
+    progress_photo = await upload_vendor_photo(headers)
+    response = await client.post(
+        f"{job_url}/update",
+        headers=headers,
+        json={"note": "Work started", "photos": [progress_photo]},
+    )
+    assert response.status_code == 200
+    assert not (await ticket(services, job))["proof"]
+
+    response = await client.post(done_url, headers=headers, json={"note": "Work finished"})
+    assert response.json()["status"] == "done_claimed"
+    claimed = await ticket(services, job)
+    services.clock.set(SAT_10 + timedelta(minutes=5))
+
+    response = await client.post(done_url, headers=headers, json={"note": "Photo pending"})
+    assert response.status_code == 409
+    for bad_photo in (
+        f"{API}/uploads/missing",
+        "not-a-photo",
+        await upload_vendor_photo(as_vendor(vendor_ids["Arbio Field Ops Berlin"])),
+    ):
+        rejected = await client.post(done_url, headers=headers, json={"photos": [bad_photo]})
+        assert rejected.status_code == 422
+        assert (await ticket(services, job))["status"] == "done_claimed"
+    photos = [await upload_vendor_photo(headers)]
+    response = await client.post(
+        done_url, headers=as_vendor(vendor_ids["Arbio Field Ops Berlin"]), json={"photos": photos}
+    )
+    assert response.status_code == 404
+
+    response = await client.post(done_url, headers=headers, json={"photos": photos})
+    assert response.json() == {"id": job, "status": "proven", "reading": None}
+    response = await client.post(done_url, headers=headers, json={"photos": photos})
+    assert response.status_code == 409
+
+    proven = await ticket(services, job)
+    assert proven["proof"][:-1] == claimed["proof"]
+    assert proven["proof"][-1]["kind"] == "photo"
+    assert proven["proof"][-1]["urls"] == photos
+    assert proven["result"] == {**claimed["result"], "photos": photos}
+
+    response = await client.get(f"{API}/bootstrap")
+    assert response.status_code == 200
+    [reloaded_job] = [row for row in response.json()["jobs"] if row["ticketId"] == job]
+    assert reloaded_job["rawStatus"] == "proven"
+    logs = reloaded_job["proofLogs"]
+    [progress_log] = [log for log in logs if log["text"] == "Work started"]
+    [completion_note] = [log for log in logs if log["text"] == "Work finished"]
+    [proof_log] = [log for log in logs if log["text"] == "Work photo submitted"]
+    assert [attachment["url"] for attachment in progress_log["attachments"]] == [
+        progress_photo.replace("/uploads/", "/ui/media/")
+    ]
+    assert completion_note["attachments"] == []
+    assert [attachment["url"] for attachment in proof_log["attachments"]] == [
+        photos[0].replace("/uploads/", "/ui/media/")
+    ]
+
+    async with services.db.tx() as tx:
+        updates = await tx.all(
+            tx.select(
+                events,
+                events.c.kind == "ticket_update",
+                events.c.refs["ticket_id"].as_integer() == job,
+            ).order_by(events.c.id)
+        )
+    assert [update["refs"]["what"] for update in updates] == ["photo", "done_claimed", "proven"]
 
 
 async def test_done_with_a_reading_confirms_the_code_and_never_stores_it(app_client):
@@ -580,7 +701,7 @@ async def test_done_with_a_reading_confirms_the_code_and_never_stores_it(app_cli
         assert "2580" not in text and "6061" not in text
 
 
-async def test_device_reading_stays_claimed(app_client):
+async def test_device_reading_stays_claimed(app_client, upload_vendor_photo):
     client, services = app_client
     v = await ids(services)
     field_ops = v["Arbio Field Ops Berlin"]
@@ -592,7 +713,7 @@ async def test_device_reading_stays_claimed(app_client):
         headers=headers,
         json={
             "note": "New batteries",
-            "photos": ["/uploads/lock.jpg"],
+            "photos": [await upload_vendor_photo(headers)],
             "reading": {"battery": 100},
         },
     )
@@ -878,10 +999,10 @@ async def test_directory_coverage_preferences_and_trades(app_client):
     r = await client.get(f"{API}/vendors/coverage", headers=ADMIN_PM)
     assert r.status_code == 200
     body = r.json()
-    assert body["from"] == "2026-11-28T09:00:00+00:00"
+    assert body["from"] == "2026-11-28T09:00:00Z"
     rows = {(i["trade"], i["city"]): i for i in body["items"]}
     assert rows[("locksmith", "Berlin")]["status"] == "none"
-    assert rows[("heating", "Berlin")]["emergency_from"] == "2026-11-28T10:00:00+01:00"
+    assert rows[("heating", "Berlin")]["emergency_from"] == "2026-11-28T09:00:00Z"
 
     pref = {
         "scope_type": "property",

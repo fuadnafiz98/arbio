@@ -17,7 +17,9 @@ from app.api.deps import ApiError, get_services, jsonable, page, require_permiss
 from app.db.models import (
     OPEN_TICKET_STATUSES,
     cases,
+    events,
     faults,
+    messages,
     needs,
     reservations,
     ticket_links,
@@ -33,7 +35,12 @@ from app.identity.claims import GUEST, Claims
 from app.identity.scope import guest_reservation, not_found
 from app.ingest import credentials as vault_store
 from app.ingest.redact import Scope, make_handle
-from app.messages.store import add_inbound, conversation_for, guest_thread
+from app.messages.acknowledgment import (
+    ACKNOWLEDGMENT,
+    ACKNOWLEDGMENT_TEMPLATES,
+    prepare_acknowledgment,
+)
+from app.messages.store import add_inbound, conversation_for, guest_thread, send_outbound
 from app.services import Services
 from app.tickets.decisions import decide
 from app.tickets.service import TicketError
@@ -49,9 +56,10 @@ RsvQuery = Annotated[str | None, Query(description="Needed when the guest has se
 # --------------------------------------------------------------------------- helpers
 
 
-async def _stay(tx: Tx, claims: Claims, reservation_id: str | None) -> Row:
+async def _stay(tx: Tx, claims: Claims, reservation_id: str | None, *, lock: bool = False) -> Row:
     rid = guest_reservation(claims, reservation_id)
-    rsv = await tx.get(reservations, rid)
+    stmt = tx.select(reservations, reservations.c.resource_id == rid)
+    rsv = await tx.first(stmt.with_for_update() if lock else stmt)
     if rsv is None:
         raise not_found("reservation")
     return rsv
@@ -233,10 +241,27 @@ async def submit_message(
 ) -> dict:
     now = services.now()
     async with services.db.tx() as tx:
-        rsv = await _stay(tx, claims, reservation_id)
+        rsv = await _stay(tx, claims, reservation_id, lock=True)
         rid = rsv["resource_id"]
-        unit = await tx.get(units, rsv["unit_id"])
         idem = f"dashboard:{rid}:{body.idem_key or uuid.uuid4().hex}"
+        existing = await tx.first(tx.select(messages, messages.c.idem_key == idem))
+        if existing is not None:
+            event = await tx.one(
+                tx.select(events, events.c.dedupe_key == f"dashboard:{existing['id']}")
+            )
+            acknowledgment_id = await tx.scalar(
+                tx.select_cols(messages, messages.c.id).where(
+                    messages.c.event_id == event["id"], messages.c.category == ACKNOWLEDGMENT
+                )
+            )
+            return {
+                "message_id": existing["id"],
+                "event_id": event["id"],
+                "acknowledgment_id": acknowledgment_id,
+                "status": "queued",
+                "duplicate": True,
+            }
+        unit = await tx.get(units, rsv["unit_id"])
         # Codes a guest types are taken out before anything is stored (section 7).
         text, found = services.redactor.scrub(
             body.text, Scope(rid, rsv["unit_id"], unit["property_id"] if unit else None)
@@ -248,6 +273,13 @@ async def submit_message(
                 )
             services.redactor.remember(f.value, f.handle)
         conv = await conversation_for(tx, reservation_id=rid)
+        acknowledgment = (
+            await prepare_acknowledgment(tx, services, rsv, text or "")
+            if modality is None
+            else None
+        )
+        case, language = acknowledgment or (None, None)
+        case_id = case["id"] if case else None
         msg = await add_inbound(
             tx,
             services,
@@ -258,6 +290,7 @@ async def submit_message(
             sender_name=rsv["guest_first_name"],
             source="dashboard",
             attachments=[a.model_dump() for a in body.attachments],
+            case_id=case_id,
             modality=modality,
             idem_key=idem,
         )
@@ -277,9 +310,30 @@ async def submit_message(
                 dedupe_key=f"dashboard:{msg['id']}",
             ),
         )
+        acknowledgment_id = None
+        if language:
+            from app.replies.pipeline import AGENT_SENDER
+
+            reply = await send_outbound(
+                tx,
+                services,
+                conversation=conv,
+                text=ACKNOWLEDGMENT_TEMPLATES[language],
+                sender_type="agent",
+                sender_name=AGENT_SENDER,
+                source="engine",
+                at=now,
+                language=language,
+                case_id=case_id,
+                category=ACKNOWLEDGMENT,
+                event_id=event_id,
+                idem_key=f"intake-ack:{msg['id']}",
+            )
+            acknowledgment_id = reply["id"]
     return {
         "message_id": msg["id"],
         "event_id": event_id,
+        "acknowledgment_id": acknowledgment_id,
         "status": "queued",
         "duplicate": duplicate,
     }

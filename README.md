@@ -68,7 +68,7 @@ What is real and what is a stand-in:
 
 ## Backend development
 
-The browser uses the engine for guest and staff conversations, read flags, Copilot, consent, calls, and mock lock requests. Actions on the case board, owner approvals, and job screens edit the browser store. The native endpoints remain available for scripts.
+The browser uses the engine for guest and staff conversations, read flags, Copilot, consent, calls, and mock lock requests. Owner approvals and vendor repairs use the property and vendor endpoints. An approved quote can resume the waiting job, and submitted proof can trigger a guest update or a draft for the operator. Some case-board actions, including priority and team reassignment, still edit the browser store. See [the repair flow](backend/docs/architecture.md#11-owner-approved-repair).
 
 Run these from `backend/` with Python 3.13 or newer and `uv` installed.
 

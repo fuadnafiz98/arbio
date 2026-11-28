@@ -493,8 +493,10 @@ async def issue_detail(
             }
         )
         for p in j["proof"] or []:
-            if isinstance(p, dict) and p.get("url"):
-                photos.append({"ticket_id": j["id"], "url": p["url"], "at": p.get("at")})
+            if isinstance(p, dict):
+                for url in p.get("urls") or [p.get("url")]:
+                    if url:
+                        photos.append({"ticket_id": j["id"], "url": url, "at": p.get("at")})
         for u in await tx.all(
             tx.select(
                 ticket_updates,
@@ -503,7 +505,7 @@ async def issue_detail(
             )
         ):
             body = u["body"] or {}
-            for url in [body.get("url"), *(body.get("urls") or [])]:
+            for url in [body.get("url"), *(body.get("urls") or body.get("photos") or [])]:
                 if url:
                     photos.append({"ticket_id": j["id"], "url": url, "at": u["at"]})
     return {
@@ -523,6 +525,7 @@ def _consent_view(t: Row, scope: PMScope) -> dict[str, Any]:
     dec = t["decision"] or {}
     unit = scope.units.get(t["unit_id"] or "")
     props = dec.get("property_ids") or []
+    options = [] if t["kind"] == "owner_consent" and dec.get("repair") else dec.get("options") or []
     return {
         "id": t["id"],
         "unit_name": unit["name"]
@@ -532,10 +535,13 @@ def _consent_view(t: Row, scope: PMScope) -> dict[str, Any]:
         "why": dec.get("why"),
         "options": [
             {k: o[k] for k in ("id", "label", "text", "amount_eur", "description") if k in o}
-            for o in dec.get("options") or []
+            for o in options
         ],
         "amount_eur": dec.get("amount_eur"),
         "quote_ref": dec.get("quote_ref"),
+        "quote_scope": dec.get("quote_scope"),
+        "job_id": dec.get("for_ticket_id"),
+        "vendor": dec.get("vendor"),
         "decide_by": t["decide_by"],
         "status": t["status"],
         "answer": (t["result"] or {}).get("answer"),
@@ -720,6 +726,7 @@ async def answer_consent(
             or t["type"] != "decision"
             or t["owner_type"] != "property_manager"
             or not _consent_in_scope(t, scope)
+            or ("quote_update_id" in (t["decision"] or {}) and t["owner_ref"] != claims.sub)
         ):
             raise not_found("consent request")
         if t["status"] == "decided":

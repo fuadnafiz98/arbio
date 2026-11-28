@@ -2135,7 +2135,11 @@ export function VendorCleanerPage() {
         primaryLock={activeTicketPrimaryLock}
         onPrimaryComplete={
           activeTicketJob && activeTicketJob.status !== "finished"
-            ? () => completeJob(activeTicketJob.jobId)
+            ? (payload) =>
+                completeJob(activeTicketJob.jobId, payload?.note, {
+                  files: payload?.files,
+                  onResult: payload?.onResult,
+                })
             : undefined
         }
         primaryCompleteLabel="Mark Ready"

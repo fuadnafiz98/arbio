@@ -34,10 +34,14 @@ from app.db.models import (
 from app.db.session import Row, Tx
 from app.events.stream import Audience
 from app.faults import service as fault_service
+from app.ingest.goal_keys import thing_of
 from app.messages.store import add_inbound, conversation_for
 from app.playbooks import store as playbook_store
 from app.routing.places import PlaceIndex
+from app.routing.safety import apply_guest_safety
 from app.routing.split import NeedDraft, is_followup, read_message
+from app.tickets.proof import jobs_for_need
+from app.tickets.service import add_update
 from app.timeutil import DEFAULT_ZONE as BERLIN
 
 LIVE = ("booked", "confirmed", "pre_checkin", "during_stay")
@@ -315,7 +319,13 @@ async def _route_guest_message(tx: Tx, services: Any, batch: list[Row], routed: 
             tx, services, reservation_id=None, sender_ref=str(sender), sender_type="unknown"
         )
     else:
-        case, _ = await case_service.ensure_case(tx, services, reservation_id=rsv["resource_id"])
+        message_id = _ref(ev, "message_id")
+        inbound = await tx.get(messages, message_id) if message_id else None
+        case = await tx.get(cases, inbound["case_id"]) if inbound and inbound["case_id"] else None
+        if not case or case["status"] != "open" or case["reservation_id"] != rsv["resource_id"]:
+            case, _ = await case_service.ensure_case(
+                tx, services, reservation_id=rsv["resource_id"]
+            )
     conv = await conversation_for(
         tx, reservation_id=case["reservation_id"], counterpart_ref=case["sender_ref"]
     )
@@ -356,6 +366,21 @@ async def _route_guest_message(tx: Tx, services: Any, batch: list[Row], routed: 
     ):
         drafts = []  # "Any news?" joins the open needs; it does not open a new one
     await attach_needs(tx, services, case, drafts, ev, language=language)
+    if observations.get("guest.says_fixed") is False:
+        reported_item = thing_of(text)
+        matched = await tx.all(
+            tx.select(
+                needs,
+                needs.c.case_id == case["id"],
+                needs.c.status == "open",
+                needs.c.situation_type == "something_broken",
+                needs.c.proof_seen.has_key("vendor_done_proven"),
+            ).with_for_update()
+        )
+        if reported_item:
+            matched = [need for need in matched if need["hypothesis"] == reported_item]
+        if len(matched) == 1:
+            await _reopen_after_feedback(tx, services, case, matched[0], ev)
     phase = case_service.stay_phase(rsv, now)
     prio = priority_for(flags, drafts, phase)
     case = await case_service.set_priority(tx, case, prio)
@@ -369,18 +394,11 @@ async def _route_guest_message(tx: Tx, services: Any, batch: list[Row], routed: 
     written = language_of(text, default="") or (language if language else "")
     if written:
         values["language"] = written  # reply in the language the guest writes in
-    if {"health", "legal"} & set(flags) and case["mode"] == "agent" and "danger" not in flags:
+    if "legal" in flags and case["mode"] == "agent" and "danger" not in flags:
         values["flags"] = sorted(set(values["flags"]) | {"person_leads"})
     case = await tx.set(cases, case["id"], **values)
-    # Step 3: Danger screen runs before any lane is chosen (section 7).
-    if "danger" in flags:
-        from app.routing.danger import screen_danger
-
-        sess = await ensure_session(tx, "case", case["id"])
-        case = await screen_danger(
-            tx, services, case, text, event_id=ev["id"], session_id=sess["id"]
-        )
-    else:
+    case = await apply_guest_safety(tx, services, case, ev, text, flags)
+    if "danger" not in flags:
         # Step 5: Rank the case and its linked tickets and faults (section 7).
         from app.ranking.score import rank_linked
 
@@ -472,8 +490,51 @@ async def _route_feedback(tx: Tx, services: Any, batch: list[Row], routed: Route
             need = await tx.get(needs, _ref(ev, "need_id"))
             cid = need["case_id"] if need else None
         case = await tx.get(cases, cid) if cid else None
-        if case:
-            await _case_target(tx, routed, case)
+        if case is None:
+            continue
+        if (ev["refs"] or {}).get("solved") is False:
+            need = await tx.first(
+                tx.select(
+                    needs, needs.c.id == _ref(ev, "need_id"), needs.c.case_id == case["id"]
+                ).with_for_update()
+            )
+            if need:
+                await _reopen_after_feedback(tx, services, case, need, ev)
+        await _case_target(tx, routed, case)
+
+
+async def _reopen_after_feedback(tx: Tx, services: Any, case: Row, need: Row, ev: Row) -> None:
+    repair = need["situation_type"] == "something_broken"
+    evidence = need["proof_seen"] or []
+    if need["status"] == "open" and not (repair and "vendor_done_proven" in evidence):
+        return
+    if repair:
+        for job in await jobs_for_need(tx, need):
+            await add_update(
+                tx,
+                job["id"],
+                by="engine",
+                kind="repair_reopened",
+                body={"need_id": need["id"], "event_id": ev["id"]},
+                at=services.now(),
+            )
+        evidence = []
+    await tx.set(
+        needs,
+        need["id"],
+        status="open",
+        reopened=need["reopened"] + 1,
+        proof_seen=evidence,
+        closed_at=None,
+        waiting_on=None,
+    )
+    await playbook_store.count(tx, need["playbook_version_id"], "corrections")
+    if case["status"] == "closed":
+        await tx.set(cases, case["id"], status="open", closed_at=None, updated_at=services.now())
+        services.bus.publish(
+            "case.updated", case["id"], "guest reopened the case", services.now(), Audience()
+        )
+    await case_service.note_guest_message(tx, services, case, ev["at"], case["priority"])
 
 
 async def _route_verification(tx: Tx, services: Any, batch: list[Row], routed: Routed) -> None:
@@ -655,6 +716,7 @@ async def _route_world(tx: Tx, services: Any, batch: list[Row], routed: Routed) 
     sender = await _sender(tx, ev["by_name"])
     await _set_event(tx, ev, sender_type=sender["type"], vendor_id=sender.get("vendor_id"))
     text = ev["text"] or ""
+    owner_mould_message = sender["type"] == "owner" and thing_of(text) == "mould"
     if sender["type"] == "vendor" and await _vendor_note(tx, services, ev, sender, routed):
         return
     if sender["type"] == "staff":
@@ -679,7 +741,7 @@ async def _route_world(tx: Tx, services: Any, batch: list[Row], routed: Routed) 
     rsv = await tx.get(reservations, rid) if rid else None
     if rsv is None and sender["type"] == "guest":
         rsv = await _live_stay_by_name(tx, now, text)
-    if rsv is not None:
+    if rsv is not None and sender["type"] != "owner":
         case, _ = await case_service.ensure_case(tx, services, reservation_id=rsv["resource_id"])
         if ev["kind"] == "phone_call":
             await tx.set(
@@ -693,9 +755,9 @@ async def _route_world(tx: Tx, services: Any, batch: list[Row], routed: Routed) 
     places = await PlaceIndex.build(tx)
     place = places.resolve(text)
     # An outside party answering an outside request (building management, owner).
-    if re.search(r"building management|hausverwaltung|\bhv\b", text.lower()) or sender["type"] in (
-        "owner",
-        "system",
+    if not owner_mould_message and (
+        re.search(r"building management|hausverwaltung|\bhv\b", text.lower())
+        or sender["type"] in ("owner", "system")
     ):
         open_req = await tx.all(
             tx.select(
@@ -727,7 +789,7 @@ async def _route_world(tx: Tx, services: Any, batch: list[Row], routed: Routed) 
             )
             if place is None:
                 return
-    if place is not None:
+    if place is not None and not owner_mould_message:
         scope_ids = [place.scope_id] + ([place.property_id] if place.property_id else [])
         f = await tx.first(
             tx.select(faults, faults.c.status == "open", faults.c.scope_id.in_(scope_ids)).order_by(
@@ -849,12 +911,23 @@ async def _route_new_booking(tx: Tx, services: Any, batch: list[Row], routed: Ro
 
 
 async def _route_outside_world(tx: Tx, services: Any, batch: list[Row], routed: Routed) -> None:
-    """A provider outage in an area becomes a fault for the stays there."""
+    """Keep postcode outages on the existing path and route other advisories to Ops."""
+    from app.db.models import properties
+    from app.routing.advisories import record_advisory
+
     ev = batch[0]
     text = ev["text"] or ""
+    refs = ev["refs"] or {}
+    is_outage = re.search(r"\b(fiber|fibre|internet|dsl|glasfaser)\b", text, re.I)
+    if "readiness_advisory" in refs or not is_outage:
+        if text.strip() or "readiness_advisory" in refs:
+            await record_advisory(tx, services, ev)
+        else:
+            routed.unlinked = True
+        return
+
     m = re.search(r"\b(\d{4,5})\b", text)
     postcode = m.group(1) if m else None
-    from app.db.models import properties
 
     props = (
         await tx.all(
@@ -866,15 +939,13 @@ async def _route_outside_world(tx: Tx, services: Any, batch: list[Row], routed: 
         else []
     )
     if not props:
-        routed.unlinked = True
+        await record_advisory(tx, services, ev)
         return
     eta = None
     if t := re.search(r"expected fix (\d{1,2}:\d{2})", text):
         hh, mm = map(int, t.group(1).split(":"))
         eta = services.now().astimezone(BERLIN).replace(hour=hh, minute=mm, second=0, microsecond=0)
-    family = (
-        "internet" if re.search(r"fiber|internet|outage|dsl|glasfaser", text.lower()) else "outside"
-    )
+    family = "internet"
     for p in props:
         fault, created = await fault_service.open_fault(
             tx,

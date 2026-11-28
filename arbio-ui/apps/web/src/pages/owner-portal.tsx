@@ -23,6 +23,7 @@ import {
 import { SegmentedFilter } from "@/components/segmented-filter"
 import { SiteHeader } from "@/components/site-header"
 import { useArbioStore } from "@/data/store"
+import type { OwnerApproval } from "@/data/types"
 
 const OWNERS = [
   {
@@ -73,30 +74,144 @@ const OWNER_OPTIONS = OWNERS.map((o) => ({
   label: `${o.contact} · ${o.city}`,
 }))
 
+const isAwaitingDecision = (status: OwnerApproval["status"]) =>
+  status === "pending" || status === "call_requested"
+
 export function OwnerPortalPage() {
   const {
     units,
     ownerApprovals,
     ownerMessages,
     cases,
+    personas,
     respondOwnerApproval,
     sendOwnerMessage,
   } = useArbioStore()
 
   const [selectedOwnerName, setSelectedOwnerName] = React.useState(OWNERS[0].name)
   const [msgDraft, setMsgDraft] = React.useState("")
+  const [pendingStepUp, setPendingStepUp] = React.useState<{
+    approvalId: string
+    decision: "approved" | "declined"
+    note: string
+  } | null>(null)
+  const [submittingApprovalId, setSubmittingApprovalId] = React.useState<string | null>(null)
+  const [approvalErrorById, setApprovalErrorById] = React.useState<Record<string, string>>({})
   const chatScrollRef = React.useRef<HTMLDivElement>(null)
 
   const owner = OWNERS.find((o) => o.name === selectedOwnerName) ?? OWNERS[0]
+  const ownerPersonas = React.useMemo(
+    () => personas.filter((p) => p.claims.role === "property_manager"),
+    [personas]
+  )
+  const selectedOwnerPersona = React.useMemo(() => {
+    const direct = ownerPersonas.find(
+      (p) =>
+        p.claims.name === owner.name ||
+        p.claims.sub === owner.name ||
+        p.claims.name === owner.contact
+    )
+    if (direct) return direct
+    const approvalSub = ownerApprovals.find(
+      (a) =>
+        a.ownerActorSub &&
+        (a.ownerName === owner.name || owner.unitIds.includes(a.unitResourceId))
+    )?.ownerActorSub
+    if (approvalSub) {
+      const bySub = ownerPersonas.find((p) => p.claims.sub === approvalSub)
+      if (bySub) return bySub
+    }
+    return ownerPersonas.find((p) => p.label.includes(owner.name))
+  }, [ownerPersonas, ownerApprovals, owner.name, owner.contact, owner.unitIds])
+
   const ownerUnits = units.filter((u) => owner.unitIds.includes(u.resourceId))
-  const approvals = ownerApprovals.filter((a) => a.ownerName === owner.name)
+  const selectedOwnerSub = selectedOwnerPersona?.claims.sub
+  const selectedPropertyIds = selectedOwnerPersona?.claims.property_ids
+  const approvals = ownerApprovals.filter(
+    (a) =>
+      (selectedOwnerSub != null && a.ownerActorSub === selectedOwnerSub) ||
+      (a.propertyId != null && Boolean(selectedPropertyIds?.includes(a.propertyId))) ||
+      a.ownerName === owner.name ||
+      owner.unitIds.includes(a.unitResourceId)
+  )
   const thread = ownerMessages.filter((m) => m.ownerName === owner.name)
-  const pendingCount = approvals.filter((a) => a.status === "pending").length
+  const pendingCount = approvals.filter((a) => isAwaitingDecision(a.status)).length
 
   React.useEffect(() => {
     const el = chatScrollRef.current
     if (el) el.scrollTop = el.scrollHeight
   }, [owner.name, thread.length])
+
+  const handleSelectOwner = (nextOwnerName: string) => {
+    setSelectedOwnerName(nextOwnerName)
+    setPendingStepUp(null)
+  }
+
+  const handleApprovalAction = async (
+    app: OwnerApproval,
+    decision: "approved" | "call_requested" | "declined"
+  ) => {
+    if (submittingApprovalId === app.id) return
+    setApprovalErrorById((prev) => {
+      if (!(app.id in prev)) return prev
+      const next = { ...prev }
+      delete next[app.id]
+      return next
+    })
+    if (app.amountEur > 0 && decision !== "call_requested") {
+      setPendingStepUp({
+        approvalId: app.id,
+        decision,
+        note: "",
+      })
+      return
+    }
+    const defaultNote =
+      decision === "approved"
+        ? "Approved via Arbio Owner Portal"
+        : decision === "declined"
+          ? "Please request a second quote"
+          : "Would like to discuss quote briefly by phone first"
+    setSubmittingApprovalId(app.id)
+    try {
+      await respondOwnerApproval(app.id, decision, defaultNote, {
+        actorOverride: selectedOwnerPersona?.claims,
+        onError: (msg) => setApprovalErrorById((prev) => ({ ...prev, [app.id]: msg })),
+      })
+    } finally {
+      setSubmittingApprovalId((prev) => (prev === app.id ? null : prev))
+    }
+  }
+
+  const handleConfirmStepUp = async (app: OwnerApproval) => {
+    if (!pendingStepUp || pendingStepUp.approvalId !== app.id) return
+    if (submittingApprovalId === app.id) return
+    setApprovalErrorById((prev) => {
+      if (!(app.id in prev)) return prev
+      const next = { ...prev }
+      delete next[app.id]
+      return next
+    })
+    const decision = pendingStepUp.decision
+    const note =
+      pendingStepUp.note.trim() ||
+      (decision === "approved"
+        ? "Approved via Arbio Owner Portal"
+        : "Please request a second quote")
+    setSubmittingApprovalId(app.id)
+    try {
+      const ok = await respondOwnerApproval(app.id, decision, note, {
+        stepUpConfirmed: true,
+        actorOverride: selectedOwnerPersona?.claims,
+        onError: (msg) => setApprovalErrorById((prev) => ({ ...prev, [app.id]: msg })),
+      })
+      if (ok) {
+        setPendingStepUp(null)
+      }
+    } finally {
+      setSubmittingApprovalId((prev) => (prev === app.id ? null : prev))
+    }
+  }
 
   const handleSend = (e: React.FormEvent) => {
     e.preventDefault()
@@ -114,12 +229,22 @@ export function OwnerPortalPage() {
           {/* Owner Header & Unified Switcher */}
           <div className="space-y-3">
             <div className="space-y-1.5">
-              <Badge
-                variant="brand"
-                className="rounded-md px-2.5 py-0.5 font-mono text-[10px] uppercase tracking-wide"
-              >
-                Arbio Owner Portal
-              </Badge>
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge
+                  variant="brand"
+                  className="rounded-md px-2.5 py-0.5 font-mono text-[10px] uppercase tracking-wide"
+                >
+                  Arbio Owner Portal
+                </Badge>
+                {selectedOwnerPersona && (
+                  <Badge
+                    variant="outline"
+                    className="rounded-md px-2 py-0.5 font-mono text-[10px] text-muted-foreground"
+                  >
+                    Persona: {selectedOwnerPersona.claims.sub}
+                  </Badge>
+                )}
+              </div>
               <h1 className="text-2xl font-semibold tracking-tight text-balance text-title">
                 {owner.name}
               </h1>
@@ -133,7 +258,7 @@ export function OwnerPortalPage() {
             <SegmentedFilter
               ariaLabel="Select property owner"
               value={owner.name}
-              onChange={setSelectedOwnerName}
+              onChange={handleSelectOwner}
               options={OWNER_OPTIONS}
             />
           </div>
@@ -184,113 +309,247 @@ export function OwnerPortalPage() {
 
                 {approvals.length > 0 ? (
                   <div className="space-y-3">
-                    {approvals.map((app) => (
-                      <div
-                        key={app.id}
-                        className="space-y-3 rounded-2xl bg-panel p-5 dark:ring-1 dark:ring-white/5"
-                      >
-                        <div className="flex flex-wrap items-start justify-between gap-3">
-                          <div className="space-y-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-mono text-xs text-faint">{app.id}</span>
-                              <Badge variant="secondary" className="rounded-md text-[10px]">
-                                {app.unitName}
-                              </Badge>
-                              <Badge
-                                variant={
-                                  app.status === "approved"
-                                    ? "success"
-                                    : app.status === "call_requested"
-                                      ? "warning"
-                                      : app.status === "declined"
-                                        ? "destructive"
-                                        : "brand"
-                                }
-                                className="rounded-md text-[10px] uppercase"
-                              >
-                                {app.status.replace("_", " ")}
-                              </Badge>
+                    {approvals.map((app) => {
+                      const isSubmitting = submittingApprovalId === app.id
+                      const activeStepUp =
+                        pendingStepUp?.approvalId === app.id ? pendingStepUp : null
+                      const approvalError = approvalErrorById[app.id]
+                      return (
+                        <div
+                          key={app.id}
+                          className="space-y-3 rounded-2xl bg-panel p-5 dark:ring-1 dark:ring-white/5"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div className="space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-mono text-xs font-medium text-faint">
+                                  Ticket #{app.id}
+                                </span>
+                                <span className="font-mono text-xs text-muted-foreground">
+                                  Case #{app.caseId}
+                                </span>
+                                {app.jobTicketId != null && (
+                                  <Badge
+                                    variant="outline"
+                                    className="rounded-md font-mono text-[10px]"
+                                  >
+                                    Repair #{app.jobTicketId}
+                                  </Badge>
+                                )}
+                                <Badge variant="secondary" className="rounded-md text-[10px]">
+                                  {app.unitName}
+                                </Badge>
+                                <Badge
+                                  variant={
+                                    app.status === "approved"
+                                      ? "success"
+                                      : app.status === "call_requested"
+                                        ? "warning"
+                                        : app.status === "declined"
+                                          ? "destructive"
+                                          : "brand"
+                                  }
+                                  className="rounded-md text-[10px] uppercase"
+                                >
+                                  {app.status.replace("_", " ")}
+                                </Badge>
+                              </div>
+                              <h3 className="text-base font-semibold text-title">{app.title}</h3>
                             </div>
-                            <h3 className="text-base font-semibold text-title">{app.title}</h3>
+                            <div className="text-right">
+                              <div className="font-mono text-xl font-semibold text-title tabular-nums">
+                                €{app.amountEur.toLocaleString("de-DE")}
+                              </div>
+                              <div className="text-[11px] text-faint">
+                                Threshold €{app.budgetLimitEur.toLocaleString("de-DE")}
+                              </div>
+                            </div>
                           </div>
-                          <div className="text-right">
-                            <div className="font-mono text-xl font-semibold text-title tabular-nums">
-                              €{app.amountEur.toLocaleString("de-DE")}
+
+                          <div className="space-y-3 rounded-xl bg-background p-3.5 ring-1 ring-border/60">
+                            <div className="space-y-1">
+                              <div className="font-mono text-[10px] uppercase tracking-wide text-faint">
+                                Scope
+                              </div>
+                              <p className="text-sm leading-relaxed text-pretty text-foreground/90 sm:text-xs">
+                                {app.summary}
+                              </p>
                             </div>
-                            <div className="text-[11px] text-faint">
-                              Threshold €{app.budgetLimitEur}
-                            </div>
+
+                            <dl className="grid grid-cols-1 gap-3 border-t border-border/60 pt-3 sm:grid-cols-3">
+                              <div className="min-w-0">
+                                <dt className="font-mono text-[10px] uppercase tracking-wide text-faint">
+                                  Vendor
+                                </dt>
+                                <dd className="mt-1 space-y-1">
+                                  <span className="block text-xs font-medium text-title">
+                                    {app.vendor.trim() || "Assigned vendor"}
+                                  </span>
+                                  {app.quoteRef && (
+                                    <Badge
+                                      variant="outline"
+                                      className="rounded-md font-mono text-[10px]"
+                                    >
+                                      {app.quoteRef}
+                                    </Badge>
+                                  )}
+                                </dd>
+                              </div>
+
+                              <div className="min-w-0">
+                                <dt className="font-mono text-[10px] uppercase tracking-wide text-faint">
+                                  Price
+                                </dt>
+                                <dd className="mt-1 space-y-0.5">
+                                  <span className="block font-mono text-xs font-semibold text-title tabular-nums">
+                                    €{app.amountEur.toLocaleString("de-DE")}
+                                  </span>
+                                  <span className="block text-[11px] text-faint tabular-nums">
+                                    Threshold €{app.budgetLimitEur.toLocaleString("de-DE")}
+                                  </span>
+                                </dd>
+                              </div>
+
+                              <div className="min-w-0">
+                                <dt className="font-mono text-[10px] uppercase tracking-wide text-faint">
+                                  {app.jobTicketId != null ? "Repair" : "Linked Case"}
+                                </dt>
+                                <dd className="mt-1 space-y-0.5 font-mono text-xs">
+                                  {app.jobTicketId != null ? (
+                                    <>
+                                      <span className="block font-medium text-title">
+                                        Repair #{app.jobTicketId}
+                                      </span>
+                                      <span className="block text-[11px] text-faint">
+                                        Case #{app.caseId}
+                                      </span>
+                                    </>
+                                  ) : (
+                                    <span className="block font-medium text-title">
+                                      Case #{app.caseId}
+                                    </span>
+                                  )}
+                                </dd>
+                              </div>
+                            </dl>
                           </div>
-                        </div>
 
-                        <p className="text-sm leading-relaxed text-pretty text-muted-foreground sm:text-xs">
-                          {app.summary}
-                        </p>
+                          {isAwaitingDecision(app.status) ? (
+                            <div className="space-y-3 border-t border-border/60 pt-3">
+                              {app.status === "call_requested" && (
+                                <p className="text-xs font-medium text-warning">
+                                  PM call requested — decision still open for approval or decline.
+                                </p>
+                              )}
+                              <div className="flex flex-wrap items-center gap-2">
+                                <Button
+                                  variant="brand"
+                                  size="sm"
+                                  disabled={isSubmitting}
+                                  onClick={() => void handleApprovalAction(app, "approved")}
+                                >
+                                  <CheckIcon className="size-3.5 shrink-0" />
+                                  Approve €{app.amountEur.toLocaleString("de-DE")}
+                                </Button>
+                                {app.status === "pending" && (
+                                  <Button
+                                    variant="tactile-soft"
+                                    size="sm"
+                                    disabled={isSubmitting}
+                                    onClick={() => void handleApprovalAction(app, "call_requested")}
+                                  >
+                                    {isSubmitting && !activeStepUp
+                                      ? "Submitting…"
+                                      : "Request PM Call"}
+                                  </Button>
+                                )}
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  disabled={isSubmitting}
+                                  onClick={() => void handleApprovalAction(app, "declined")}
+                                >
+                                  Decline
+                                </Button>
+                              </div>
 
-                        <div className="flex flex-wrap items-center gap-2 text-xs text-faint">
-                          <span>Vendor: {app.vendor}</span>
-                          {app.quoteRef && (
-                            <Badge variant="outline" className="rounded-md font-mono text-[10px]">
-                              {app.quoteRef}
-                            </Badge>
+                              {activeStepUp && (
+                                <div className="space-y-2.5 rounded-xl bg-background p-3.5 ring-1 ring-border/70">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <p className="text-xs font-semibold text-title">
+                                      Confirm €{app.amountEur.toLocaleString("de-DE")}{" "}
+                                      {activeStepUp.decision === "approved"
+                                        ? "approval"
+                                        : "decline"}{" "}
+                                      (step-up 2FA)
+                                    </p>
+                                    <span className="font-mono text-[10px] text-faint">
+                                      Ticket #{app.id}
+                                    </span>
+                                  </div>
+                                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                                    <Input
+                                      value={activeStepUp.note}
+                                      disabled={isSubmitting}
+                                      onChange={(e) =>
+                                        setPendingStepUp((prev) =>
+                                          prev && prev.approvalId === app.id
+                                            ? { ...prev, note: e.target.value }
+                                            : prev
+                                        )
+                                      }
+                                      placeholder="Optional note for Property Management…"
+                                      aria-label={`Optional note for Ticket #${app.id}`}
+                                      className="h-8 bg-background text-xs"
+                                    />
+                                    <div className="flex shrink-0 items-center gap-2">
+                                      <Button
+                                        type="button"
+                                        variant={
+                                          activeStepUp.decision === "approved"
+                                            ? "brand"
+                                            : "destructive"
+                                        }
+                                        size="sm"
+                                        disabled={isSubmitting}
+                                        onClick={() => void handleConfirmStepUp(app)}
+                                      >
+                                        {isSubmitting ? "Confirming…" : "Confirm"}
+                                      </Button>
+                                      <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="sm"
+                                        disabled={isSubmitting}
+                                        onClick={() => setPendingStepUp(null)}
+                                      >
+                                        Cancel
+                                      </Button>
+                                    </div>
+                                  </div>
+                                </div>
+                              )}
+                              {approvalError && (
+                                <p
+                                  role="alert"
+                                  className="rounded-lg bg-destructive-muted px-3 py-2 text-xs font-medium text-destructive"
+                                >
+                                  {approvalError}
+                                </p>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-2 border-t border-border/60 pt-3 text-xs text-muted-foreground">
+                              <CircleCheckIcon className="size-4 shrink-0 text-success" />
+                              <span>
+                                Decision recorded ({app.status.replace("_", " ")}) — synced to{" "}
+                                {owner.pm} and Case #{app.caseId}.
+                              </span>
+                            </div>
                           )}
-                          <span className="ml-auto font-mono text-[11px]">Case {app.caseId}</span>
                         </div>
-
-                        {app.status === "pending" ? (
-                          <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3">
-                            <Button
-                              variant="brand"
-                              size="sm"
-                              onClick={() =>
-                                respondOwnerApproval(
-                                  app.id,
-                                  "approved",
-                                  "Approved via Arbio Owner Portal"
-                                )
-                              }
-                            >
-                              <CheckIcon className="size-3.5 shrink-0" />
-                              Approve €{app.amountEur.toLocaleString("de-DE")}
-                            </Button>
-                            <Button
-                              variant="tactile-soft"
-                              size="sm"
-                              onClick={() =>
-                                respondOwnerApproval(
-                                  app.id,
-                                  "call_requested",
-                                  "Would like to discuss quote briefly by phone first"
-                                )
-                              }
-                            >
-                              Request PM Call
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() =>
-                                respondOwnerApproval(
-                                  app.id,
-                                  "declined",
-                                  "Please request a second quote"
-                                )
-                              }
-                            >
-                              Decline
-                            </Button>
-                          </div>
-                        ) : (
-                          <div className="flex items-center gap-2 border-t border-border/60 pt-3 text-xs text-muted-foreground">
-                            <CircleCheckIcon className="size-4 shrink-0 text-success" />
-                            <span>
-                              Decision recorded ({app.status.replace("_", " ")}) — synced to{" "}
-                              {owner.pm} and {app.caseId}.
-                            </span>
-                          </div>
-                        )}
-                      </div>
-                    ))}
+                      )
+                    })}
                   </div>
                 ) : (
                   <div className="flex items-center gap-3 rounded-2xl bg-panel p-5 text-xs text-muted-foreground dark:ring-1 dark:ring-white/5">

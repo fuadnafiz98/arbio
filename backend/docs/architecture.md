@@ -305,14 +305,16 @@ flowchart LR
 
 ## 10. Frontend contract layer and voice
 
-How `arbio-ui` reaches the engine without being changed (`MERGE_PLAN.md`, sections 4 to 8). The layer translates shapes and holds no business logic.
+The browser reads a snapshot and receives committed changes over a server-sent event stream. Guest chat uses the local demo identity adapter. Owner and vendor actions use their scoped native endpoints.
 
 ```mermaid
 flowchart LR
-  UI["arbio-ui, unchanged"] -->|"GET bootstrap"| MAP["Mappers: tables to the frontend's shapes"]
+  UI["arbio-ui"] -->|"GET bootstrap"| MAP["Mappers: tables to the frontend's shapes"]
   UI -->|"guest message, staff reply, consent, unlock"| ID["Identity from the call itself, dev mode only"]
   UI -->|"GET stream"| TR["Stream translator"]
   UI -->|"voice sessions and live socket"| CALLS["Call manager"]
+  UI -->|"owner consent, vendor acceptance and proof"| OPS["Scoped property and vendor APIs"]
+  OPS --> NAT
   ID --> NAT["Engine: intake, queue, gate, reply checks"]
   NAT --> BUS(("Engine bus"))
   BUS --> TR
@@ -330,4 +332,29 @@ flowchart LR
 |---|---|
 | Paths and port | The layer serves the frontend's paths under `/api/v1` on port 4000. The native stream is `/api/v1/engine/stream` |
 | Door codes | Sent as `vault:` handles, which the frontend already shows as protected |
-| What stays in the browser | Fourteen frontend actions make no call, so the engine does not see them |
+| Repair updates | Owner decisions emit `approval.updated`. Jobs emit `job.updated`. Both carry the same record shape as bootstrap. |
+| Browser-only actions | Some case board actions still edit local state, including priority and team reassignment. |
+
+
+## 11. Owner-approved repair
+
+A guest message opens or updates the case and its needs. For a new routine repair, intake can save a short receipt and send it to the guest chat before the live planner finishes. The receipt leaves the substantive reply due. The planner selects a vendor and specifies the proof required to finish the job. If the guest reports an unpriced problem, the technician supplies the quote. The guest gives permission to enter the flat separately from the owner's spending decision.
+
+| Action | What the engine records |
+| --- | --- |
+| Owner approves, declines, or requests a call | The property endpoint checks the actor's property scope. Monetary approval requires step-up confirmation. A callback keeps the decision open. A decline prevents the pending job from starting. |
+| Approved work resumes | A decision event wakes the waiting session. The gate rechecks the unit, owner, quote and applicable limits before it creates the job. Each quote in a multi-property request retains its own decision. |
+| Vendor accepts and reports completion | The vendor acts on the raw ticket ID. Job display IDs can differ from ticket IDs. A note or photo counts according to the job's proof requirement. A photo uploaded before completion remains visible as a progress update. |
+| Guest receives the outcome | Once linked repair work is proven, the guest is asked whether the repair worked. During staff takeover the same update becomes a suggested reply in the inbox. The need can stay open until the guest confirms. |
+
+Reloading the browser reads these records from PostgreSQL. The repair API test submits guest text through the normal browser endpoint, uses a scripted model, submits the owner and vendor actions over HTTP, fetches the persisted photo, and checks both automatic replies and staff takeover. The browser recording tests the actual controls. The live Gemini run also showed that a planner can request a property-manager handover before proposing the vendor job. A handover approval applies only to that handover.
+
+See [repair workflow tests](../tests/test_repair_workflow.py) and [consent gate tests](../tests/test_repair_consent.py).
+
+### Who prices an unquoted repair
+
+The guest describes the problem. The planner consults the vendor directory and requests an estimate from an eligible technician. The request starts with no spending authority. The technician accepts it, enters a total and describes the work it covers. The vendor endpoint records the estimate with the technician’s identity on the original job. The property’s consent policy determines who can release the work. The owner sees the price, scope and vendor before deciding an over-limit quote. For an occupied flat, the technician can request entry for a specific visit. The guest answers separately from the owner. The consent record identifies the stay, job, quote and vendor. Once the required decisions are in place, the same job proceeds to work, proof and guest confirmation.
+
+After approval, the guest chat reports which firm can proceed. The technician requests entry from the open job. The guest answers in that chat using the visit card. The API checks the stay and decision ticket together. The guest and technician screens receive the saved decision over the live event stream. Each card carries a revision so that an older pending update cannot replace a saved answer. Completion with the required proof dismisses the technician's drawer and prompts the guest to confirm the repair.
+
+After recording proof, the worker checks whether it can close the case before it creates a handover for a slow model turn. Open needs, promises, tickets or an outstanding guest reply keep the case open. If a team handover already exists, a member of the assigned team can complete it with a staff note. That ticket update wakes the worker to check the same closure conditions again.

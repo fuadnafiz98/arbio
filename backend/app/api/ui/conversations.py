@@ -93,19 +93,24 @@ async def submit(
         reservation_id=stay["resource_id"],
         modality=modality,
     )
-    event_ids = await _wait_for_turn(services, accepted["event_id"])
+    acknowledgment_id = accepted["acknowledgment_id"]
+    event_ids = [] if acknowledgment_id else await _wait_for_turn(services, accepted["event_id"])
     async with services.db.tx() as tx:
         incoming = await tx.get(db.messages, accepted["message_id"])
         conv = await tx.get(db.conversations, incoming["conversation_id"])
         case = await tx.get(db.cases, incoming["case_id"]) if incoming["case_id"] else None
-        outgoing = await tx.first(
-            tx.select(
-                db.messages,
-                db.messages.c.conversation_id == conv["id"],
-                db.messages.c.sender_type == "agent",
-                db.messages.c.event_id.in_(event_ids),
-                db.messages.c.reply_draft_id.isnot(None),
-            ).order_by(db.messages.c.id)
+        outgoing = (
+            await tx.get(db.messages, acknowledgment_id)
+            if acknowledgment_id
+            else await tx.first(
+                tx.select(
+                    db.messages,
+                    db.messages.c.conversation_id == conv["id"],
+                    db.messages.c.sender_type == "agent",
+                    db.messages.c.event_id.in_(event_ids),
+                    db.messages.c.reply_draft_id.isnot(None),
+                ).order_by(db.messages.c.id)
+            )
         )
         return schema.GuestMessageResponse(
             guest_message=mappers.message(incoming, conv),
@@ -269,6 +274,44 @@ async def post_read(conversation_id: str, services: Svc) -> dict:
     return read.public_payload(services, payload)
 
 
+class EntryConsentAnswer(schema.CamelModel):
+    reservation_resource_id: str
+    answer: Literal["yes", "no"]
+
+
+@router.post(
+    "/cases/{case_id}/entry-consents/{decision_ticket_id}",
+    response_model=schema.GuestEntryConsent,
+)
+async def post_entry_consent(
+    case_id: int, decision_ticket_id: int, body: EntryConsentAnswer, services: Svc
+) -> dict:
+    stay = await stay_for(services, body.reservation_resource_id)
+    async with services.db.tx() as tx:
+        case = await tx.get(db.cases, case_id)
+        decision = await tx.get(db.tickets, decision_ticket_id)
+        if (
+            case is None
+            or case["reservation_id"] != stay["resource_id"]
+            or decision is None
+            or decision["case_id"] != case_id
+            or decision["reservation_id"] != stay["resource_id"]
+            or not read.is_entry_consent_card(decision)
+        ):
+            raise ApiError(404, "not_found", "Entry consent unavailable")
+    await guest.answer_consent(
+        decision_ticket_id,
+        guest.ConsentAnswer(answer=body.answer, option_id=body.answer),
+        guest_claims(stay),
+        services,
+    )
+    async with services.db.tx() as tx:
+        answered = await tx.get(db.tickets, decision_ticket_id)
+        if answered is None:
+            raise ApiError(404, "not_found", "Entry consent unavailable")
+        return read.public_payload(services, await read.entry_consent_card(tx, services, answered))
+
+
 @router.post("/cases/{case_id}/consent", response_model=schema.ConsentResponse)
 async def post_consent(case_id: int, body: ConsentBody, services: Svc) -> dict:
     stay = await stay_for(services, body.reservation_resource_id)
@@ -286,6 +329,7 @@ async def post_consent(case_id: int, body: ConsentBody, services: Svc) -> dict:
                 db.tickets.c.reservation_id == stay["resource_id"],
                 sa.or_(db.tickets.c.case_id == case_id, db.tickets.c.case_ids.any(case_id)),
                 db.tickets.c.decision["consent_kind"].astext == body.kind,
+                db.tickets.c.decision["repair_quote_update_id"].astext.is_(None),
             ).order_by(db.tickets.c.id.desc())
         )
     if decision is None:

@@ -12,7 +12,9 @@ from app.cases import service as case_service
 from app.db.models import cases, messages, reservations, units
 from app.db.session import Row, Tx
 from app.faults import service as fault_service
+from app.messages.acknowledgment import counts_as_guest_reply
 from app.messages.store import guest_thread
+from app.routing.safety import apply_guest_safety
 from app.routing.split import NeedDraft, split
 
 PM_TEAM = {"Berlin": "property_management_de", "Wien": "property_management_at"}
@@ -171,17 +173,14 @@ async def route_finding(tx: Tx, services: Any, ev: Row, routed: Any) -> None:
         # The guest's unanswered messages are read as if they had just arrived.
         thread = await guest_thread(tx, rid)
         last_out = max(
-            (
-                m["at"]
-                for m in thread
-                if m["direction"] == "out" and m["sender_type"] in ("staff", "agent")
-            ),
+            (m["at"] for m in thread if counts_as_guest_reply(m)),
             default=None,
         )
         pending = [
             m for m in thread if m["direction"] == "in" and (last_out is None or m["at"] > last_out)
         ]
         text = "\n".join(m["text"] for m in pending[-4:])
+        flags: list[str] = []
         if check == "commitments" and not refs.get("situation_type"):
             # A staff promise about the guest's problem: the problem is in their earlier messages.
             drafts = []
@@ -216,6 +215,7 @@ async def route_finding(tx: Tx, services: Any, ev: Row, routed: Any) -> None:
                 ) or case_service.first_reply_due(services, prio, last_in)
             case = await tx.set(cases, case["id"], **values)
         await attach_needs(tx, services, case, drafts, ev)
+        case = await apply_guest_safety(tx, services, case, ev, text, flags)
         await _case_target(tx, routed, case)
         return
 

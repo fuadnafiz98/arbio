@@ -1,5 +1,6 @@
 """Translate persisted engine data into the browser's camelCase contract."""
 
+import re
 from collections.abc import Iterable
 from datetime import date, datetime
 
@@ -199,7 +200,59 @@ def email(row: Row) -> schema.OpsEmail:
     )
 
 
-def job(row: Row) -> schema.FieldJob:
+def job_log(
+    entry_id: str,
+    at: str,
+    actor: str,
+    note: str | None,
+    photos: Iterable[str],
+) -> schema.CaseTimelineItem | None:
+    attachments = [
+        schema.ProofAttachment(
+            id=f"{entry_id}-{index}",
+            filename=f"Work photo {index + 1}",
+            url=url.replace("/uploads/", "/ui/media/", 1),
+        )
+        for index, url in enumerate(photos)
+        if isinstance(url, str) and re.fullmatch(r"/api/v1/uploads/[\w-]+", url)
+    ]
+    if not note and not attachments:
+        return None
+    return schema.CaseTimelineItem(
+        id=entry_id,
+        at=at,
+        actor=actor,
+        kind="team",
+        text=note or "Work photo submitted",
+        attachments=attachments,
+    )
+
+
+def job(row: Row, updates: Iterable[Row] = ()) -> schema.FieldJob:
+    logs = []
+    for entry in updates:
+        body = entry["body"]
+        log = job_log(
+            f"job-{row['id']}-update-{entry['id']}",
+            iso(entry["at"]),
+            entry["by"],
+            body.get("note"),
+            body.get("photos") or [],
+        )
+        if log:
+            logs.append(log)
+    for index, item in enumerate(row["proof"] or []):
+        if item.get("kind") not in ("photo", "staff_note"):
+            continue
+        log = job_log(
+            f"job-{row['id']}-proof-{index}",
+            iso(item.get("at") or row["updated_at"]),
+            item.get("by") or "Field team",
+            item.get("note"),
+            item.get("urls") or [item.get("url")],
+        )
+        if log:
+            logs.append(log)
     brief = row["brief"]
     pack = brief.get("pack") or {}
     planned = row["planned_at"].astimezone(BERLIN) if row["planned_at"] else None
@@ -217,6 +270,17 @@ def job(row: Row) -> schema.FieldJob:
     if unchanged and pack.get("status"):
         status = pack["status"]
     return schema.FieldJob(
+        ticket_id=row["id"],
+        case_id=str(row["case_id"]) if row["case_id"] else None,
+        vendor_id=int(row["owner_ref"])
+        if row["owner_type"] == "vendor" and str(row["owner_ref"]).isdigit()
+        else None,
+        raw_status=row["status"],
+        proof_type=row["proof_type"],
+        quote_required=bool(brief.get("quote_required")),
+        cost_estimate_eur=row["cost_estimate_eur"],
+        budget_ceiling_eur=row["budget_ceiling_eur"],
+        proof_logs=logs,
         job_id=row["pack_job_id"] or 100000 + row["id"],
         purpose_key=row["goal_key"],
         listing_external_id=pack.get("listingExternalId") or "",

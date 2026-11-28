@@ -20,6 +20,7 @@ from pydantic import BaseModel
 from app.cases.service import first_reply_due, open_case_for, stay_phase
 from app.db.models import cases, conversations, findings, messages, reservations
 from app.events.stream import Audience
+from app.messages.acknowledgment import counts_as_guest_reply
 from app.scheduler.handlers.base import (
     BERLIN,
     add_finding,
@@ -31,7 +32,6 @@ from app.scheduler.handlers.base import (
 )
 
 ENDED_GRACE = timedelta(hours=48)
-REPLY_SENDERS = ("staff", "agent")
 
 REQUEST = re.compile(
     r"\?|\b(can|could|would|will you|please|pls|need|want|refund|money|compensat\w*|"
@@ -210,7 +210,7 @@ def _pending(thread: list[Any]) -> list[Any]:
     """Guest messages after the last reply by a person or the agent."""
     last_reply = -1
     for i, m in enumerate(thread):
-        if m["direction"] == "out" and m["sender_type"] in REPLY_SENDERS:
+        if counts_as_guest_reply(m):
             last_reply = i
     return [
         m

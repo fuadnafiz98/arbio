@@ -67,6 +67,7 @@ import {
 import { toast } from "@workspace/ui/components/toast"
 import { cn } from "@workspace/ui/lib/utils"
 
+import { useArbioStore } from "@/data/store"
 import type {
   AccessCode,
   AgentRunState,
@@ -75,6 +76,7 @@ import type {
   CaseRecord,
   ChatMessage,
   Conversation,
+  GuestEntryConsent,
   Reservation,
   SmartLockDevice,
 } from "@/data/types"
@@ -151,18 +153,102 @@ interface PendingPhoto {
   file?: File
 }
 
-/** Triggers MessageScroller.scrollToEnd() whenever the user explicitly sends a new turn. */
-function ScrollToEndOnSend({ sendNonce }: { sendNonce: number }) {
+/** Keeps the newest guest message, first live AI reply, and inline entry cards visible as they arrive. */
+function AutoScrollChat({
+  sendNonce,
+  timelineSignature,
+  viewportRef,
+}: {
+  sendNonce: number
+  timelineSignature: string
+  viewportRef: React.RefObject<HTMLDivElement | null>
+}) {
   const { scrollToEnd } = useMessageScroller()
+  const stickToEndRef = React.useRef(true)
+  const lastSendNonceRef = React.useRef(sendNonce)
+
   React.useEffect(() => {
-    if (sendNonce <= 0) return
-    const raf = window.requestAnimationFrame(() => {
-      scrollToEnd({ behavior: "smooth" })
+    const el = viewportRef.current
+    if (!el) return
+    const updateStickiness = () => {
+      const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+      stickToEndRef.current = distanceFromBottom <= 160
+    }
+    updateStickiness()
+    el.addEventListener("scroll", updateStickiness, { passive: true })
+    return () => el.removeEventListener("scroll", updateStickiness)
+  }, [viewportRef])
+
+  React.useEffect(() => {
+    const isExplicitSend = sendNonce > lastSendNonceRef.current
+    if (isExplicitSend) {
+      lastSendNonceRef.current = sendNonce
+      stickToEndRef.current = true
+    }
+    if (!stickToEndRef.current && !isExplicitSend) return
+
+    const ensureAtBottom = (behavior: ScrollBehavior) => {
+      scrollToEnd({ behavior })
+      const el = viewportRef.current
+      if (el) {
+        const remaining = el.scrollHeight - el.scrollTop - el.clientHeight
+        if (remaining > 4) {
+          el.scrollTo({ top: el.scrollHeight, behavior })
+        }
+      }
+    }
+
+    let raf2 = 0
+    const raf1 = window.requestAnimationFrame(() => {
+      ensureAtBottom("smooth")
+      raf2 = window.requestAnimationFrame(() => {
+        ensureAtBottom("auto")
+      })
     })
-    return () => window.cancelAnimationFrame(raf)
-  }, [sendNonce, scrollToEnd])
+    const settleTimer = window.setTimeout(() => {
+      if (stickToEndRef.current) {
+        ensureAtBottom("auto")
+      }
+    }, 120)
+
+    return () => {
+      window.cancelAnimationFrame(raf1)
+      window.cancelAnimationFrame(raf2)
+      window.clearTimeout(settleTimer)
+    }
+  }, [sendNonce, timelineSignature, scrollToEnd, viewportRef])
+
   return null
 }
+
+function formatFriendlyVisitAt(iso?: string | null): string {
+  if (!iso) return "Time to be confirmed"
+  const parsed = new Date(iso)
+  if (Number.isNaN(parsed.getTime())) return iso
+  return new Intl.DateTimeFormat("en-GB", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(parsed)
+}
+
+type GuestTimelineItem =
+  | {
+      kind: "message"
+      at: string
+      sortMs: number
+      tieBreak: number
+      msg: ChatMessage
+    }
+  | {
+      kind: "entry_consent"
+      at: string
+      sortMs: number
+      tieBreak: number
+      card: GuestEntryConsent
+    }
 
 /** Pure-React inline Markdown renderer (**bold**, *italic*, `code`, [label](https://...)). */
 function renderInlineMarkdown(text: string, keyPrefix: string): React.ReactNode[] {
@@ -330,12 +416,12 @@ export function GuestMessages({
   onMarkRead,
   onRemoteUnlock,
   onRemoteUnlockAsync,
-  onGrantConsent,
   onOpenVoice,
   onOpenCall,
   draft,
   onDraftChange,
 }: GuestMessagesProps) {
+  const { guestEntryConsents, respondGuestEntryConsent } = useArbioStore()
   const [filter, setFilter] = React.useState<"all" | "unread">("all")
   const [searchOpen, setSearchOpen] = React.useState(false)
   const [searchQuery, setSearchQuery] = React.useState("")
@@ -366,9 +452,13 @@ export function GuestMessages({
     filename: string
   } | null>(null)
   const [recordSeconds, setRecordSeconds] = React.useState(0)
-  const [consentSubmitted, setConsentSubmitted] = React.useState(false)
+  const [submittingConsentById, setSubmittingConsentById] = React.useState<
+    Record<number, "yes" | "no">
+  >({})
+  const [consentErrorById, setConsentErrorById] = React.useState<Record<number, string>>({})
   const fileInputRef = React.useRef<HTMLInputElement>(null)
   const audioUploadRef = React.useRef<HTMLInputElement>(null)
+  const scrollerViewportRef = React.useRef<HTMLDivElement>(null)
   const mediaRecorderRef = React.useRef<MediaRecorder | null>(null)
   const activeStreamRef = React.useRef<MediaStream | null>(null)
   const stopActionRef = React.useRef<"preview" | "send" | "cancel">("send")
@@ -400,14 +490,14 @@ export function GuestMessages({
   const activeLock = smartLocks.find(
     (l) => activeUnit?.lockIds.includes(l.resourceId) && l.provider === "vendor_b"
   )
-  const activeCase = cases.find(
-    (c) =>
-      activeReservation &&
-      (c.reservationResourceIds.includes(activeReservation.resourceId) ||
-        (activeReservation.lifecycleState === "during_stay" &&
-          activeUnit &&
-          c.unitResourceIds.includes(activeUnit.resourceId)))
-  )
+  const activeCase = activeReservation
+    ? cases.find((c) => c.reservationResourceIds.includes(activeReservation.resourceId)) ??
+      (activeReservation.lifecycleState === "during_stay" && activeUnit
+        ? cases.find(
+            (c) => c.scope === "building" && c.unitResourceIds.includes(activeUnit.resourceId)
+          )
+        : undefined)
+    : undefined
 
   const isAgentWorking = backendConnected ? Boolean(agentRun?.active) : sending
 
@@ -698,30 +788,114 @@ export function GuestMessages({
     setUnlockState({ rsvId: activeReservation.resourceId, message: result.message })
   }
 
-  const handleGrantConsent = async () => {
-    if (!activeCase || !activeReservation || !onGrantConsent) return
-    const ok = await onGrantConsent(activeCase.id, {
-      reservationResourceId: activeReservation.resourceId,
-      kind: "entry",
-      termsSummary: `Guest approved technician entry for ${activeUnit?.name ?? "apartment"}`,
-      attendedOnly: false,
-    })
-    if (ok) setConsentSubmitted(true)
-  }
+  // Strictly scope entry consent cards to the currently selected guest reservation
+  const scopedEntryConsents = React.useMemo(() => {
+    if (!activeReservation) return []
+    return guestEntryConsents.filter(
+      (c) => c.reservationResourceId === activeReservation.resourceId
+    )
+  }, [guestEntryConsents, activeReservation])
 
-  const groupedMessages = React.useMemo(() => {
-    const groups: { day: string; messages: ChatMessage[] }[] = []
-    for (const msg of activeConversation?.messages ?? []) {
-      const day = formatDayDivider(msg.sentAt)
+  const handleEntryConsentAnswer = React.useCallback(
+    async (card: GuestEntryConsent, answer: "yes" | "no") => {
+      if (!activeReservation || card.reservationResourceId !== activeReservation.resourceId) {
+        return
+      }
+      if (card.status !== "pending") return
+      if (submittingConsentById[card.decisionTicketId]) return
+
+      setSubmittingConsentById((prev) => ({ ...prev, [card.decisionTicketId]: answer }))
+      setConsentErrorById((prev) => {
+        if (!(card.decisionTicketId in prev)) return prev
+        const next = { ...prev }
+        delete next[card.decisionTicketId]
+        return next
+      })
+      try {
+        const res = await respondGuestEntryConsent(card, answer)
+        if (!res.ok) {
+          setConsentErrorById((prev) => ({
+            ...prev,
+            [card.decisionTicketId]: res.error ?? "Could not save your response. Please try again.",
+          }))
+        }
+      } finally {
+        setSubmittingConsentById((prev) => {
+          if (!(card.decisionTicketId in prev)) return prev
+          const next = { ...prev }
+          delete next[card.decisionTicketId]
+          return next
+        })
+      }
+    },
+    [activeReservation, respondGuestEntryConsent, submittingConsentById]
+  )
+
+  const groupedTimeline = React.useMemo(() => {
+    const combined: GuestTimelineItem[] = []
+    const messages = activeConversation?.messages ?? []
+    for (let idx = 0; idx < messages.length; idx++) {
+      const msg = messages[idx]!
+      const parsed = Date.parse(msg.sentAt)
+      combined.push({
+        kind: "message",
+        at: msg.sentAt,
+        sortMs: Number.isFinite(parsed) ? parsed : idx,
+        tieBreak: idx,
+        msg,
+      })
+    }
+    for (let idx = 0; idx < scopedEntryConsents.length; idx++) {
+      const card = scopedEntryConsents[idx]!
+      const parsed = Date.parse(card.requestedAt)
+      combined.push({
+        kind: "entry_consent",
+        at: card.requestedAt,
+        sortMs: Number.isFinite(parsed) ? parsed : Number.MAX_SAFE_INTEGER - 1000 + idx,
+        tieBreak: 1_000_000 + card.decisionTicketId,
+        card,
+      })
+    }
+    combined.sort((a, b) => {
+      if (a.sortMs !== b.sortMs) return a.sortMs - b.sortMs
+      return a.tieBreak - b.tieBreak
+    })
+
+    const groups: { day: string; items: GuestTimelineItem[] }[] = []
+    for (const item of combined) {
+      const day = formatDayDivider(item.at)
       const last = groups[groups.length - 1]
       if (!last || last.day !== day) {
-        groups.push({ day, messages: [msg] })
+        groups.push({ day, items: [item] })
       } else {
-        last.messages.push(msg)
+        last.items.push(item)
       }
     }
     return groups
-  }, [activeConversation?.messages])
+  }, [activeConversation?.messages, scopedEntryConsents])
+
+  const timelineSignature = React.useMemo(() => {
+    const msgs = activeConversation?.messages ?? []
+    const lastMsg = msgs[msgs.length - 1]
+    const consentSig = scopedEntryConsents
+      .map((c) => `${c.decisionTicketId}:${c.status}:${c.updatedAt}`)
+      .join(",")
+    return [
+      activeReservation?.resourceId ?? "",
+      msgs.length,
+      lastMsg?.id ?? "",
+      lastMsg?.body.length ?? 0,
+      consentSig,
+      isAgentWorking ? "working" : "idle",
+      agentRun?.streamingText.length ?? 0,
+    ].join("|")
+  }, [
+    activeConversation?.messages,
+    scopedEntryConsents,
+    activeReservation?.resourceId,
+    isAgentWorking,
+    agentRun?.streamingText.length,
+  ])
 
   const guestMessageIndexById = React.useMemo(() => {
     const map = new Map<string, number>()
@@ -1055,27 +1229,6 @@ export function GuestMessages({
         </div>
         {unlockNote && <p className="text-xs text-pretty text-muted-foreground">{unlockNote}</p>}
       </div>
-
-      {/* Structured Guest Consent action (Hard Rule 2 / HR6) */}
-      {activeCase && onGrantConsent && (
-        <div className="space-y-2 border-b border-border/70 pb-5">
-          <p className="text-base font-medium text-title sm:text-sm">Technician entry consent</p>
-          <p className="text-xs text-pretty text-muted-foreground">
-            {activeCase.guestFacingStatus}
-          </p>
-          <Button
-            type="button"
-            variant={consentSubmitted ? "secondary" : "brand"}
-            size="sm"
-            disabled={consentSubmitted}
-            onClick={() => void handleGrantConsent()}
-            className="w-full justify-center"
-          >
-            <BadgeCheckIcon className="size-4 shrink-0" />
-            {consentSubmitted ? "Entry consent recorded" : "Approve technician entry"}
-          </Button>
-        </div>
-      )}
 
       {/* Reservation details <dl> */}
       <div className="space-y-4">
@@ -1453,14 +1606,18 @@ export function GuestMessages({
           autoScroll
           defaultScrollPosition="end"
         >
-          <ScrollToEndOnSend sendNonce={sendNonce} />
+          <AutoScrollChat
+            sendNonce={sendNonce}
+            timelineSignature={timelineSignature}
+            viewportRef={scrollerViewportRef}
+          />
           <MessageScroller className="min-h-0 flex-1">
-            <MessageScrollerViewport className="px-4 py-5 sm:px-6">
+            <MessageScrollerViewport ref={scrollerViewportRef} className="px-4 py-5 sm:px-6">
               <MessageScrollerContent
                 aria-busy={isAgentWorking}
                 className="mx-auto w-full max-w-2xl gap-4 pb-2"
               >
-                {groupedMessages.length === 0 && !isAgentWorking ? (
+                {groupedTimeline.length === 0 && !isAgentWorking ? (
                   <MessageScrollerItem messageId="empty-welcome">
                     <div className="rounded-2xl bg-panel px-5 py-8 text-center">
                       <p className="text-base font-medium text-title sm:text-sm">
@@ -1472,7 +1629,7 @@ export function GuestMessages({
                     </div>
                   </MessageScrollerItem>
                 ) : (
-                  groupedMessages.map((group) => (
+                  groupedTimeline.map((group) => (
                     <React.Fragment key={group.day}>
                       {/* Date separator using shadcn Marker */}
                       <MessageScrollerItem messageId={`day-${group.day}`}>
@@ -1481,7 +1638,153 @@ export function GuestMessages({
                         </Marker>
                       </MessageScrollerItem>
 
-                      {group.messages.map((msg) => {
+                      {group.items.map((item) => {
+                        if (item.kind === "entry_consent") {
+                          const card = item.card
+                          const submittingAnswer = submittingConsentById[card.decisionTicketId]
+                          const isBusy = Boolean(submittingAnswer)
+                          const cardError = consentErrorById[card.decisionTicketId]
+                          const statusBadge =
+                            card.status === "granted"
+                              ? { label: "Allowed", variant: "success" as const }
+                              : card.status === "declined"
+                                ? { label: "Declined", variant: "destructive" as const }
+                                : card.status === "expired"
+                                  ? { label: "Expired", variant: "secondary" as const }
+                                  : card.status === "cancelled"
+                                    ? { label: "Cancelled", variant: "secondary" as const }
+                                    : { label: "Action needed", variant: "warning" as const }
+
+                          return (
+                            <MessageScrollerItem
+                              key={`entry-consent-${card.decisionTicketId}`}
+                              messageId={`entry-consent-${card.decisionTicketId}`}
+                            >
+                              <Message align="start">
+                                <MessageAvatar className="size-8 bg-brand text-brand-foreground outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10">
+                                  <Logo className="size-3.5" />
+                                </MessageAvatar>
+                                <MessageContent className="gap-1.5">
+                                  <MessageHeader className="gap-2 px-0">
+                                    <span>Arbio</span>
+                                    <span className="font-mono text-[0.6875rem] text-faint tabular-nums">
+                                      {formatMessageTime(card.requestedAt)}
+                                    </span>
+                                  </MessageHeader>
+
+                                  <div
+                                    role="region"
+                                    aria-label="Technician visit permission request"
+                                    data-testid={`entry-consent-card-${card.decisionTicketId}`}
+                                    className="w-full max-w-md space-y-3 rounded-2xl border border-border bg-panel p-4 text-sm shadow-xs dark:border-white/10"
+                                  >
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <p className="text-sm font-semibold text-title">
+                                        Technician visit request
+                                      </p>
+                                      <Badge
+                                        variant={statusBadge.variant}
+                                        className="rounded-full text-[11px]"
+                                      >
+                                        {statusBadge.label}
+                                      </Badge>
+                                    </div>
+
+                                    <p className="leading-relaxed text-pretty text-foreground">
+                                      {card.question ||
+                                        "May our technician enter the apartment to complete this repair?"}
+                                    </p>
+
+                                    <dl className="grid grid-cols-1 gap-2 rounded-xl bg-background px-3 py-2.5 text-xs ring-1 ring-border/60 sm:grid-cols-2">
+                                      <div className="min-w-0">
+                                        <dt className="text-[11px] text-faint">Technician</dt>
+                                        <dd className="mt-0.5 truncate font-medium text-title">
+                                          {card.vendorName || "Assigned technician"}
+                                        </dd>
+                                      </div>
+                                      <div className="min-w-0">
+                                        <dt className="text-[11px] text-faint">Planned visit</dt>
+                                        <dd className="mt-0.5 font-medium text-title tabular-nums">
+                                          {formatFriendlyVisitAt(card.visitAt)}
+                                        </dd>
+                                      </div>
+                                    </dl>
+
+                                    {card.status === "pending" ? (
+                                      <div className="space-y-2 pt-0.5">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                          <Button
+                                            type="button"
+                                            variant="brand"
+                                            size="sm"
+                                            disabled={isBusy}
+                                            onClick={() => void handleEntryConsentAnswer(card, "yes")}
+                                            className="min-h-9 flex-1 justify-center gap-1.5"
+                                          >
+                                            <CheckIcon className="size-3.5 shrink-0" />
+                                            <span>
+                                              {submittingAnswer === "yes" ? "Allowing…" : "Allow"}
+                                            </span>
+                                          </Button>
+                                          <Button
+                                            type="button"
+                                            variant="outline"
+                                            size="sm"
+                                            disabled={isBusy}
+                                            onClick={() => void handleEntryConsentAnswer(card, "no")}
+                                            className="min-h-9 flex-1 justify-center gap-1.5"
+                                          >
+                                            <XIcon className="size-3.5 shrink-0" />
+                                            <span>
+                                              {submittingAnswer === "no" ? "Declining…" : "Decline"}
+                                            </span>
+                                          </Button>
+                                        </div>
+                                        {cardError && (
+                                          <p
+                                            role="alert"
+                                            className="rounded-lg bg-destructive-muted px-3 py-2 text-xs font-medium text-destructive"
+                                          >
+                                            {cardError}
+                                          </p>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <div
+                                        role="status"
+                                        className={cn(
+                                          "flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium",
+                                          card.status === "granted"
+                                            ? "bg-success-muted text-success"
+                                            : card.status === "declined"
+                                              ? "bg-destructive-muted text-destructive"
+                                              : "bg-background text-muted-foreground ring-1 ring-border/60"
+                                        )}
+                                      >
+                                        {card.status === "granted" ? (
+                                          <BadgeCheckIcon className="size-4 shrink-0" />
+                                        ) : (
+                                          <XIcon className="size-3.5 shrink-0" />
+                                        )}
+                                        <span>
+                                          {card.status === "granted"
+                                            ? `You allowed entry for ${card.vendorName || "the technician"}${card.answeredAt ? ` · ${formatMessageTime(card.answeredAt)}` : ""}`
+                                            : card.status === "declined"
+                                              ? `You declined entry${card.answeredAt ? ` · ${formatMessageTime(card.answeredAt)}` : ""}`
+                                              : card.status === "expired"
+                                                ? "This visit request expired"
+                                                : "This visit request was cancelled"}
+                                        </span>
+                                      </div>
+                                    )}
+                                  </div>
+                                </MessageContent>
+                              </Message>
+                            </MessageScrollerItem>
+                          )
+                        }
+
+                        const msg = item.msg
                         const isGuest = msg.isIncoming
                         const rawSender = msg.sentBy ?? host.shortHost
                         const isSafetyDesk = rawSender === "Arbio Safety Desk"

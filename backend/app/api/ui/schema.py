@@ -342,6 +342,17 @@ class CaseTask(CamelModel):
     assignee: str | None = None
     done: bool = False
     due_label: str = "Today"
+    ticket_type: str | None = None
+    owner_type: str | None = None
+    owner_ref: str | None = None
+    raw_status: str | None = None
+
+
+class ProofAttachment(CamelModel):
+    id: str
+    kind: Literal["image"] = "image"
+    filename: str
+    url: str
 
 
 class CaseTimelineItem(CamelModel):
@@ -350,6 +361,7 @@ class CaseTimelineItem(CamelModel):
     actor: str
     kind: Literal["system", "guest", "team", "device", "owner"] = "system"
     text: str
+    attachments: list[ProofAttachment] = Field(default_factory=list)
 
 
 class Hypothesis(CamelModel):
@@ -406,7 +418,33 @@ class GuestConsent(CamelModel):
     created_at: str = Field(default_factory=utc_now_iso)
 
 
+class GuestEntryConsent(CamelModel):
+    decision_ticket_id: int
+    reservation_resource_id: str
+    case_id: str
+    job_ticket_id: int
+    vendor_name: str | None
+    visit_at: str
+    question: str
+    status: Literal["pending", "granted", "declined", "expired", "cancelled"]
+    requested_at: str
+    answered_at: str | None
+    answer: Literal["yes", "no"] | None
+    updated_at: str
+    revision: int
+
+
 class FieldJob(CamelModel):
+    ticket_id: int
+    case_id: str | None
+    vendor_id: int | None
+    raw_status: str
+    proof_type: str | None
+    quote_required: bool = False
+    entry_required: bool = False
+    cost_estimate_eur: float | None = None
+    budget_ceiling_eur: float | None = None
+    proof_logs: list[CaseTimelineItem] = Field(default_factory=list)
     job_id: int
     purpose_key: str | None = None
     listing_external_id: str = ""
@@ -480,6 +518,8 @@ class SituationRecord(CamelModel):
 
 class OwnerApproval(CamelModel):
     id: str
+    owner_actor_sub: str
+    property_id: str | None
     owner_name: str
     owner_contact: str
     property_manager: str
@@ -492,6 +532,7 @@ class OwnerApproval(CamelModel):
     amount_eur: float
     budget_limit_eur: float
     summary: str
+    job_ticket_id: int | None = None
     quote_ref: str | None = None
     status: Literal["pending", "approved", "call_requested", "declined"] = "pending"
     created_at: str = Field(default_factory=utc_now_iso)
@@ -537,6 +578,7 @@ class BootstrapPayload(CamelModel):
     cases: list[CaseRecord]
     owner_approvals: list[OwnerApproval]
     owner_messages: list[OwnerMessage]
+    guest_entry_consents: list[GuestEntryConsent] = Field(default_factory=list)
     active_calls: list[CallSession] = Field(default_factory=list)
 
 

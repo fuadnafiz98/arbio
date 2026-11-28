@@ -19,7 +19,10 @@ import type {
   ChatMessage,
   Conversation,
   CopilotCard,
+  DevActorClaims,
+  DevPersona,
   FieldJob,
+  GuestEntryConsent,
   KnowledgeEntry,
   OpsEmail,
   OwnerApproval,
@@ -32,6 +35,7 @@ import type {
 } from "@/data/types"
 import {
   fetchBootstrap,
+  fetchSimPersonas,
   openEventStream,
   postAcceptVoiceSession,
   postAgentReply,
@@ -39,10 +43,18 @@ import {
   postCopilotDraft,
   postCreateVoiceSession,
   postDeclineVoiceSession,
+  postGuestEntryConsentDecision,
   postGuestMessage,
   postHandoffVoiceSession,
   postMarkConversationRead,
+  postPropertyConsentDecision,
   postRemoteUnlock,
+  postTicketDone,
+  postUploadPhoto,
+  postVendorAcceptTicket,
+  postVendorDoneTicket,
+  postVendorRequestEntry,
+  postVendorUpdateTicket,
   postVoiceNote,
   type AgentReplyResult,
   type CreateCallSessionResponse,
@@ -1060,6 +1072,8 @@ interface ArbioStoreValue {
   cases: CaseRecord[]
   ownerApprovals: OwnerApproval[]
   ownerMessages: OwnerMessage[]
+  guestEntryConsents: GuestEntryConsent[]
+  personas: DevPersona[]
   activeCalls: CallSession[]
   copilotCardsByConv: Record<string, CopilotCard>
   claimWarningsByConv: Record<string, string[]>
@@ -1114,8 +1128,10 @@ interface ArbioStoreValue {
     options?: {
       attachments?: CaseProofAttachment[]
       role?: "technician" | "cleaner" | "admin"
+      actorOverride?: DevActorClaims
+      onError?: (message: string) => void
     }
-  ) => void
+  ) => Promise<boolean>
   reassignCaseTeam: (caseId: string, team: TeamName) => void
   toggleCaseTask: (caseId: string, taskId: string) => void
   addCaseTask: (caseId: string, title: string, team: TeamName) => void
@@ -1127,13 +1143,61 @@ interface ArbioStoreValue {
   ) => void
   simulateNextEvent: (caseId: string) => void
   toggleJobChecklist: (jobId: number, index: number) => void
-  completeJob: (jobId: number, note?: string) => void
-  flagJobBlocker: (jobId: number, blocker: string) => void
+  refreshBootstrap: () => Promise<void>
+  acceptVendorJob: (
+    jobId: number,
+    actorOverride?: DevActorClaims,
+    options?: { onError?: (message: string) => void }
+  ) => Promise<boolean>
+  submitVendorEstimate: (
+    jobId: number,
+    payload: {
+      amountEur: number
+      scope: string
+      actorOverride?: DevActorClaims
+    }
+  ) => Promise<{ ok: boolean; status?: string; error?: string }>
+  requestVendorEntry: (
+    jobId: number,
+    actorOverride?: DevActorClaims,
+    options?: { onError?: (message: string) => void }
+  ) => Promise<boolean>
+  respondGuestEntryConsent: (
+    card: GuestEntryConsent,
+    answer: "yes" | "no"
+  ) => Promise<{ ok: boolean; card?: GuestEntryConsent; error?: string }>
+  completeHandoverTicket: (
+    ticketId: number,
+    note: string,
+    actorOverride?: DevActorClaims,
+    options?: { expectedOwnerRef?: string | null }
+  ) => Promise<{ ok: boolean; status?: string; error?: string }>
+  completeJob: (
+    jobId: number,
+    note?: string,
+    options?: {
+      files?: File[]
+      photoUrls?: string[]
+      actorOverride?: DevActorClaims
+      onResult?: (res: {
+        ok: boolean
+        status?: string
+        message?: string
+        missingProof?: boolean
+      }) => void
+    }
+  ) => Promise<boolean>
+  flagJobBlocker: (jobId: number, blocker: string, actorOverride?: DevActorClaims) => void
   respondOwnerApproval: (
     approvalId: string,
     decision: "approved" | "call_requested" | "declined",
-    note?: string
-  ) => void
+    note?: string,
+    options?: {
+      stepUpConfirmed?: boolean
+      actorOverride?: DevActorClaims
+      onError?: (message: string) => void
+    }
+  ) => Promise<boolean>
   sendOwnerMessage: (ownerName: string, body: string, sender: "owner" | "pm") => void
   triggerRemoteUnlock: (lockId: string) => { ok: boolean; message: string }
   triggerRemoteUnlockAsync: (
@@ -1313,6 +1377,8 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
   const [ownerMessages, setOwnerMessages] = React.useState<OwnerMessage[]>(() =>
     applyOwnerMessagesOverlay(INITIAL_OWNER_MESSAGES, loadOpsOverlay())
   )
+  const [guestEntryConsents, setGuestEntryConsents] = React.useState<GuestEntryConsent[]>([])
+  const [personas, setPersonas] = React.useState<DevPersona[]>([])
   const [readNotificationIds, setReadNotificationIds] = React.useState<string[]>(
     () => loadOpsOverlay().readNotificationIds ?? []
   )
@@ -1338,7 +1404,18 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
   const casesRef = React.useRef(cases)
   const jobsRef = React.useRef(jobs)
   const ownerApprovalsRef = React.useRef(ownerApprovals)
+  const guestEntryConsentsRef = React.useRef(guestEntryConsents)
+  const conversationsRef = React.useRef(conversations)
   const smartLocksRef = React.useRef(smartLocks)
+  const personasRef = React.useRef(personas)
+  const sseJobUpdatedAtRef = React.useRef<Record<string, number>>({})
+  const sseApprovalUpdatedAtRef = React.useRef<Record<string, number>>({})
+  const sseCaseUpdatedAtRef = React.useRef<Record<string, number>>({})
+  const sseEntryConsentUpdatedAtRef = React.useRef<Record<string, number>>({})
+  const sseConvUpdatedAtRef = React.useRef<Record<string, number>>({})
+  const inFlightCompleteJobIdsRef = React.useRef<Set<number>>(new Set())
+  const inFlightEntryConsentIdsRef = React.useRef<Set<number>>(new Set())
+  const inFlightHandoverTicketIdsRef = React.useRef<Set<number>>(new Set())
 
   React.useEffect(() => {
     backendConnectedRef.current = backendConnected
@@ -1353,21 +1430,82 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
     ownerApprovalsRef.current = ownerApprovals
   }, [ownerApprovals])
   React.useEffect(() => {
+    guestEntryConsentsRef.current = guestEntryConsents
+  }, [guestEntryConsents])
+  React.useEffect(() => {
+    conversationsRef.current = conversations
+  }, [conversations])
+  React.useEffect(() => {
     smartLocksRef.current = smartLocks
   }, [smartLocks])
+  React.useEffect(() => {
+    personasRef.current = personas
+  }, [personas])
+
+  const patchJobInStore = React.useCallback(
+    (jobIdOrTicketId: number, patch: Partial<FieldJob>) => {
+      setJobs((prev) => {
+        const next = prev.map((j) => {
+          if (j.jobId !== jobIdOrTicketId && j.ticketId !== jobIdOrTicketId) return j
+          const updated = { ...j, ...patch }
+          const key = String(updated.ticketId ?? updated.jobId)
+          sseJobUpdatedAtRef.current[key] = Date.now()
+          return updated
+        })
+        jobsRef.current = next
+        return next
+      })
+    },
+    []
+  )
+
+  const upsertGuestEntryConsent = React.useCallback((incoming: GuestEntryConsent) => {
+    if (!incoming || typeof incoming.decisionTicketId !== "number") return
+    const key = String(incoming.decisionTicketId)
+    sseEntryConsentUpdatedAtRef.current[key] = Date.now()
+    setGuestEntryConsents((prev) => {
+      const idx = prev.findIndex((c) => c.decisionTicketId === incoming.decisionTicketId)
+      let next: GuestEntryConsent[]
+      if (idx >= 0) {
+        const existing = prev[idx]!
+        const existingRev = existing.revision ?? (existing.status === "pending" ? 1 : 2)
+        const incomingRev = incoming.revision ?? (incoming.status === "pending" ? 1 : 2)
+        if (incomingRev < existingRev) {
+          return prev
+        }
+        if (
+          incomingRev === existingRev &&
+          existing.updatedAt &&
+          incoming.updatedAt &&
+          incoming.updatedAt < existing.updatedAt
+        ) {
+          return prev
+        }
+        next = prev.map((c, i) => (i === idx ? { ...c, ...incoming } : c))
+      } else {
+        next = [...prev, incoming]
+      }
+      guestEntryConsentsRef.current = next
+      return next
+    })
+  }, [])
 
   const upsertMessageIntoConversations = React.useCallback(
     (msg: ChatMessage, fallbackRsvId?: string) => {
       const targetConvId = msg.conversationId
       const targetRsvId = msg.reservationResourceId ?? fallbackRsvId
+      const nowMs = Date.now()
+      if (targetConvId) sseConvUpdatedAtRef.current[targetConvId] = nowMs
+      if (targetRsvId) sseConvUpdatedAtRef.current[`rsv:${targetRsvId}`] = nowMs
       setConversations((prev) => {
         const matched = prev.some(
           (c) =>
             (targetConvId && c.id === targetConvId) ||
             (targetRsvId && c.reservationResourceId === targetRsvId)
         )
+        let next: Conversation[]
         if (!matched && targetRsvId) {
-          return [
+          next = [
             {
               id: targetConvId ?? `conv-${targetRsvId}`,
               reservationResourceId: targetRsvId,
@@ -1379,19 +1517,23 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
             },
             ...prev,
           ]
+        } else {
+          next = prev.map((c) => {
+            const isMatch =
+              (targetConvId && c.id === targetConvId) ||
+              (targetRsvId && c.reservationResourceId === targetRsvId)
+            if (!isMatch) return c
+            sseConvUpdatedAtRef.current[c.id] = nowMs
+            return {
+              ...c,
+              latestActivityAt: msg.sentAt || c.latestActivityAt,
+              hasUnreadMessages: msg.isIncoming ? true : c.hasUnreadMessages,
+              messages: mergeMessageUnique(c.messages, msg),
+            }
+          })
         }
-        return prev.map((c) => {
-          const isMatch =
-            (targetConvId && c.id === targetConvId) ||
-            (targetRsvId && c.reservationResourceId === targetRsvId)
-          if (!isMatch) return c
-          return {
-            ...c,
-            latestActivityAt: msg.sentAt || c.latestActivityAt,
-            hasUnreadMessages: msg.isIncoming ? true : c.hasUnreadMessages,
-            messages: mergeMessageUnique(c.messages, msg),
-          }
-        })
+        conversationsRef.current = next
+        return next
       })
     },
     []
@@ -1451,7 +1593,177 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
 
   const [sseReconnectNonce, setSseReconnectNonce] = React.useState(0)
 
-  // 1. Hydrate from live FastAPI backend (/api/v1/bootstrap) with auto-retry if backend restarts
+  const applyServerBootstrap = React.useCallback(
+    (data: Awaited<ReturnType<typeof fetchBootstrap>>, requestedAtMs: number) => {
+      const overlay = loadOpsOverlay()
+      if (data.snapshotAt) setSnapshotAt(data.snapshotAt)
+      if (Array.isArray(data.units) && data.units.length > 0) setUnits(data.units)
+      if (Array.isArray(data.smartLocks)) {
+        // Preserve unrelated local-only smart-lock overlay edits
+        const mergedLocks = applyLocksOverlay(data.smartLocks, overlay)
+        smartLocksRef.current = mergedLocks
+        setSmartLocks(mergedLocks)
+      }
+      if (Array.isArray(data.accessCodes)) setAccessCodes(data.accessCodes)
+      if (Array.isArray(data.reservations) && data.reservations.length > 0) {
+        setReservations(data.reservations)
+      }
+      if (Array.isArray(data.conversations)) {
+        const currentByKey = new Map<string, Conversation>()
+        for (const existing of conversationsRef.current) {
+          currentByKey.set(existing.id, existing)
+          if (existing.reservationResourceId) {
+            currentByKey.set(`rsv:${existing.reservationResourceId}`, existing)
+          }
+        }
+        const mergedConvs = data.conversations.map((serverConv) => {
+          const existing =
+            currentByKey.get(serverConv.id) ??
+            (serverConv.reservationResourceId
+              ? currentByKey.get(`rsv:${serverConv.reservationResourceId}`)
+              : undefined)
+          const sseAt = Math.max(
+            sseConvUpdatedAtRef.current[serverConv.id] ?? 0,
+            serverConv.reservationResourceId
+              ? (sseConvUpdatedAtRef.current[`rsv:${serverConv.reservationResourceId}`] ?? 0)
+              : 0
+          )
+          if (!existing || sseAt <= requestedAtMs) {
+            return serverConv
+          }
+          // Preserve any fresher SSE/optimistic messages that arrived while bootstrap was in flight
+          let messages = [...serverConv.messages]
+          for (const localMsg of existing.messages) {
+            if (!messages.some((m) => m.id === localMsg.id)) {
+              messages = mergeMessageUnique(messages, localMsg)
+            }
+          }
+          return {
+            ...serverConv,
+            messages,
+            latestActivityAt:
+              existing.latestActivityAt > serverConv.latestActivityAt
+                ? existing.latestActivityAt
+                : serverConv.latestActivityAt,
+          }
+        })
+        conversationsRef.current = mergedConvs
+        setConversations(mergedConvs)
+      }
+      if (Array.isArray(data.jobs)) {
+        const hydratedJobs = enrichJobs(data.jobs)
+        const currentByKey = new Map<string, FieldJob>()
+        for (const existing of jobsRef.current) {
+          currentByKey.set(String(existing.ticketId ?? existing.jobId), existing)
+        }
+        const mergedJobs = hydratedJobs.map((serverJob) => {
+          const key = String(serverJob.ticketId ?? serverJob.jobId)
+          const sseAt = sseJobUpdatedAtRef.current[key] ?? 0
+          const fresher = sseAt > requestedAtMs ? currentByKey.get(key) : undefined
+          return fresher ?? serverJob
+        })
+        const seenKeys = new Set(mergedJobs.map((j) => String(j.ticketId ?? j.jobId)))
+        for (const [key, existing] of currentByKey.entries()) {
+          if (!seenKeys.has(key) && (sseJobUpdatedAtRef.current[key] ?? 0) > requestedAtMs) {
+            mergedJobs.unshift(existing)
+          }
+        }
+        jobsRef.current = mergedJobs
+        setJobs(mergedJobs)
+      }
+      if (Array.isArray(data.knowledge)) setKnowledge(data.knowledge)
+      if (Array.isArray(data.people)) setPeople(data.people)
+      if (Array.isArray(data.emails)) setEmails(data.emails)
+      if (Array.isArray(data.situations)) setSituations(data.situations)
+      if (Array.isArray(data.cases)) {
+        const currentById = new Map(casesRef.current.map((c) => [c.id, c]))
+        const mergedCases = data.cases.map((serverCase) => {
+          const sseAt = sseCaseUpdatedAtRef.current[serverCase.id] ?? 0
+          const fresher = sseAt > requestedAtMs ? currentById.get(serverCase.id) : undefined
+          return fresher ?? serverCase
+        })
+        const seenCaseIds = new Set(mergedCases.map((c) => c.id))
+        for (const [id, existing] of currentById.entries()) {
+          if (!seenCaseIds.has(id) && (sseCaseUpdatedAtRef.current[id] ?? 0) > requestedAtMs) {
+            mergedCases.unshift(existing)
+          }
+        }
+        casesRef.current = mergedCases
+        setCases(mergedCases)
+      }
+      if (Array.isArray(data.ownerApprovals)) {
+        const currentById = new Map(ownerApprovalsRef.current.map((a) => [a.id, a]))
+        const mergedApprovals = data.ownerApprovals.map((serverApproval) => {
+          const sseAt = sseApprovalUpdatedAtRef.current[serverApproval.id] ?? 0
+          const fresher = sseAt > requestedAtMs ? currentById.get(serverApproval.id) : undefined
+          return fresher ?? serverApproval
+        })
+        const seenApprovalIds = new Set(mergedApprovals.map((a) => a.id))
+        for (const [id, existing] of currentById.entries()) {
+          if (!seenApprovalIds.has(id) && (sseApprovalUpdatedAtRef.current[id] ?? 0) > requestedAtMs) {
+            mergedApprovals.unshift(existing)
+          }
+        }
+        ownerApprovalsRef.current = mergedApprovals
+        setOwnerApprovals(mergedApprovals)
+      }
+      if (Array.isArray(data.ownerMessages)) {
+        // Preserve unrelated local-only owner-message overlay edits
+        setOwnerMessages(applyOwnerMessagesOverlay(data.ownerMessages, overlay))
+      }
+      if (Array.isArray(data.guestEntryConsents)) {
+        const currentById = new Map(
+          guestEntryConsentsRef.current.map((c) => [c.decisionTicketId, c])
+        )
+        const mergedConsents = data.guestEntryConsents.map((serverCard) => {
+          const key = String(serverCard.decisionTicketId)
+          const existing = currentById.get(serverCard.decisionTicketId)
+          const sseAt = sseEntryConsentUpdatedAtRef.current[key] ?? 0
+          if (!existing) return serverCard
+          const existingRev = existing.revision ?? (existing.status === "pending" ? 1 : 2)
+          const serverRev = serverCard.revision ?? (serverCard.status === "pending" ? 1 : 2)
+          if (sseAt > requestedAtMs && existingRev >= serverRev) {
+            return existing
+          }
+          if (existingRev > serverRev) {
+            return existing
+          }
+          return serverCard
+        })
+        const seenIds = new Set(mergedConsents.map((c) => c.decisionTicketId))
+        for (const [id, existing] of currentById.entries()) {
+          if (!seenIds.has(id) && (sseEntryConsentUpdatedAtRef.current[String(id)] ?? 0) > requestedAtMs) {
+            mergedConsents.push(existing)
+          }
+        }
+        guestEntryConsentsRef.current = mergedConsents
+        setGuestEntryConsents(mergedConsents)
+      }
+      if (Array.isArray(data.activeCalls)) setActiveCalls(data.activeCalls)
+    },
+    []
+  )
+
+  const refreshBootstrap = React.useCallback(async () => {
+    const requestedAtMs = Date.now()
+    try {
+      const [data, fetchedPersonas] = await Promise.all([
+        fetchBootstrap(),
+        fetchSimPersonas().catch(() => personasRef.current),
+      ])
+      applyServerBootstrap(data, requestedAtMs)
+      if (fetchedPersonas.length > 0) {
+        personasRef.current = fetchedPersonas
+        setPersonas(fetchedPersonas)
+      }
+      backendConnectedRef.current = true
+      setBackendConnected(true)
+    } catch {
+      // Leave current state intact on transient refresh failure
+    }
+  }, [applyServerBootstrap])
+
+  // 1. Hydrate from live FastAPI backend (/api/v1/bootstrap + /api/v1/sim/personas) with auto-retry
   React.useEffect(() => {
     let cancelled = false
     let activeController: AbortController | null = null
@@ -1462,46 +1774,19 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       activeController?.abort()
       const controller = new AbortController()
       activeController = controller
+      const requestedAtMs = Date.now()
 
-      fetchBootstrap(controller.signal)
-        .then((data) => {
+      Promise.all([
+        fetchBootstrap(controller.signal),
+        fetchSimPersonas(controller.signal).catch(() => [] as DevPersona[]),
+      ])
+        .then(([data, fetchedPersonas]) => {
           if (cancelled) return
-          const overlay = loadOpsOverlay()
-          if (data.snapshotAt) setSnapshotAt(data.snapshotAt)
-          if (Array.isArray(data.units) && data.units.length > 0) setUnits(data.units)
-          if (Array.isArray(data.smartLocks)) {
-            const mergedLocks = applyLocksOverlay(data.smartLocks, overlay)
-            smartLocksRef.current = mergedLocks
-            setSmartLocks(mergedLocks)
+          applyServerBootstrap(data, requestedAtMs)
+          if (fetchedPersonas.length > 0) {
+            personasRef.current = fetchedPersonas
+            setPersonas(fetchedPersonas)
           }
-          if (Array.isArray(data.accessCodes)) setAccessCodes(data.accessCodes)
-          if (Array.isArray(data.reservations) && data.reservations.length > 0) {
-            setReservations(data.reservations)
-          }
-          if (Array.isArray(data.conversations)) setConversations(data.conversations)
-          if (Array.isArray(data.jobs)) {
-            const mergedJobs = applyJobsOverlay(enrichJobs(data.jobs), overlay)
-            jobsRef.current = mergedJobs
-            setJobs(mergedJobs)
-          }
-          if (Array.isArray(data.knowledge)) setKnowledge(data.knowledge)
-          if (Array.isArray(data.people)) setPeople(data.people)
-          if (Array.isArray(data.emails)) setEmails(data.emails)
-          if (Array.isArray(data.situations)) setSituations(data.situations)
-          if (Array.isArray(data.cases) && data.cases.length > 0) {
-            const mergedCases = applyCasesOverlay(data.cases, overlay)
-            casesRef.current = mergedCases
-            setCases(mergedCases)
-          }
-          if (Array.isArray(data.ownerApprovals)) {
-            const mergedApprovals = applyApprovalsOverlay(data.ownerApprovals, overlay)
-            ownerApprovalsRef.current = mergedApprovals
-            setOwnerApprovals(mergedApprovals)
-          }
-          if (Array.isArray(data.ownerMessages)) {
-            setOwnerMessages(applyOwnerMessagesOverlay(data.ownerMessages, overlay))
-          }
-          if (Array.isArray(data.activeCalls)) setActiveCalls(data.activeCalls)
           const wasOffline = !backendConnectedRef.current
           backendConnectedRef.current = true
           setBackendConnected(true)
@@ -1531,7 +1816,7 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       window.removeEventListener("online", handleReconnectHint)
       window.removeEventListener("focus", handleReconnectHint)
     }
-  }, [])
+  }, [applyServerBootstrap])
 
   // 2. Live SSE EventSource bus (/api/v1/stream)
   React.useEffect(() => {
@@ -1571,13 +1856,19 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
           id?: string
           reservationResourceId?: string
         }
-        setConversations((prev) =>
-          prev.map((c) => {
+        const nowMs = Date.now()
+        if (conv.id) sseConvUpdatedAtRef.current[conv.id] = nowMs
+        if (conv.reservationResourceId) {
+          sseConvUpdatedAtRef.current[`rsv:${conv.reservationResourceId}`] = nowMs
+        }
+        setConversations((prev) => {
+          const next = prev.map((c) => {
             const isMatch =
               (conv.id && c.id === conv.id) ||
               (conv.reservationResourceId &&
                 c.reservationResourceId === conv.reservationResourceId)
             if (!isMatch) return c
+            sseConvUpdatedAtRef.current[c.id] = nowMs
             return {
               ...c,
               ...conv,
@@ -1587,16 +1878,97 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
                   : c.messages,
             }
           })
-        )
+          conversationsRef.current = next
+          return next
+        })
       } catch {
         // Ignore
+      }
+    })
+
+    es.addEventListener("guest.entry_consent.updated", (ev) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent<string>).data) as
+          | GuestEntryConsent
+          | { card?: GuestEntryConsent }
+        const card =
+          parsed && typeof parsed === "object" && "decisionTicketId" in parsed
+            ? (parsed as GuestEntryConsent)
+            : parsed && typeof parsed === "object" && "card" in parsed && parsed.card
+              ? parsed.card
+              : null
+        if (card && typeof card.decisionTicketId === "number") {
+          upsertGuestEntryConsent(card)
+        }
+      } catch {
+        // Ignore malformed SSE payload
       }
     })
 
     es.addEventListener("case.updated", (ev) => {
       try {
         const updated = JSON.parse((ev as MessageEvent<string>).data) as CaseRecord
-        if (updated?.id) upsertCaseRecord(updated)
+        if (updated?.id) {
+          sseCaseUpdatedAtRef.current[updated.id] = Date.now()
+          upsertCaseRecord(updated)
+        }
+      } catch {
+        // Ignore
+      }
+    })
+
+    es.addEventListener("job.updated", (ev) => {
+      try {
+        const updated = JSON.parse((ev as MessageEvent<string>).data) as FieldJob
+        if (!updated || (typeof updated.jobId !== "number" && typeof updated.ticketId !== "number")) {
+          return
+        }
+        const enriched = enrichJobs([updated])[0]!
+        const key = String(enriched.ticketId ?? enriched.jobId)
+        sseJobUpdatedAtRef.current[key] = Date.now()
+        setJobs((prev) => {
+          const idx = prev.findIndex((j) =>
+            enriched.ticketId != null && j.ticketId != null
+              ? j.ticketId === enriched.ticketId
+              : j.jobId === enriched.jobId
+          )
+          const next =
+            idx >= 0
+              ? prev.map((j, i) =>
+                  i === idx
+                    ? {
+                        ...j,
+                        ...enriched,
+                        proofLogs:
+                          Array.isArray(enriched.proofLogs) && enriched.proofLogs.length > 0
+                            ? enriched.proofLogs
+                            : j.proofLogs,
+                      }
+                    : j
+                )
+              : [enriched, ...prev]
+          jobsRef.current = next
+          return next
+        })
+      } catch {
+        // Ignore
+      }
+    })
+
+    es.addEventListener("approval.updated", (ev) => {
+      try {
+        const updated = JSON.parse((ev as MessageEvent<string>).data) as OwnerApproval
+        if (!updated?.id) return
+        sseApprovalUpdatedAtRef.current[updated.id] = Date.now()
+        setOwnerApprovals((prev) => {
+          const idx = prev.findIndex((a) => a.id === updated.id)
+          const next =
+            idx >= 0
+              ? prev.map((a, i) => (i === idx ? { ...a, ...updated } : a))
+              : [updated, ...prev]
+          ownerApprovalsRef.current = next
+          return next
+        })
       } catch {
         // Ignore
       }
@@ -1862,7 +2234,13 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
     return () => {
       es?.close()
     }
-  }, [sseReconnectNonce, upsertCaseRecord, upsertCallSession, upsertMessageIntoConversations])
+  }, [
+    sseReconnectNonce,
+    upsertCaseRecord,
+    upsertCallSession,
+    upsertGuestEntryConsent,
+    upsertMessageIntoConversations,
+  ])
 
   const sendGuestMessage = React.useCallback(
     async (reservationId: string, body: string, files?: File[]): Promise<GuestMessageResponse | null> => {
@@ -2124,7 +2502,7 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       } catch (err) {
         const msg = err instanceof Error ? err.message : "Unable to send voice note."
         const isNetworkError =
-          /failed to fetch|networkerror|load failed|econnrefused|502|503|504/i.test(msg)
+          /failed to fetch|networkerror|load failed|econnrefused|502|504/i.test(msg)
         if (isNetworkError) {
           backendConnectedRef.current = false
           setBackendConnected(false)
@@ -2507,6 +2885,14 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
 
   const toggleCaseTask = React.useCallback(
     (caseId: string, taskId: string) => {
+      if (backendConnectedRef.current && /^\d+$/.test(taskId)) {
+        toast.add({
+          title: "Managed by server ticket",
+          description: `Complete ticket #${taskId} using the Staff Handover action so server status stays authoritative.`,
+          type: "warning",
+        })
+        return
+      }
       applyCaseTransform(caseId, (cs) => ({
         ...cs,
         tasks: cs.tasks.map((t) => (t.id === taskId ? { ...t, done: !t.done } : t)),
@@ -2617,19 +3003,115 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
     [applyCaseTransform]
   )
 
+  const resolveOwnerActor = React.useCallback(
+    (approval: OwnerApproval, actorOverride?: DevActorClaims): DevActorClaims | null => {
+      if (actorOverride?.role === "property_manager") return actorOverride
+      const pmPersonas = personasRef.current.filter((p) => p.claims.role === "property_manager")
+      const bySub = approval.ownerActorSub
+        ? pmPersonas.find((p) => p.claims.sub === approval.ownerActorSub)
+        : undefined
+      if (bySub) return bySub.claims
+      const byProp = approval.propertyId
+        ? pmPersonas.find((p) => p.claims.property_ids?.includes(approval.propertyId!))
+        : undefined
+      if (byProp) return byProp.claims
+      const byName = pmPersonas.find((p) => p.claims.name === approval.ownerName)
+      return byName?.claims ?? null
+    },
+    []
+  )
+
+  const resolveVendorActor = React.useCallback(
+    (job: FieldJob, actorOverride?: DevActorClaims): DevActorClaims | null => {
+      // For live backend jobs, strictly require the explicitly selected on-screen vendor actor
+      if (actorOverride?.role !== "vendor") {
+        return null
+      }
+      if (job.vendorId != null && actorOverride.vendor_id !== job.vendorId) {
+        return null
+      }
+      return actorOverride
+    },
+    []
+  )
+
+  const findJobByKey = React.useCallback((jobIdOrTicketId: number): FieldJob | undefined => {
+    return (
+      jobsRef.current.find((j) => j.jobId === jobIdOrTicketId) ??
+      jobsRef.current.find((j) => j.ticketId === jobIdOrTicketId)
+    )
+  }, [])
+
   const addJobComment = React.useCallback(
-    (
+    async (
       jobId: number,
       body: string,
       author = "Field Partner",
       options?: {
         attachments?: CaseProofAttachment[]
         role?: "technician" | "cleaner" | "admin"
+        actorOverride?: DevActorClaims
+        onError?: (message: string) => void
       }
-    ) => {
+    ): Promise<boolean> => {
       const trimmed = body.trim()
       const attachments = options?.attachments ?? []
-      if (!trimmed && attachments.length === 0) return
+      if (!trimmed && attachments.length === 0) return false
+
+      const targetJob = findJobByKey(jobId)
+      if (backendConnectedRef.current && targetJob?.ticketId != null) {
+        const actor = resolveVendorActor(targetJob, options?.actorOverride)
+        if (!actor) {
+          const msg = `Ticket #${targetJob.ticketId} belongs to vendor #${targetJob.vendorId ?? "unknown"}. Select the assigned vendor persona first.`
+          options?.onError?.(msg)
+          toast.add({
+            title: "Select the assigned vendor persona",
+            description: msg,
+            type: "warning",
+          })
+          return false
+        }
+        try {
+          if (targetJob.rawStatus === "offered") {
+            await postVendorAcceptTicket(targetJob.ticketId, actor, {})
+            patchJobInStore(targetJob.jobId, {
+              rawStatus: "accepted",
+              status: "in_progress",
+              statusName: "In progress",
+            })
+          }
+          const uploadedUrls: string[] = []
+          for (const att of attachments) {
+            if (att.file && att.kind === "image") {
+              const uploaded = await postUploadPhoto(att.file, actor)
+              uploadedUrls.push(uploaded.url)
+            } else if (att.url.startsWith("/api/v1/uploads/")) {
+              uploadedUrls.push(att.url)
+            }
+          }
+          await postVendorUpdateTicket(targetJob.ticketId, actor, {
+            note: trimmed || undefined,
+            photos: uploadedUrls,
+          })
+          await refreshBootstrap()
+          toast.add({
+            title: uploadedUrls.length > 0 ? "Proof uploaded to ticket" : "Update posted to ticket",
+            description: `Saved to backend ticket #${targetJob.ticketId}.`,
+            type: "success",
+          })
+          return true
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "Backend rejected ticket update."
+          options?.onError?.(msg)
+          toast.add({
+            title: "Could not save vendor update",
+            description: msg,
+            type: "error",
+          })
+          return false
+        }
+      }
+
       const entry = {
         id: `tl-job-cmt-${Date.now()}`,
         at: "Just now",
@@ -2641,7 +3123,6 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
         role: options?.role,
         attachments: attachments.length > 0 ? attachments : undefined,
       }
-      const targetJob = jobsRef.current.find((j) => j.jobId === jobId)
       const nextJobs = jobsRef.current.map((j) =>
         j.jobId === jobId ? { ...j, proofLogs: [...(j.proofLogs ?? []), entry] } : j
       )
@@ -2654,7 +3135,6 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
           jobsById: { ...(ov.jobsById ?? {}), [String(jobId)]: updated },
         }))
       }
-      // Also sync to any open linked case for the same unit so Admins immediately see vendor proof!
       if (targetJob) {
         const linkedCase = casesRef.current.find(
           (cs) => cs.status !== "resolved" && cs.unitResourceIds.includes(targetJob.unitResourceId)
@@ -2668,11 +3148,12 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       }
       toast.add({
         title: attachments.length > 0 ? "Proof logged to job" : "Note posted",
-        description: `Job #${jobId} updated and synced to Operations.`,
+        description: `Job #${jobId} updated locally (offline mode).`,
         type: "success",
       })
+      return true
     },
-    [applyCaseTransform]
+    [applyCaseTransform, findJobByKey, patchJobInStore, refreshBootstrap, resolveVendorActor]
   )
 
   const simulateNextEvent = React.useCallback(
@@ -2806,10 +3287,473 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
     }
   }, [])
 
+  const acceptVendorJob = React.useCallback(
+    async (
+      jobId: number,
+      actorOverride?: DevActorClaims,
+      options?: { onError?: (message: string) => void }
+    ): Promise<boolean> => {
+      const targetJob = findJobByKey(jobId)
+      if (!targetJob) return false
+      if (!backendConnectedRef.current || targetJob.ticketId == null) {
+        const msg = `Job #${jobId} has no server ticketId to accept.`
+        options?.onError?.(msg)
+        toast.add({
+          title: "Backend ticket ID missing",
+          description: msg,
+          type: "warning",
+        })
+        return false
+      }
+      const actor = resolveVendorActor(targetJob, actorOverride)
+      if (!actor) {
+        const msg = `Ticket #${targetJob.ticketId} requires vendor #${targetJob.vendorId ?? "assigned"}.`
+        options?.onError?.(msg)
+        toast.add({
+          title: "Select the assigned vendor persona",
+          description: msg,
+          type: "warning",
+        })
+        return false
+      }
+      try {
+        const res = await postVendorAcceptTicket(targetJob.ticketId, actor, {})
+        const nextRawStatus = typeof res.status === "string" ? res.status : "accepted"
+        patchJobInStore(targetJob.jobId, {
+          rawStatus: nextRawStatus,
+          status: nextRawStatus === "accepted" ? "in_progress" : targetJob.status,
+          statusName: nextRawStatus === "accepted" ? "In progress" : targetJob.statusName,
+          assignees:
+            targetJob.assignees.length > 0
+              ? targetJob.assignees
+              : actor.name
+                ? [actor.name]
+                : targetJob.assignees,
+        })
+        void refreshBootstrap()
+        toast.add({
+          title: `Ticket #${targetJob.ticketId} accepted`,
+          description: `Accepted as ${actor.name ?? actor.sub}.`,
+          type: "success",
+        })
+        return true
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Backend rejected ticket accept."
+        options?.onError?.(msg)
+        toast.add({
+          title: "Accept ticket failed",
+          description: msg,
+          type: "error",
+        })
+        return false
+      }
+    },
+    [findJobByKey, patchJobInStore, refreshBootstrap, resolveVendorActor]
+  )
+
+  const submitVendorEstimate = React.useCallback(
+    async (
+      jobId: number,
+      payload: {
+        amountEur: number
+        scope: string
+        actorOverride?: DevActorClaims
+      }
+    ): Promise<{ ok: boolean; status?: string; error?: string }> => {
+      const targetJob = findJobByKey(jobId)
+      if (!targetJob || targetJob.ticketId == null) {
+        return { ok: false, error: "This job does not have a live backend ticket." }
+      }
+      if (!Number.isFinite(payload.amountEur) || payload.amountEur < 0) {
+        return { ok: false, error: "Enter a valid non-negative estimate amount." }
+      }
+      const trimmedScope = payload.scope.trim()
+      if (!trimmedScope) {
+        return { ok: false, error: "Describe the repair work covered by this estimate." }
+      }
+      const actor = resolveVendorActor(targetJob, payload.actorOverride)
+      if (!actor) {
+        const msg = `Ticket #${targetJob.ticketId} belongs to vendor #${targetJob.vendorId ?? "assigned"}. Switch the vendor selector first.`
+        return { ok: false, error: msg }
+      }
+      try {
+        const res = await postVendorUpdateTicket(targetJob.ticketId, actor, {
+          cost_estimate_eur: payload.amountEur,
+          note: trimmedScope,
+        })
+        const nextRawStatus = typeof res.status === "string" ? res.status : targetJob.rawStatus
+        const nextEstimate =
+          typeof res.cost_estimate_eur === "number" ? res.cost_estimate_eur : payload.amountEur
+        const nextCeiling =
+          typeof res.budget_ceiling_eur === "number"
+            ? res.budget_ceiling_eur
+            : targetJob.budgetCeilingEur
+        patchJobInStore(targetJob.jobId, {
+          rawStatus: nextRawStatus,
+          costEstimateEur: nextEstimate,
+          budgetCeilingEur: nextCeiling,
+          status:
+            nextRawStatus === "on_hold"
+              ? "on_hold"
+              : nextRawStatus === "accepted"
+                ? "in_progress"
+                : targetJob.status,
+          statusName:
+            nextRawStatus === "on_hold"
+              ? "On hold"
+              : nextRawStatus === "accepted"
+                ? "In progress"
+                : targetJob.statusName,
+        })
+        void refreshBootstrap()
+        window.setTimeout(() => {
+          void refreshBootstrap()
+        }, 1200)
+        toast.add({
+          title: `Estimate €${nextEstimate.toLocaleString("de-DE")} sent`,
+          description:
+            nextRawStatus === "on_hold"
+              ? `Ticket #${targetJob.ticketId} is waiting for owner approval.`
+              : `Estimate recorded on Ticket #${targetJob.ticketId}.`,
+          type: "success",
+        })
+        return { ok: true, status: nextRawStatus }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Could not send the estimate."
+        toast.add({
+          title: "Estimate submission failed",
+          description: msg,
+          type: "error",
+        })
+        return { ok: false, error: msg }
+      }
+    },
+    [findJobByKey, patchJobInStore, refreshBootstrap, resolveVendorActor]
+  )
+
+  const requestVendorEntry = React.useCallback(
+    async (
+      jobId: number,
+      actorOverride?: DevActorClaims,
+      options?: { onError?: (message: string) => void }
+    ): Promise<boolean> => {
+      const targetJob = findJobByKey(jobId)
+      if (!targetJob) return false
+      if (!backendConnectedRef.current || targetJob.ticketId == null) {
+        const msg = `Job #${jobId} has no server ticketId to request guest entry.`
+        options?.onError?.(msg)
+        toast.add({
+          title: "Backend ticket ID missing",
+          description: msg,
+          type: "warning",
+        })
+        return false
+      }
+      const actor = resolveVendorActor(targetJob, actorOverride)
+      if (!actor) {
+        const assignedLabel =
+          targetJob.assignees[0] ??
+          (targetJob.vendorId != null ? `vendor #${targetJob.vendorId}` : "assigned vendor")
+        const msg = `Ticket #${targetJob.ticketId} is assigned to ${assignedLabel}.`
+        options?.onError?.(msg)
+        toast.add({
+          title: "Select the assigned vendor persona",
+          description: msg,
+          type: "warning",
+        })
+        return false
+      }
+      try {
+        await postVendorRequestEntry(targetJob.ticketId, actor)
+        void refreshBootstrap()
+        window.setTimeout(() => {
+          void refreshBootstrap()
+        }, 1200)
+        toast.add({
+          title: `Guest entry requested for Ticket #${targetJob.ticketId}`,
+          description: "The guest can now allow or decline entry directly in their chat.",
+          type: "success",
+        })
+        return true
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Backend rejected entry request."
+        options?.onError?.(msg)
+        toast.add({
+          title: "Could not request guest entry",
+          description: msg,
+          type: "error",
+        })
+        return false
+      }
+    },
+    [findJobByKey, refreshBootstrap, resolveVendorActor]
+  )
+
+  const respondGuestEntryConsent = React.useCallback(
+    async (
+      card: GuestEntryConsent,
+      answer: "yes" | "no"
+    ): Promise<{ ok: boolean; card?: GuestEntryConsent; error?: string }> => {
+      if (inFlightEntryConsentIdsRef.current.has(card.decisionTicketId)) {
+        return { ok: false, error: "Response already being saved…" }
+      }
+      if (!backendConnectedRef.current) {
+        const updated: GuestEntryConsent = {
+          ...card,
+          status: answer === "yes" ? "granted" : "declined",
+          answer,
+          answeredAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          revision: (card.revision ?? 1) + 1,
+        }
+        upsertGuestEntryConsent(updated)
+        return { ok: true, card: updated }
+      }
+      inFlightEntryConsentIdsRef.current.add(card.decisionTicketId)
+      try {
+        const updated = await postGuestEntryConsentDecision(card.caseId, card.decisionTicketId, {
+          reservationResourceId: card.reservationResourceId,
+          answer,
+        })
+        upsertGuestEntryConsent(updated)
+        if (updated.status === "granted" && updated.jobTicketId != null) {
+          patchJobInStore(updated.jobTicketId, { entryRequired: false })
+        }
+        void refreshBootstrap()
+        window.setTimeout(() => {
+          void refreshBootstrap()
+        }, 1200)
+        toast.add({
+          title: updated.status === "granted" ? "Entry allowed" : "Entry declined",
+          description:
+            updated.status === "granted"
+              ? `${updated.vendorName || "The technician"} has been notified that entry is approved.`
+              : `We let our team know not to enter without a new arrangement.`,
+          type: updated.status === "granted" ? "success" : "warning",
+        })
+        return { ok: true, card: updated }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Could not save your response. Please try again."
+        toast.add({
+          title: "Could not save response",
+          description: msg,
+          type: "error",
+        })
+        return { ok: false, error: msg }
+      } finally {
+        inFlightEntryConsentIdsRef.current.delete(card.decisionTicketId)
+      }
+    },
+    [patchJobInStore, refreshBootstrap, upsertGuestEntryConsent]
+  )
+
   const completeJob = React.useCallback(
-    (jobId: number, note?: string) => {
+    async (
+      jobId: number,
+      note?: string,
+      options?: {
+        files?: File[]
+        photoUrls?: string[]
+        actorOverride?: DevActorClaims
+        onResult?: (res: {
+          ok: boolean
+          status?: string
+          message?: string
+          missingProof?: boolean
+        }) => void
+      }
+    ): Promise<boolean> => {
+      if (inFlightCompleteJobIdsRef.current.has(jobId)) {
+        return false
+      }
+      const targetJob = findJobByKey(jobId)
+      if (backendConnectedRef.current && targetJob?.ticketId != null) {
+        const actor = resolveVendorActor(targetJob, options?.actorOverride)
+        if (!actor) {
+          const assignedLabel =
+            targetJob.assignees[0] ??
+            (targetJob.vendorId != null ? `vendor #${targetJob.vendorId}` : "assigned vendor")
+          const msg = `Ticket #${targetJob.ticketId} is assigned to ${assignedLabel}. Switch the vendor selector to act on it.`
+          options?.onResult?.({ ok: false, message: msg })
+          toast.add({
+            title: "Select the assigned vendor persona",
+            description: msg,
+            type: "warning",
+          })
+          return false
+        }
+        if (targetJob.rawStatus === "cancelled") {
+          const msg = "Paid work was cancelled and cannot be marked complete."
+          options?.onResult?.({ ok: false, status: "cancelled", message: msg })
+          toast.add({
+            title: `Ticket #${targetJob.ticketId} is cancelled`,
+            description: msg,
+            type: "error",
+          })
+          return false
+        }
+        if (targetJob.rawStatus === "on_hold") {
+          const msg =
+            "This estimate is waiting for owner/PM approval. Paid work must wait until approved."
+          options?.onResult?.({ ok: false, status: "on_hold", message: msg })
+          toast.add({
+            title: `Ticket #${targetJob.ticketId} is on hold`,
+            description: msg,
+            type: "warning",
+          })
+          return false
+        }
+        if (targetJob.quoteRequired && targetJob.costEstimateEur == null) {
+          const msg =
+            "Accept this ticket and submit a repair estimate before starting or completing paid work."
+          options?.onResult?.({ ok: false, message: msg })
+          toast.add({
+            title: `Estimate required for Ticket #${targetJob.ticketId}`,
+            description: msg,
+            type: "warning",
+          })
+          return false
+        }
+        if (targetJob.entryRequired) {
+          const msg =
+            "Request guest entry and wait for the guest to allow entry before completing this repair."
+          options?.onResult?.({ ok: false, message: msg })
+          toast.add({
+            title: `Guest entry consent required for Ticket #${targetJob.ticketId}`,
+            description: msg,
+            type: "warning",
+          })
+          return false
+        }
+        const existingPhotoUrls = (targetJob.proofLogs ?? []).flatMap((log) =>
+          (log.attachments ?? [])
+            .filter((att) => att.kind === "image" && Boolean(att.url))
+            .map((att) => {
+              const mediaMatch = att.url.match(/\/api\/v1\/ui\/media\/([\w-]+)/)
+              if (mediaMatch) return `/api/v1/uploads/${mediaMatch[1]}`
+              const uploadMatch = att.url.match(/\/api\/v1\/uploads\/[\w-]+/)
+              return uploadMatch ? uploadMatch[0] : ""
+            })
+            .filter(Boolean)
+        )
+        const pendingFiles = options?.files ?? []
+        const providedPhotoUrls = options?.photoUrls ?? []
+        const requiresPhoto = targetJob.proofType === "photo"
+        if (
+          requiresPhoto &&
+          pendingFiles.length === 0 &&
+          providedPhotoUrls.length === 0 &&
+          existingPhotoUrls.length === 0
+        ) {
+          const msg = "Photo proof is required. Attach at least one work photo before marking this repair finished."
+          options?.onResult?.({ ok: false, message: msg, missingProof: true })
+          toast.add({
+            title: `Photo proof required for Ticket #${targetJob.ticketId}`,
+            description: msg,
+            type: "warning",
+          })
+          return false
+        }
+
+        inFlightCompleteJobIdsRef.current.add(jobId)
+        try {
+          if (
+            targetJob.rawStatus === "offered" ||
+            targetJob.rawStatus === "open" ||
+            targetJob.status === "not_started"
+          ) {
+            await postVendorAcceptTicket(targetJob.ticketId, actor, {})
+          }
+          const photos: string[] = Array.from(new Set([...existingPhotoUrls, ...providedPhotoUrls]))
+          for (const file of pendingFiles) {
+            const uploaded = await postUploadPhoto(file, actor)
+            if (!photos.includes(uploaded.url)) {
+              photos.push(uploaded.url)
+            }
+          }
+          if (requiresPhoto && photos.length === 0) {
+            const msg = "Photo upload did not persist. Re-attach a JPEG/PNG/WebP photo and try again."
+            options?.onResult?.({ ok: false, message: msg, missingProof: true })
+            toast.add({
+              title: `Photo upload did not persist for Ticket #${targetJob.ticketId}`,
+              description: msg,
+              type: "error",
+            })
+            return false
+          }
+          const res = await postVendorDoneTicket(targetJob.ticketId, actor, {
+            note: note?.trim() || "Repair completed and verified on site.",
+            photos,
+          })
+          const nextRawStatus = res.status ?? "done_claimed"
+          const isProven = nextRawStatus === "proven" || nextRawStatus === "closed"
+          const nowIso = new Date().toISOString()
+
+          // Immediately apply server-confirmed ticket state so rows & drawers update on the very first click
+          patchJobInStore(targetJob.jobId, {
+            rawStatus: nextRawStatus,
+            ...(isProven
+              ? {
+                  status: "finished",
+                  statusName: "Finished",
+                  finishedAt: nowIso,
+                  entryRequired: false,
+                  blocker: null,
+                  checklist: targetJob.checklist?.map((item) => ({ ...item, done: true })),
+                }
+              : {
+                  status: "in_progress",
+                  statusName: "Awaiting proof",
+                }),
+          })
+
+          // Reconcile full server state in the background without blocking modal dismissal
+          void refreshBootstrap()
+          window.setTimeout(() => {
+            void refreshBootstrap()
+          }, 1500)
+          window.setTimeout(() => {
+            void refreshBootstrap()
+          }, 3500)
+
+          const pendingProofMessage =
+            targetJob.proofType === "photo"
+              ? "Completion was recorded, but a repair photo is still required before closing. Attach a photo and submit again."
+              : targetJob.proofType === "reading"
+                ? "Completion was recorded, but a matching meter/device reading is still required before closing."
+                : "Server kept this job awaiting proof. Add the required verification evidence before closing."
+
+          toast.add({
+            title: isProven
+              ? `Ticket #${targetJob.ticketId} proven`
+              : `Ticket #${targetJob.ticketId} awaiting proof (${nextRawStatus})`,
+            description: isProven
+              ? "Proof verified by backend — guest update triggered."
+              : pendingProofMessage,
+            type: isProven ? "success" : "warning",
+          })
+          options?.onResult?.({
+            ok: isProven,
+            status: nextRawStatus,
+            message: isProven ? undefined : pendingProofMessage,
+            missingProof: !isProven,
+          })
+          return isProven
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "Backend rejected completion."
+          options?.onResult?.({ ok: false, message: msg })
+          toast.add({
+            title: `Could not complete ticket #${targetJob.ticketId}`,
+            description: msg,
+            type: "error",
+          })
+          return false
+        } finally {
+          inFlightCompleteJobIdsRef.current.delete(jobId)
+        }
+      }
+
       const nowIso = new Date().toISOString()
-      const targetJob = jobsRef.current.find((j) => j.jobId === jobId)
       const nextJobs = jobsRef.current.map((j) => {
         if (j.jobId !== jobId) return j
         return {
@@ -2853,7 +3797,6 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
             ],
           }))
         }
-        // If battery replacement job, restore lock battery
         if (jobTitle.toLowerCase().includes("batter") || uId === "unt-04d1cfc2733a") {
           updateSmartLockBattery("sml-a8eb8ee4c426", 100, "online")
         }
@@ -2861,18 +3804,63 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
 
       toast.add({
         title: `Job #${jobId} completed`,
-        description: "Synced with Operations Board and ready-for-guest notifications.",
+        description: "Saved locally (offline mode).",
         type: "success",
       })
+      options?.onResult?.({ ok: true, status: "finished" })
+      return true
     },
-    [applyCaseTransform, updateSmartLockBattery]
+    [
+      applyCaseTransform,
+      findJobByKey,
+      patchJobInStore,
+      refreshBootstrap,
+      resolveVendorActor,
+      updateSmartLockBattery,
+    ]
   )
 
   const flagJobBlocker = React.useCallback(
-    (jobId: number, blocker: string) => {
+    (jobId: number, blocker: string, actorOverride?: DevActorClaims) => {
       const trimmed = blocker.trim()
       if (!trimmed) return
-      const targetJob = jobsRef.current.find((j) => j.jobId === jobId)
+      const targetJob = findJobByKey(jobId)
+      if (backendConnectedRef.current && targetJob?.ticketId != null) {
+        const actor = resolveVendorActor(targetJob, actorOverride)
+        if (!actor) {
+          toast.add({
+            title: "Select the assigned vendor persona",
+            description: `Ticket #${targetJob.ticketId} requires vendor #${targetJob.vendorId ?? "assigned"}.`,
+            type: "warning",
+          })
+          return
+        }
+        void (async () => {
+          try {
+            if (targetJob.rawStatus === "offered") {
+              await postVendorAcceptTicket(targetJob.ticketId!, actor, {})
+            }
+            await postVendorUpdateTicket(targetJob.ticketId!, actor, {
+              note: trimmed,
+              blocked_on: trimmed,
+            })
+            await refreshBootstrap()
+            toast.add({
+              title: `Blocker reported on Ticket #${targetJob.ticketId}`,
+              description: trimmed,
+              type: "error",
+            })
+          } catch (err) {
+            toast.add({
+              title: "Could not report blocker",
+              description: err instanceof Error ? err.message : "Backend rejected blocker update.",
+              type: "error",
+            })
+          }
+        })()
+        return
+      }
+
       const nextJobs = jobsRef.current.map((j) =>
         j.jobId === jobId
           ? { ...j, status: "blocked" as const, statusName: "Blocked", blocker: trimmed }
@@ -2914,12 +3902,176 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
         type: "error",
       })
     },
-    [applyCaseTransform]
+    [applyCaseTransform, findJobByKey, refreshBootstrap, resolveVendorActor]
+  )
+
+  const completeHandoverTicket = React.useCallback(
+    async (
+      ticketId: number,
+      note: string,
+      actorOverride?: DevActorClaims,
+      options?: { expectedOwnerRef?: string | null }
+    ): Promise<{ ok: boolean; status?: string; error?: string }> => {
+      if (!backendConnectedRef.current) {
+        const msg = "Backend is offline. Cannot submit server handover."
+        toast.add({ title: `Handover #${ticketId} failed`, description: msg, type: "error" })
+        return { ok: false, error: msg }
+      }
+      const trimmed = note.trim()
+      if (!trimmed) {
+        return { ok: false, error: "Add a completion note before marking the handover done." }
+      }
+      if (inFlightHandoverTicketIdsRef.current.has(ticketId)) {
+        return { ok: false, error: "Handover completion is already in progress." }
+      }
+      const expectedTeam = options?.expectedOwnerRef?.trim() || null
+      const actor =
+        actorOverride?.role === "admin"
+          ? actorOverride
+          : expectedTeam
+            ? personasRef.current.find(
+                (p) => p.claims.role === "admin" && p.claims.team === expectedTeam
+              )?.claims
+            : personasRef.current.find((p) => p.claims.role === "admin")?.claims
+      if (!actor) {
+        const msg = expectedTeam
+          ? `No authenticated staff member on team "${expectedTeam}" is available for handover #${ticketId}.`
+          : "No authenticated staff persona available for this handover."
+        toast.add({ title: `Handover #${ticketId} failed`, description: msg, type: "warning" })
+        return { ok: false, error: msg }
+      }
+      if (expectedTeam && actor.team !== expectedTeam) {
+        const msg = `Only a staff member on team "${expectedTeam}" can complete handover #${ticketId}.`
+        toast.add({ title: `Wrong team for handover #${ticketId}`, description: msg, type: "warning" })
+        return { ok: false, error: msg }
+      }
+
+      inFlightHandoverTicketIdsRef.current.add(ticketId)
+      try {
+        const res = await postTicketDone(ticketId, actor, { note: trimmed })
+        const serverStatus = res.status || "done_claimed"
+        const isProven = serverStatus === "proven" || serverStatus === "closed"
+        await refreshBootstrap()
+        window.setTimeout(() => {
+          void refreshBootstrap()
+        }, 1200)
+        if (isProven) {
+          toast.add({
+            title: `Handover #${ticketId} marked ${serverStatus}`,
+            description: "Server status synced to Case Board.",
+            type: "success",
+          })
+          return { ok: true, status: serverStatus }
+        }
+        const msg = `Server returned status "${serverStatus}" instead of proven. Additional verification may still be required.`
+        toast.add({
+          title: `Handover #${ticketId} status: ${serverStatus}`,
+          description: msg,
+          type: "warning",
+        })
+        return { ok: false, status: serverStatus, error: msg }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Backend rejected handover completion."
+        toast.add({
+          title: `Handover #${ticketId} failed`,
+          description: msg,
+          type: "error",
+        })
+        return { ok: false, error: msg }
+      } finally {
+        inFlightHandoverTicketIdsRef.current.delete(ticketId)
+      }
+    },
+    [refreshBootstrap]
   )
 
   const respondOwnerApproval = React.useCallback(
-    (approvalId: string, decision: "approved" | "call_requested" | "declined", note?: string) => {
+    async (
+      approvalId: string,
+      decision: "approved" | "call_requested" | "declined",
+      note?: string,
+      options?: {
+        stepUpConfirmed?: boolean
+        actorOverride?: DevActorClaims
+        onError?: (message: string) => void
+      }
+    ): Promise<boolean> => {
       const target = ownerApprovalsRef.current.find((a) => a.id === approvalId)
+      if (backendConnectedRef.current && target) {
+        const baseActor = resolveOwnerActor(target, options?.actorOverride)
+        if (!baseActor) {
+          const msg = `Approval #${target.id} belongs to ${target.ownerName}. Select the matching owner persona.`
+          options?.onError?.(msg)
+          toast.add({
+            title: "Select the matching owner persona",
+            description: msg,
+            type: "warning",
+          })
+          return false
+        }
+        const needsStepUp = target.amountEur > 0 && decision !== "call_requested"
+        if (needsStepUp && !options?.stepUpConfirmed && !baseActor.step_up) {
+          const msg = `Confirm monetary authorization (€${target.amountEur.toLocaleString("de-DE")}) before submitting.`
+          options?.onError?.(msg)
+          toast.add({
+            title: "Step-up confirmation required",
+            description: msg,
+            type: "warning",
+          })
+          return false
+        }
+        const actor: DevActorClaims = {
+          ...baseActor,
+          step_up: needsStepUp ? true : Boolean(baseActor.step_up),
+        }
+        const answer =
+          decision === "approved" ? "yes" : decision === "declined" ? "no" : "call_me"
+        try {
+          await postPropertyConsentDecision(target.id, actor, {
+            answer,
+            note,
+          })
+          sseApprovalUpdatedAtRef.current[target.id] = Date.now()
+          setOwnerApprovals((prev) => {
+            const next = prev.map((a) =>
+              a.id === target.id ? { ...a, status: decision, decisionNote: note ?? a.decisionNote } : a
+            )
+            ownerApprovalsRef.current = next
+            return next
+          })
+          void refreshBootstrap()
+          window.setTimeout(() => {
+            void refreshBootstrap()
+          }, 1500)
+          window.setTimeout(() => {
+            void refreshBootstrap()
+          }, 3500)
+          toast.add({
+            title:
+              decision === "approved"
+                ? `Approval #${target.id} recorded`
+                : decision === "call_requested"
+                  ? `PM call requested (#${target.id})`
+                  : `Approval #${target.id} declined`,
+            description:
+              decision === "approved"
+                ? `Backend resumed Case #${target.caseId} and linked repair work.`
+                : `Recorded on server for Case #${target.caseId}.`,
+            type: decision === "approved" ? "success" : "warning",
+          })
+          return true
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "Backend rejected consent decision."
+          options?.onError?.(msg)
+          toast.add({
+            title: `Owner decision #${target.id} failed`,
+            description: msg,
+            type: "error",
+          })
+          return false
+        }
+      }
+
       const nextApprovals = ownerApprovalsRef.current.map((a) =>
         a.id === approvalId ? { ...a, status: decision, decisionNote: note } : a
       )
@@ -2956,11 +4108,12 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
             : decision === "call_requested"
               ? "Call requested with Property Manager"
               : "Proposal declined",
-        description: `Synced immediately to ${target?.caseId || "Operations"}.`,
+        description: `Saved locally (offline mode) for ${target?.caseId || "Operations"}.`,
         type: decision === "approved" ? "success" : "warning",
       })
+      return true
     },
-    [applyCaseTransform]
+    [applyCaseTransform, refreshBootstrap, resolveOwnerActor]
   )
 
   const sendOwnerMessage = React.useCallback(
@@ -3206,6 +4359,8 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       cases,
       ownerApprovals,
       ownerMessages,
+      guestEntryConsents,
+      personas,
       activeCalls,
       copilotCardsByConv,
       claimWarningsByConv,
@@ -3235,6 +4390,12 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       recordCaseDecision,
       simulateNextEvent,
       toggleJobChecklist,
+      refreshBootstrap,
+      acceptVendorJob,
+      submitVendorEstimate,
+      requestVendorEntry,
+      respondGuestEntryConsent,
+      completeHandoverTicket,
       completeJob,
       flagJobBlocker,
       respondOwnerApproval,
@@ -3263,6 +4424,8 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       cases,
       ownerApprovals,
       ownerMessages,
+      guestEntryConsents,
+      personas,
       activeCalls,
       copilotCardsByConv,
       claimWarningsByConv,
@@ -3292,6 +4455,12 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       recordCaseDecision,
       simulateNextEvent,
       toggleJobChecklist,
+      refreshBootstrap,
+      acceptVendorJob,
+      submitVendorEstimate,
+      requestVendorEntry,
+      respondGuestEntryConsent,
+      completeHandoverTicket,
       completeJob,
       flagJobBlocker,
       respondOwnerApproval,

@@ -43,6 +43,8 @@ POINT_KEYS: dict[str, tuple[str, ...]] = {
     "move_done": ("unit_name", "from", "to"),
     "cancel_done": ("amount",),
     "person_coming": ("who", "eta"),
+    "repair_authorized": ("who",),
+    "repair_work_reported": (),
     "ask_if_solved": (),
     "handover": ("team",),
     "clarify": ("question",),

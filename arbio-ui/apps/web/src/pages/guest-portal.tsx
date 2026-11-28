@@ -49,7 +49,6 @@ export function GuestPortalPage() {
     markConversationRead,
     triggerRemoteUnlock,
     triggerRemoteUnlockAsync,
-    grantCaseConsent,
     startCallSession,
     handoffCallSession,
   } = useArbioStore()
@@ -345,7 +344,6 @@ export function GuestPortalPage() {
           onMarkRead={markConversationRead}
           onRemoteUnlock={triggerRemoteUnlock}
           onRemoteUnlockAsync={triggerRemoteUnlockAsync}
-          onGrantConsent={grantCaseConsent}
           onOpenVoice={handleOpenVoice}
           onOpenCall={handleOpenCall}
           draft={draft}
@@ -420,10 +418,10 @@ export function GuestPortalPage() {
             aria-label="Hide dataset toggle"
             onClick={() => {
               setShowBreakToggle(false)
-              setBreakMode("demo")
-              const url = new URL(window.location.href)
-              url.searchParams.delete("data")
-              window.history.replaceState(null, "", url.toString())
+              setBreakModeOverride(null)
+              const nextParams = new URLSearchParams(searchParams)
+              nextParams.delete("data")
+              setSearchParams(nextParams, { replace: true })
             }}
             className="ml-0.5 rounded-full px-1.5 py-1 text-neutral-500 hover:text-neutral-900 dark:text-neutral-400"
           >

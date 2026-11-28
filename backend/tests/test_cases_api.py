@@ -13,12 +13,16 @@ from app.db.models import (
     events,
     feedback,
     messages,
+    needs,
     promises,
     style_examples,
+    tickets,
 )
+from app.events.worker import drain
 from app.faults.service import add_impact, open_fault
 from app.ingest.credentials import known_values
 from app.messages.store import guest_thread
+from app.tickets.service import create
 from tests.conftest import ADMIN_GC, ADMIN_PM, actor
 
 pytestmark = pytest.mark.anyio
@@ -30,6 +34,117 @@ async def _sarah_case(services) -> int:
     async with services.db.tx() as tx:
         case, _ = await ensure_case(tx, services, reservation_id=SARAH)
     return int(case["id"])
+
+
+@pytest.mark.parametrize("blocker", [None, "need", "promise"], ids=["finished", "need", "promise"])
+async def test_only_owning_staff_complete_repair_handover(app_client, blocker):
+    client, services = app_client
+    case_id = await _sarah_case(services)
+    now = services.now()
+    async with services.db.tx() as tx:
+        await tx.set(cases, case_id, last_guest_message_at=now, last_reply_at=now)
+        repaired = await tx.insert(
+            needs,
+            {
+                "case_id": case_id,
+                "summary": "The guest confirmed the tap no longer leaks",
+                "situation_type": "something_broken",
+                "proof": {"all_of": ["vendor_done_proven", "guest_confirms"]},
+                "proof_seen": ["vendor_done_proven", "guest_confirms"],
+                "status": "met",
+                "closed_at": now,
+            },
+        )
+        job, _ = await create(
+            tx,
+            services,
+            type="job",
+            title="Repair the tap",
+            owner_type="vendor",
+            owner_ref="1",
+            case_id=case_id,
+            need_id=repaired["id"],
+            proof_type="staff_note",
+            status="proven",
+        )
+        await tx.set(
+            tickets,
+            job["id"],
+            proof=[{"kind": "staff_note", "note": "Valve replaced", "by_role": "vendor"}],
+        )
+        task, _ = await create(
+            tx,
+            services,
+            type="handover",
+            title="Review the completed repair",
+            owner_type="team",
+            owner_ref="guest_comm_de_at",
+            case_id=case_id,
+            proof_type="staff_note",
+        )
+        if blocker == "need":
+            outstanding = await tx.insert(
+                needs,
+                {
+                    "case_id": case_id,
+                    "summary": "Guest still needs an arrival time",
+                    "situation_type": "guest_question",
+                },
+            )
+        elif blocker == "promise":
+            outstanding = await tx.insert(
+                promises,
+                {
+                    "case_id": case_id,
+                    "to_whom": "guest",
+                    "text": "Send the written repair report",
+                    "made_by": "staff",
+                },
+            )
+
+    takeover = await client.post(f"/api/v1/cases/{case_id}/takeover", headers=ADMIN_GC, json={})
+    assert takeover.status_code == 200 and takeover.json()["case"]["mode"] == "person"
+    snapshot = (await client.get("/api/v1/bootstrap")).json()
+    case = next(row for row in snapshot["cases"] if row["id"] == str(case_id))
+    projected = next(row for row in case["tasks"] if row["id"] == str(task["id"]))
+    assert projected["ticketType"] == "handover"
+    assert projected["ownerType"] == "team" and projected["ownerRef"] == "guest_comm_de_at"
+    assert projected["rawStatus"] == "open" and not projected["done"]
+
+    url = f"/api/v1/tickets/{task['id']}"
+    note = {"note": "Reviewed the repair and guest confirmation."}
+    for action, body in (("done", note), ("proof", {"kind": "staff_note", **note})):
+        response = await client.post(f"{url}/{action}", headers=ADMIN_PM, json=body)
+        assert response.status_code == 403
+        assert response.json()["error"]["code"] == "wrong_team"
+    async with services.db.tx() as tx:
+        stored = await tx.get(tickets, task["id"])
+        assert stored["status"] == "open" and not stored["proof"]
+
+    response = await client.post(f"{url}/done", headers=ADMIN_GC, json=note)
+    assert response.status_code == 200 and response.json()["status"] == "proven"
+    await drain(services)
+
+    async with services.db.tx() as tx:
+        stored = await tx.get(tickets, task["id"])
+        assert stored["status"] == "proven" and stored["proof"][0]["note"] == note["note"]
+        event = await tx.first(
+            tx.select(
+                events,
+                events.c.kind == "ticket_update",
+                events.c.refs["ticket_id"].as_integer() == task["id"],
+                events.c.refs["what"].astext == "proven",
+            )
+        )
+        assert event["status"] == "done", event["error"]
+        case = await tx.get(cases, case_id)
+        assert case["mode"] == "person"
+        assert case["status"] == ("open" if blocker else "closed")
+        if blocker:
+            record = await tx.get(needs if blocker == "need" else promises, outstanding["id"])
+            assert record["status"] == "open"
+        else:
+            assert case["closed_at"]
 
 
 async def test_takeover_assist_suggestion_and_send_once(app_client):

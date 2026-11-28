@@ -18,6 +18,7 @@ from app.replies.checks import failed
 from app.services import Services
 
 router = APIRouter()
+GUEST_ENTRY_EVENT = "guest.entry_consent.updated"
 
 
 def _frame(kind: str, payload: dict, event_id: int | None = None) -> str:
@@ -43,8 +44,6 @@ async def project(services: Services, item: Item) -> list[tuple[str, dict]]:
             row = await tx.get(db.messages, ref)
             if not row or not _visible(row, services.now()):
                 return []
-            if row["event_id"] and row["sender_type"] == "agent":
-                return []  # Group checked replies with the completed turn.
             conv = await tx.get(db.conversations, row["conversation_id"])
             if conv["counterpart_type"] != "guest":
                 return []
@@ -192,16 +191,38 @@ async def project(services: Services, item: Item) -> list[tuple[str, dict]]:
         ) and not item.type.startswith("decision."):
             return []
 
+        result = []
         case_ids = [body.get("case_id")]
         if item.type in ("ticket.updated", "decision.requested", "decision.made"):
             ticket = await tx.get(db.tickets, ref)
             if ticket:
                 case_ids.extend([ticket["case_id"], *ticket["case_ids"]])
+                if ticket["type"] == "job":
+                    updates = await read.vendor_job_updates(tx, [ref])
+                    job = await read.field_job(tx, services, ticket, updates[ref])
+                    result.append(("job.updated", read.public_payload(services, job)))
+                    entry_id = (ticket["brief"] or {}).get("entry_consent_id")
+                    entry = await tx.get(db.tickets, entry_id) if entry_id else None
+                    if entry and entry["status"] == "open" and read.is_entry_consent_card(entry):
+                        consent = await read.entry_consent_card(tx, services, entry)
+                        if consent.status != "pending":
+                            result.append(
+                                (GUEST_ENTRY_EVENT, read.public_payload(services, consent))
+                            )
+                elif (
+                    ticket["type"] == "decision"
+                    and ticket["owner_type"] == "property_manager"
+                    and ticket["status"] in ("open", "decided")
+                ):
+                    approval = await read.approval(tx, ticket)
+                    result.append(("approval.updated", read.public_payload(services, approval)))
+                elif read.is_entry_consent_card(ticket):
+                    consent = await read.entry_consent_card(tx, services, ticket)
+                    result.append((GUEST_ENTRY_EVENT, read.public_payload(services, consent)))
         elif item.type in ("case.updated", "case.taken_over", "case.released", "assist.updated"):
             if body["summary"] == "guest wrote":
                 return []
             case_ids.append(ref)
-        result = []
         for case_id in set(filter(None, case_ids)):
             case = await tx.get(db.cases, case_id)
             if not case:
@@ -266,6 +287,11 @@ async def stream(
             yield _frame(
                 "connected", {"status": "connected", "timestamp": services.now().isoformat()}
             )
+            if not once:
+                async with services.db.tx() as tx:
+                    cards = await read.guest_entry_consents(tx, services)
+                for card in cards:
+                    yield _frame(GUEST_ENTRY_EVENT, read.public_payload(services, card))
             for item in backlog:
                 if visible(item, claims):
                     frames = await project(services, item)

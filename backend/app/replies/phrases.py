@@ -197,6 +197,14 @@ PHRASES: dict[str, dict[str, list[str]]] = {
         "en": ["{who} is on the way and should be with you by {eta}.", "{who} is on the way."],
         "de": ["{who} ist unterwegs und sollte bis {eta} bei Ihnen sein.", "{who} ist unterwegs."],
     },
+    "repair_authorized": {
+        "en": ["We’ve given {who} the go-ahead to fix it."],
+        "de": ["Wir haben {who} die Reparatur freigegeben."],
+    },
+    "repair_work_reported": {
+        "en": ["The technician has reported completing the repair."],
+        "de": ["Der Reparaturdienst hat die Arbeiten als abgeschlossen gemeldet."],
+    },
     "ask_if_solved": {
         "en": ["Please let us know if this solves it."],
         "de": ["Bitte geben Sie uns Bescheid, ob das Problem damit gelöst ist."],

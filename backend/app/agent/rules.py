@@ -35,11 +35,14 @@ from app.db.models import (
 from app.db.session import Row, Tx
 from app.events.stream import Audience
 from app.faults import service as fault_service
+from app.messages.acknowledgment import ACKNOWLEDGMENT
 from app.playbooks import store as playbook_store
 from app.playbooks.schema import Proof
 from app.replies.brief import Brief, Point
 from app.routing.devices import record_proof
 from app.routing.split import extract_observations, is_followup
+from app.tickets import service as ticket_service
+from app.tickets.proof import jobs_for_need, repair_work_proven
 from app.timeutil import DEFAULT_ZONE as BERLIN
 from app.tools.registry import ToolCtx
 
@@ -73,7 +76,6 @@ async def _guest_confirms(tx: Tx, case: Row, text: str) -> bool:
 
 async def _expire_offers(tx: Tx, ctx: ToolCtx) -> int:
     """An offer not accepted by its answer_by time goes back for the next vendor (section 17)."""
-    from app.tickets import service as ticket_service
 
     where = [tickets.c.status == "offered", tickets.c.answer_by <= ctx.now()]
     if ctx.case:
@@ -124,7 +126,6 @@ async def _reoffer_declined_ticket(tx: Tx, ctx: ToolCtx, ticket_id: int) -> bool
     """
     from app.gate.hard_rules import stay_live_at
     from app.tickets import decisions as decision_tickets
-    from app.tickets import service as ticket_service
     from app.vendors import match as vendor_match
     from app.vendors import store as vendor_store
 
@@ -281,18 +282,8 @@ async def apply_without_model(
                 for e in batch:
                     refs = e["refs"] or {}
                     need = await tx.get(needs, refs.get("need_id")) if refs.get("need_id") else None
-                    if need and refs.get("solved"):
+                    if need and need["case_id"] == ctx.case["id"] and refs.get("solved"):
                         await record_proof(tx, need, "guest_confirms")
-                    elif need and refs.get("solved") is False and need["status"] != "open":
-                        await tx.set(
-                            needs,
-                            need["id"],
-                            status="open",
-                            reopened=need["reopened"] + 1,
-                            closed_at=None,
-                        )
-                        await playbook_store.count(tx, need["playbook_version_id"], "corrections")
-                        return False
                 return all((e["refs"] or {}).get("solved") for e in batch)
             if kinds <= {"guest_message", "voice_turn"}:
                 confirmed = await _guest_confirms(tx, ctx.case, text)
@@ -323,6 +314,24 @@ async def apply_without_model(
                 whats = {(e["refs"] or {}).get("what") for e in batch}
                 if whats <= {"created", "note", "guest_left"}:
                     return True
+                # An estimate-only job advances via its vendor and owner endpoints.
+                # The end-of-turn proof check asks the guest when the work is proven.
+                if whats <= {
+                    "accepted",
+                    "quote_approval_requested",
+                    "quote_approved",
+                    "entry_requested",
+                    "entry_granted",
+                    "proven",
+                }:
+                    for event in batch:
+                        job = await tx.get(tickets, (event["refs"] or {}).get("ticket_id"))
+                        if job is None or not (job["brief"] or {}).get("quote_required"):
+                            break
+                        if (event["refs"] or {}).get("what") == "quote_approved":
+                            await _tell_guest_repair_approved(ctx, tx, event, job)
+                    else:
+                        return True
         if ctx.fault:
             f = ctx.fault
             if (
@@ -484,6 +493,8 @@ async def _report_completed_job(ctx: ToolCtx, event: Row) -> bool:
             "proven",
         ):
             return False
+        if (job["brief"] or {}).get("quote_required"):
+            return False  # The end-of-turn proof check sends the repair confirmation.
         linked_needs = await tx.all(
             tx.select(needs, needs.c.case_id == ctx.case_id).join(
                 ticket_links,
@@ -584,20 +595,13 @@ def _overlaps(fault: Row, rsv: Row) -> bool:
 
 async def _proofs(tx: Tx, ctx: ToolCtx, need: Row) -> set[str]:
     seen = set(need["proof_seen"] or [])
-    link_rows = await tx.all(
-        tx.select(
-            ticket_links,
-            ticket_links.c.subject_type == "need",
-            ticket_links.c.subject_id == need["id"],
-        )
-    )
-    ids = [r["ticket_id"] for r in link_rows]
-    jobs = (
-        await tx.all(tx.select(tickets, tickets.c.id.in_(ids or [0]), tickets.c.type == "job"))
-        if ids
-        else []
-    )
-    if jobs and all(j["status"] == "proven" for j in jobs):
+    jobs = await jobs_for_need(tx, need)
+    if need["situation_type"] == "something_broken":
+        seen.discard("vendor_done_proven")
+        work_proven = repair_work_proven(jobs)
+    else:
+        work_proven = bool(jobs) and all(j["status"] == "proven" for j in jobs)
+    if work_proven:
         seen.add("vendor_done_proven")
     elif jobs:
         seen.discard("vendor_done_proven")
@@ -648,8 +652,15 @@ async def _waiting_on(tx: Tx, ctx: ToolCtx, need: Row) -> str | None:
     link_rows = await tx.all(
         tx.select(
             ticket_links,
-            ticket_links.c.subject_type.in_(("need", "case")),
-            ticket_links.c.subject_id.in_([need["id"], need["case_id"]]),
+            sa.or_(
+                sa.and_(
+                    ticket_links.c.subject_type == "need", ticket_links.c.subject_id == need["id"]
+                ),
+                sa.and_(
+                    ticket_links.c.subject_type == "case",
+                    ticket_links.c.subject_id == need["case_id"],
+                ),
+            ),
         )
     )
     open_t = await tx.all(
@@ -659,6 +670,9 @@ async def _waiting_on(tx: Tx, ctx: ToolCtx, need: Row) -> str | None:
             tickets.c.status.in_(OPEN_TICKET_STATUSES),
         )
     )
+    for t in open_t:
+        if t["kind"] == "owner_consent" and (t["decision"] or {}).get("quote_update_id"):
+            return "owner"
     if open_t:
         t = open_t[0]
         return f"{t['owner_type']}:{t['owner_ref']}"
@@ -667,6 +681,65 @@ async def _waiting_on(tx: Tx, ctx: ToolCtx, need: Row) -> str | None:
         if f and f["status"] == "open":
             return f"fault:{f['owner_party'] or f['owner_team']}"
     return None
+
+
+async def _tell_guest_repair_approved(ctx: ToolCtx, tx: Tx, event: Row, job: Row) -> None:
+    from app.db.models import vendors
+    from app.replies.brief import Brief, Point
+    from app.tickets.decisions import repair_authorized
+    from app.tools.guest import send_brief
+
+    quote = (job["brief"] or {}).get("quote") or {}
+    if (
+        job["case_id"] != ctx.case_id
+        or not ctx.reservation_id
+        or job["reservation_id"] != ctx.reservation_id
+        or job["status"] not in ("accepted", "blocked")
+        or quote.get("update_id") != (event["refs"] or {}).get("quote_update_id")
+        or not repair_authorized(job)
+    ):
+        return
+    vendor = await tx.get(vendors, quote["vendor_id"])
+    if vendor is None:
+        return
+    point = Point(
+        key="repair_authorized",
+        params={"who": vendor["name"]},
+        text_en=f"We’ve given {vendor['name']} the go-ahead to fix it.",
+        source=f"ticket:{job['id']}",
+        need_id=job["need_id"],
+    )
+    await send_brief(
+        ctx,
+        tx,
+        Brief(kind="update", points=[point], need_ids=[job["need_id"]] if job["need_id"] else []),
+        idem_key=f"repair-authorized:{job['id']}:{quote['update_id']}",
+    )
+
+
+async def _ask_after_repair(tx: Tx, ctx: ToolCtx, need: Row) -> None:
+    """Request the guest's missing evidence when the assigned repair work is proven."""
+    from app.replies.brief import Brief, Point
+    from app.tools.guest import send_brief
+
+    if not ctx.case["reservation_id"]:
+        return
+    brief = Brief(
+        kind="update",
+        need_ids=[need["id"]],
+        points=[
+            Point(
+                key="repair_work_reported",
+                text_en="The technician has reported completing the repair.",
+                need_id=need["id"],
+                source=f"need:{need['id']}:vendor_done_proven",
+            ),
+            Point(key="ask_if_solved", text_en="Does everything work for you now?"),
+        ],
+    )
+    await send_brief(
+        ctx, tx, brief, idem_key=f"repair-confirmation:{need['id']}:{need['reopened']}"
+    )
 
 
 async def end_of_turn(ctx: ToolCtx, budget: Any, *, changed: bool) -> None:
@@ -679,7 +752,15 @@ async def end_of_turn(ctx: ToolCtx, budget: Any, *, changed: bool) -> None:
                 tx.select(needs, needs.c.case_id == case["id"], needs.c.status == "open")
             ):
                 seen = await _proofs(tx, ctx, need)
-                if seen != set(need["proof_seen"] or []):
+                previous = set(need["proof_seen"] or [])
+                if (
+                    "vendor_done_proven" in seen - previous
+                    and "guest_confirms" not in seen
+                    and need["situation_type"] == "something_broken"
+                    and not ctx.turn_messages
+                ):
+                    await _ask_after_repair(tx, ctx, need)
+                if seen != previous:
                     need = await tx.set(needs, need["id"], proof_seen=sorted(seen))
                 proof = Proof.model_validate(need["proof"]) if need["proof"] else None
                 if need["fault_id"] and "guest_confirms" in seen:
@@ -719,30 +800,37 @@ async def end_of_turn(ctx: ToolCtx, budget: Any, *, changed: bool) -> None:
                 waiting = await _waiting_on(tx, ctx, need)
                 if waiting != need["waiting_on"]:
                     await tx.set(needs, need["id"], waiting_on=waiting)
-            # Stuck: three turns in a row that change no record go to a person.
-            s = await tx.get(agent_sessions, ctx.session_id)
-            # Only a turn where the guest waits on us counts; a door opening needs nothing.
-            waited = case["last_guest_message_at"] and (
-                case["last_reply_at"] is None
-                or case["last_reply_at"] < case["last_guest_message_at"]
-            )
-            if changed or ctx.turn_messages:
-                stuck = 0
-            elif waited:
-                stuck = s["stuck_count"] + 1
+            closed = case["status"] == "closed"
+            if not closed and not await tx.count(
+                needs, needs.c.case_id == case["id"], needs.c.status == "open"
+            ):
+                closed = await case_service.try_close(tx, services, case["id"])
+            if closed:
+                await tx.set(agent_sessions, ctx.session_id, stuck_count=0)
             else:
-                stuck = s["stuck_count"]
-            await tx.set(agent_sessions, ctx.session_id, stuck_count=stuck)
-            if case["mode"] == "agent" and (stuck >= 3 or budget.exceeded):
-                case = await hand_over(
-                    tx,
-                    services,
-                    case,
-                    "stuck: three turns without progress" if stuck >= 3 else "turn budget spent",
+                # Stuck: three turns without progress while the guest is waiting.
+                s = await tx.get(agent_sessions, ctx.session_id)
+                waited = case["last_guest_message_at"] and (
+                    case["last_reply_at"] is None
+                    or case["last_reply_at"] < case["last_guest_message_at"]
                 )
-            await _schedule_update(tx, ctx, case)
-            if not await tx.count(needs, needs.c.case_id == case["id"], needs.c.status == "open"):
-                await case_service.try_close(tx, services, case["id"])
+                if changed or ctx.turn_messages:
+                    stuck = 0
+                elif waited:
+                    stuck = s["stuck_count"] + 1
+                else:
+                    stuck = s["stuck_count"]
+                await tx.set(agent_sessions, ctx.session_id, stuck_count=stuck)
+                if case["mode"] == "agent" and (stuck >= 3 or budget.exceeded):
+                    case = await hand_over(
+                        tx,
+                        services,
+                        case,
+                        "stuck: three turns without progress"
+                        if stuck >= 3
+                        else "turn budget spent",
+                    )
+                await _schedule_update(tx, ctx, case)
         if ctx.fault:
             await _close_fault_on_proof(tx, ctx)
         await tx.insert(
@@ -886,12 +974,13 @@ async def _owed_reply(ctx: ToolCtx) -> None:
         owed = case["last_guest_message_at"] and (
             case["last_reply_at"] is None or case["last_reply_at"] < case["last_guest_message_at"]
         )
-        if not owed or ctx.turn_messages:
+        if not owed or ctx.turn_messages or ctx.intake_acknowledged:
             return
         sent_since = await tx.count(
             messages,
             messages.c.case_id == case["id"],
             messages.c.direction == "out",
+            messages.c.category.is_distinct_from(ACKNOWLEDGMENT),
             messages.c.at >= case["last_guest_message_at"],
         )
         if sent_since:
@@ -913,7 +1002,7 @@ async def _owed_reply(ctx: ToolCtx) -> None:
                 Point(
                     key="next_update",
                     params={"at": nxt.isoformat()},
-                    text_en=f"We will update you by {nxt:%H:%M} at the latest.",
+                    text_en=f"We will update you by {nxt.astimezone(BERLIN):%H:%M} at the latest.",
                 ),
             ],
             next_update_at=nxt,

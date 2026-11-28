@@ -63,6 +63,7 @@ class ToolCtx:
     snapshot: dict[str, Any] | None = None
     snapshot_hash: str | None = None
     staged_reply: Any = None
+    intake_acknowledged: bool = False
     marked_not_fit: bool = False
 
     @property

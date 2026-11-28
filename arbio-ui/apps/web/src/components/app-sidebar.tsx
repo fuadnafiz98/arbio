@@ -58,6 +58,7 @@ const VIEW_ICONS: Record<string, React.ComponentType<{ className?: string }>> = 
   field: ClipboardIcon,
   owner: UserIcon,
   portfolio: HouseIcon,
+  demo: FrameIcon,
   docs: BookOpenIcon,
 }
 

@@ -8,14 +8,14 @@ A lower amount than requested is accepted and the remainder becomes a second dec
 ticket for the next team.
 """
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app.db.models import pending_calls, tickets
 from app.db.session import Row, Tx
 from app.events.envelope import internal
 from app.events.queue import enqueue
-from app.tickets.service import TicketError, add_update, create, transition
+from app.tickets.service import TicketError, add_update, create, notify_sessions, transition
 
 KINDS = ("choice", "conditional", "amount", "guest_consent", "owner_consent")
 
@@ -131,6 +131,112 @@ class DecisionRefused(TicketError):
         self.details = details or {}
 
 
+def repair_authorized(job: Row) -> bool:
+    brief = job["brief"] or {}
+    quote = brief.get("quote") or {}
+    if job["kind"] != "quote_request" and not brief.get("quote_required") and not quote:
+        return True
+    return (
+        quote.get("status") == "approved"
+        and job["owner_type"] == "vendor"
+        and job["owner_ref"] == str(quote.get("vendor_id"))
+        and job["budget_ceiling_eur"] is not None
+        and job["cost_estimate_eur"] is not None
+        and job["budget_ceiling_eur"] >= job["cost_estimate_eur"]
+    )
+
+
+async def _apply_repair_quote(
+    tx: Tx, services: Any, ticket: Row, job: Row | None, result: dict[str, Any], by: str
+) -> None:
+    terms = ticket["decision"]
+    brief = (job["brief"] or {}) if job else {}
+    quote = brief.get("quote") or {}
+    if (
+        not job
+        or job["type"] != "job"
+        or job["status"] != "on_hold"
+        or job["owner_type"] != "vendor"
+        or job["owner_ref"] != str(terms["vendor_id"])
+        or job["unit_id"] != ticket["unit_id"]
+        or job["need_id"] != ticket["need_id"]
+        or job["fault_id"] != ticket["fault_id"]
+        or quote.get("status") != "pending"
+        or quote.get("update_id") != terms["quote_update_id"]
+        or quote.get("decision_ticket_id") != ticket["id"]
+        or float(job["cost_estimate_eur"] or 0) != terms["amount_eur"]
+    ):
+        raise DecisionRefused("stale_quote", "This quote is no longer current for the job", 409)
+
+    if ticket["kind"] == "owner_consent":
+        approved = result["answer"] == "yes"
+        authorization = "owner_consent"
+    else:
+        option = result.get("option_id")
+        if option not in ("go_ahead", "stop"):
+            raise DecisionRefused("missing_choice", "Select a quote decision option", 422)
+        approved = option == "go_ahead"
+        authorization = "property_management"
+
+    status = quote["resume_status"] if approved else "cancelled"
+    outcome = "quote_approved" if approved else "quote_declined"
+    quote = {
+        **quote,
+        "status": "approved" if approved else "declined",
+        "authorization": authorization if approved else None,
+    }
+    job = await transition(
+        tx,
+        services,
+        job,
+        status,
+        by=by,
+        brief={**brief, "quote": quote},
+        budget_ceiling_eur=job["cost_estimate_eur"] if approved else job["budget_ceiling_eur"],
+    )
+    update = {
+        "outcome": outcome,
+        "decision_ticket_id": ticket["id"],
+        "quote_update_id": quote["update_id"],
+        "cost_estimate_eur": terms["amount_eur"],
+    }
+    await add_update(tx, job["id"], by=by, kind="change", body=update, at=services.now())
+    await notify_sessions(tx, services, job, outcome, by=by, extra=update)
+
+
+def matches_repair_entry(job: Row, request: Row) -> bool:
+    """Bind guest consent to the vendor, quote and visit on the current job."""
+    terms = request["decision"] or {}
+    brief = job["brief"] or {}
+    quote = brief.get("quote") or {}
+    planned = job["planned_at"]
+    return (
+        request["kind"] == "guest_consent"
+        and request["owner_type"] == "guest"
+        and request["owner_ref"] == request["reservation_id"]
+        and terms.get("consent_kind") == "entry"
+        and terms.get("for_ticket_id") == job["id"]
+        and request["id"] == brief.get("entry_consent_id")
+        and request["unit_id"] == job["unit_id"]
+        and (not job["reservation_id"] or request["reservation_id"] == job["reservation_id"])
+        and job["owner_type"] == "vendor"
+        and str(terms.get("vendor_id")) == job["owner_ref"]
+        and terms.get("repair_quote_update_id") == quote.get("update_id")
+        and planned is not None
+        and terms.get("visit_at") == planned.astimezone(UTC).isoformat()
+    )
+
+
+async def _publish_entry_answer(
+    tx: Tx, services: Any, request: Row, job: Row, granted: dict[str, Any], by: str
+) -> None:
+    outcome = "entry_granted" if granted["answer"] == "yes" else "entry_declined"
+    job = await transition(tx, services, job, job["status"], by=by)
+    update = {"outcome": outcome, "consent_ticket_id": request["id"]}
+    await add_update(tx, job["id"], by=by, kind="change", body=update, at=services.now())
+    await notify_sessions(tx, services, job, outcome, by=by, extra=update)
+
+
 def _granted(kind: str, body: dict[str, Any], ticket: Row) -> dict[str, Any]:
     options = {o["id"]: o for o in (ticket["decision"] or {}).get("options", [])}
     if kind == "choice":
@@ -174,6 +280,16 @@ def _granted(kind: str, body: dict[str, Any], ticket: Row) -> dict[str, Any]:
 async def decide(
     tx: Tx, services: Any, ticket_id: int, claims: Any, body: dict[str, Any]
 ) -> dict[str, Any]:
+    initial = await tx.get(tickets, ticket_id)
+    quote_terms = (initial["decision"] or {}) if initial and initial["type"] == "decision" else {}
+    is_quote = "quote_update_id" in quote_terms
+    is_entry = "repair_quote_update_id" in quote_terms
+    job = None
+    if is_quote or is_entry:
+        # Vendor updates take the job lock before replacing its pending requests.
+        job = await tx.first(
+            tx.select(tickets, tickets.c.id == quote_terms["for_ticket_id"]).with_for_update()
+        )
     ticket = await tx.first(tx.select(tickets, tickets.c.id == ticket_id).with_for_update())
     if ticket is None or ticket["type"] != "decision":
         raise DecisionRefused("not_found", "No such decision", 404)
@@ -182,9 +298,30 @@ async def decide(
     if ticket["status"] in ("expired", "cancelled"):
         raise DecisionRefused("expired", f"Decision is {ticket['status']}", 409)
     kind = ticket["kind"]
+    if is_entry:
+        if (
+            job is None
+            or job["status"] not in ("accepted", "blocked")
+            or not repair_authorized(job)
+            or not matches_repair_entry(job, ticket)
+        ):
+            raise DecisionRefused("stale_visit", "The visit is no longer current", 409)
+        if ticket["decide_by"] and services.now() >= ticket["decide_by"]:
+            raise DecisionRefused("expired", "The proposed visit has passed", 409)
+    if (
+        is_quote
+        and kind == "owner_consent"
+        and (claims.role != "property_manager" or claims.sub != ticket["owner_ref"])
+    ):
+        raise DecisionRefused("not_the_owner", "Only the named owner can decide this quote")
     granted = _granted(kind, body, ticket)
     dec = ticket["decision"] or {}
-    if kind in ("amount", "conditional") and not claims.step_up:
+    requires_step_up = (
+        kind in ("amount", "conditional")
+        or (is_quote and kind == "choice")
+        or (kind == "owner_consent" and dec.get("amount_eur") and granted["answer"] != "call_me")
+    )
+    if requires_step_up and not claims.step_up:
         raise DecisionRefused("step_up_required", "A second factor is needed for money decisions")
     # Whether this decider's team may grant it is the permission port's answer.
     context = {
@@ -196,19 +333,6 @@ async def decide(
     }
     now = services.now()
     remainder = None
-    if kind == "owner_consent" and granted["answer"] == "call_me":
-        await add_update(
-            tx,
-            ticket_id,
-            by=claims.sub,
-            kind="note",
-            body={"answer": "call_me", "note": body.get("note")},
-            at=now,
-        )
-        return {
-            "status": "open",
-            "note": "A call is not consent in writing; the request stays open",
-        }
     answer = await services.permission.check_decider(
         claims.as_decider(), f"ticket:decide:{kind}", context, granted, claims.step_up
     )
@@ -222,6 +346,20 @@ async def decide(
         if answer.reason == "step_up_required":
             raise DecisionRefused("step_up_required", "A second factor is needed")
         raise DecisionRefused(answer.reason or "wrong_team", "You may not decide this")
+    if kind == "owner_consent" and granted["answer"] == "call_me":
+        await add_update(
+            tx,
+            ticket_id,
+            by=claims.sub,
+            kind="note",
+            body={"answer": "call_me", "note": body.get("note")},
+            at=now,
+        )
+        await transition(tx, services, ticket, ticket["status"], by=claims.sub)
+        return {
+            "status": "open",
+            "note": "A call is not consent in writing; the request stays open",
+        }
     if (
         kind == "amount"
         and dec.get("amount_eur")
@@ -239,7 +377,19 @@ async def decide(
         decided_by=claims.sub,
         decided_at=now,
     )
-    await add_update(tx, ticket_id, by=claims.sub, kind="change", body={"decided": result}, at=now)
+    audit = {"decided": result}
+    if ticket["owner_type"] == "team":
+        audit["decider"] = {
+            "sub": claims.sub,
+            "role": claims.role,
+            "team": claims.team,
+            "step_up": claims.step_up,
+        }
+    await add_update(tx, ticket_id, by=claims.sub, kind="change", body=audit, at=now)
+    if is_quote:
+        await _apply_repair_quote(tx, services, decided, job, result, claims.sub)
+    if is_entry:
+        await _publish_entry_answer(tx, services, decided, job, granted, claims.sub)
     second = None
     if remainder and body.get("escalate_remainder", True):
         nxt = getattr(services.permission, "next_team", lambda t: None)(ticket["owner_ref"])
@@ -266,7 +416,9 @@ async def decide(
                     "review_threat": dec.get("review_threat"),
                 },
             )
-    resumes, stale_reason = await resume(tx, services, decided)
+    resumes, stale_reason = (
+        ([], None) if is_quote or is_entry else await resume(tx, services, decided)
+    )
     out: dict[str, Any] = {
         "status": "decided",
         "resumes_session_id": resumes[0] if resumes else None,
@@ -276,6 +428,8 @@ async def decide(
     if stale_reason:
         out["stale"] = True
         out["reason"] = stale_reason
+    if is_quote or is_entry:
+        out["job_id"] = quote_terms["for_ticket_id"]
     return out
 
 
@@ -354,7 +508,5 @@ async def resume(tx: Tx, services: Any, ticket: Row) -> tuple[list[int], str | N
         sessions.append(p["session_id"])
     if not rows:
         # Nobody waits on a tool call; still tell the linked sessions.
-        from app.tickets.service import notify_sessions
-
         await notify_sessions(tx, services, ticket, "decided", by=ticket["decided_by"] or "?")
     return sessions, stale_reason

@@ -8,7 +8,10 @@ import type {
   ClaimCheckResult,
   Conversation,
   CopilotCard,
+  DevActorClaims,
+  DevPersona,
   FieldJob,
+  GuestEntryConsent,
   KnowledgeEntry,
   OpsEmail,
   OwnerApproval,
@@ -62,6 +65,7 @@ export interface BootstrapPayload {
   cases: CaseRecord[]
   ownerApprovals: OwnerApproval[]
   ownerMessages: OwnerMessage[]
+  guestEntryConsents?: GuestEntryConsent[]
   activeCalls?: CallSession[]
 }
 
@@ -373,4 +377,242 @@ export async function postHandoffVoiceSession(
 
 export function openEventStream(): EventSource {
   return new EventSource(`${API_V1}/stream?heartbeatSec=15`)
+}
+
+function encodeAsciiJson(value: unknown): string {
+  return JSON.stringify(value).replace(/[\u0080-\uffff]/g, (ch) =>
+    `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`
+  )
+}
+
+function devActorHeaders(actor: DevActorClaims, extra?: Record<string, string>): HeadersInit {
+  // Strip display-only fields and ASCII-escape any non-Latin-1 characters so fetch() never rejects headers
+  const headerClaims: DevActorClaims = {
+    role: actor.role,
+    sub: actor.sub,
+    ...(actor.team ? { team: actor.team } : {}),
+    ...(actor.vendor_id != null ? { vendor_id: actor.vendor_id } : {}),
+    ...(actor.worker_id != null ? { worker_id: actor.worker_id } : {}),
+    ...(actor.property_ids?.length ? { property_ids: actor.property_ids } : {}),
+    ...(actor.reservation_ids?.length ? { reservation_ids: actor.reservation_ids } : {}),
+    ...(actor.step_up ? { step_up: true } : {}),
+    ...(actor.verified ? { verified: true } : {}),
+    ...(actor.language ? { language: actor.language } : {}),
+  }
+  return {
+    "X-Dev-Actor": encodeAsciiJson(headerClaims),
+    ...extra,
+  }
+}
+
+async function readApiError(res: Response, fallback: string): Promise<string> {
+  try {
+    const raw = await res.text()
+    if (!raw) return `${fallback} (${res.status})`
+    const parsed = JSON.parse(raw) as {
+      error?: { code?: string; message?: string } | string
+      detail?: { message?: string; code?: string } | string
+      message?: string
+    }
+    if (typeof parsed.error === "string") return parsed.error
+    if (parsed.error?.message) {
+      return parsed.error.code ? `${parsed.error.message} (${parsed.error.code})` : parsed.error.message
+    }
+    if (typeof parsed.detail === "string") return parsed.detail
+    if (parsed.detail?.message) {
+      return parsed.detail.code
+        ? `${parsed.detail.message} (${parsed.detail.code})`
+        : parsed.detail.message
+    }
+    if (parsed.message) return parsed.message
+    return `${fallback} (${res.status})`
+  } catch {
+    return `${fallback} (${res.status})`
+  }
+}
+
+export async function fetchSimPersonas(signal?: AbortSignal): Promise<DevPersona[]> {
+  const res = await fetch(`${API_V1}/sim/personas`, { signal })
+  if (!res.ok) throw new Error(await readApiError(res, "Load demo personas failed"))
+  const payload = await readJsonSafe<{ items?: DevPersona[] }>(res)
+  return Array.isArray(payload.items) ? payload.items : []
+}
+
+export async function postPropertyConsentDecision(
+  ticketId: string | number,
+  actor: DevActorClaims,
+  payload: {
+    answer: "yes" | "no" | "call_me"
+    note?: string
+    option_id?: string
+  }
+): Promise<{ id: number; status?: string; [key: string]: unknown }> {
+  const res = await fetch(`${API_V1}/property/consents/${encodeURIComponent(String(ticketId))}`, {
+    method: "POST",
+    headers: devActorHeaders(actor, { "Content-Type": "application/json" }),
+    body: JSON.stringify(payload),
+  })
+  if (!res.ok) {
+    throw new Error(await readApiError(res, "Owner consent decision failed"))
+  }
+  return readJsonSafe(res)
+}
+
+export async function postUploadPhoto(
+  file: File,
+  actor: DevActorClaims
+): Promise<{ url: string; mime: string }> {
+  const form = new FormData()
+  form.append("file", file, file.name || "proof.jpg")
+  const res = await fetch(`${API_V1}/uploads`, {
+    method: "POST",
+    headers: devActorHeaders(actor),
+    body: form,
+  })
+  if (!res.ok) {
+    throw new Error(await readApiError(res, "Photo upload failed"))
+  }
+  return readJsonSafe(res)
+}
+
+export async function postVendorAcceptTicket(
+  ticketId: number,
+  actor: DevActorClaims,
+  payload: { planned_at?: string; worker_id?: number } = {}
+): Promise<{ id: number; status?: string; [key: string]: unknown }> {
+  const res = await fetch(`${API_V1}/vendor/tickets/${encodeURIComponent(String(ticketId))}/accept`, {
+    method: "POST",
+    headers: devActorHeaders(actor, { "Content-Type": "application/json" }),
+    body: JSON.stringify(payload),
+  })
+  if (!res.ok) {
+    throw new Error(await readApiError(res, "Vendor ticket accept failed"))
+  }
+  return readJsonSafe(res)
+}
+
+export async function postVendorUpdateTicket(
+  ticketId: number,
+  actor: DevActorClaims,
+  payload: { note?: string; blocked_on?: string; photos?: string[]; cost_estimate_eur?: number }
+): Promise<{ id: number; status?: string; [key: string]: unknown }> {
+  const res = await fetch(`${API_V1}/vendor/tickets/${encodeURIComponent(String(ticketId))}/update`, {
+    method: "POST",
+    headers: devActorHeaders(actor, { "Content-Type": "application/json" }),
+    body: JSON.stringify(payload),
+  })
+  if (!res.ok) {
+    throw new Error(await readApiError(res, "Vendor ticket update failed"))
+  }
+  return readJsonSafe(res)
+}
+
+export async function postVendorDoneTicket(
+  ticketId: number,
+  actor: DevActorClaims,
+  payload: { note?: string; photos?: string[]; reading?: Record<string, unknown> }
+): Promise<{ id: number; status?: string; reading?: Record<string, unknown> | null }> {
+  const res = await fetch(`${API_V1}/vendor/tickets/${encodeURIComponent(String(ticketId))}/done`, {
+    method: "POST",
+    headers: devActorHeaders(actor, { "Content-Type": "application/json" }),
+    body: JSON.stringify(payload),
+  })
+  if (!res.ok) {
+    throw new Error(await readApiError(res, "Vendor completion failed"))
+  }
+  return readJsonSafe(res)
+}
+
+export async function postVendorRequestEntry(
+  ticketId: number,
+  actor: DevActorClaims
+): Promise<{ id?: number; status?: string; [key: string]: unknown }> {
+  const res = await fetch(
+    `${API_V1}/vendor/tickets/${encodeURIComponent(String(ticketId))}/request-entry`,
+    {
+      method: "POST",
+      headers: devActorHeaders(actor, { "Content-Type": "application/json" }),
+      body: JSON.stringify({}),
+    }
+  )
+  if (!res.ok) {
+    throw new Error(await readApiError(res, "Guest entry request failed"))
+  }
+  return readJsonSafe(res)
+}
+
+export async function postGuestEntryConsentDecision(
+  caseId: string | number,
+  decisionTicketId: number,
+  payload: {
+    reservationResourceId: string
+    answer: "yes" | "no"
+  }
+): Promise<GuestEntryConsent> {
+  const res = await fetch(
+    `${API_V1}/cases/${encodeURIComponent(String(caseId))}/entry-consents/${encodeURIComponent(String(decisionTicketId))}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  )
+  if (!res.ok) {
+    throw new Error(await readApiError(res, "Entry consent response failed"))
+  }
+  return readJsonSafe<GuestEntryConsent>(res)
+}
+
+export interface ServerTicketSummary {
+  id: number
+  type: string
+  kind?: string | null
+  title: string
+  owner_type: string
+  owner_ref: string
+  owner_name?: string | null
+  status: string
+  case_id?: number | null
+  case_ids?: number[] | null
+  unit_id?: string | null
+  unit_name?: string | null
+  due_at?: string | null
+  updated_at?: string | null
+  blocked_by?: number[]
+}
+
+export async function fetchCaseHandoverTickets(
+  caseId: string | number,
+  actor: DevActorClaims,
+  signal?: AbortSignal
+): Promise<ServerTicketSummary[]> {
+  const params = new URLSearchParams({
+    case_id: String(caseId),
+    type: "handover",
+  })
+  const res = await fetch(`${API_V1}/tickets?${params.toString()}`, {
+    headers: devActorHeaders(actor),
+    signal,
+  })
+  if (!res.ok) {
+    throw new Error(await readApiError(res, "Load handover tickets failed"))
+  }
+  const payload = await readJsonSafe<{ items?: ServerTicketSummary[] }>(res)
+  return Array.isArray(payload.items) ? payload.items : []
+}
+
+export async function postTicketDone(
+  ticketId: number,
+  actor: DevActorClaims,
+  payload: { note: string }
+): Promise<{ id: number; status: string }> {
+  const res = await fetch(`${API_V1}/tickets/${encodeURIComponent(String(ticketId))}/done`, {
+    method: "POST",
+    headers: devActorHeaders(actor, { "Content-Type": "application/json" }),
+    body: JSON.stringify(payload),
+  })
+  if (!res.ok) {
+    throw new Error(await readApiError(res, "Complete handover failed"))
+  }
+  return readJsonSafe<{ id: number; status: string }>(res)
 }

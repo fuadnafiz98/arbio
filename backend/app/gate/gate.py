@@ -27,6 +27,7 @@ from app.db.models import (
     outbound_calls,
     properties,
     reservations,
+    ticket_updates,
     units,
     vendor_time_off,
 )
@@ -262,6 +263,12 @@ async def submit(ctx: ToolCtx, tool: Tool, args: BaseModel, *, idem: str | None 
             await _append_result(tx, ctx, tool.name, idem, v)
             return v
 
+        if tool.name in ("open_tickets", "assign_vendor"):
+            from app.tools.work import with_live_callout
+
+            args = await with_live_callout(tx, ctx, args)
+            a = args.model_dump(mode="json")
+
         # 1. Hard rules.
         rule = await hard_rules.check(ctx, tx, tool.name, args)
         if rule.refuse:
@@ -316,15 +323,6 @@ async def submit(ctx: ToolCtx, tool: Tool, args: BaseModel, *, idem: str | None 
 
         level = answer.decision
         resumed = ctx.resumed_ticket
-        if resumed is not None and resumed["status"] == "decided":
-            level = "allow" if level == "ask" else level
-        elif rule.force_ask:
-            level = "ask"
-        elif ctx.force_ask and level in ("allow", "notify") and tool.name not in _ALWAYS_ALLOWED:
-            # A trial playbook or an unknown problem: every step above allow asks (section 15/16).
-            if level == "notify":
-                level = "ask"
-
         if level == "deny":
             v = Verdict("refused", reason=answer.reason or "Denied by policy", level="deny")
             v.decision_id = await _record(
@@ -332,6 +330,26 @@ async def submit(ctx: ToolCtx, tool: Tool, args: BaseModel, *, idem: str | None 
             )
             await _append_result(tx, ctx, tool.name, idem, v)
             return v
+
+        if rule.force_ask:
+            level = "ask"
+        elif (
+            level == "ask"
+            and answer.approver
+            and answer.approver.type == "property_manager"
+            and answer.approver.ref in rule.approved_owners
+        ):
+            level = "allow"
+        elif (
+            resumed is not None
+            and resumed["status"] == "decided"
+            and resumed["kind"] != "owner_consent"
+        ):
+            level = "allow" if level == "ask" else level
+        elif ctx.force_ask and level in ("allow", "notify") and tool.name not in _ALWAYS_ALLOWED:
+            # A trial playbook or an unknown problem: every step above allow asks (section 15/16).
+            if level == "notify":
+                level = "ask"
 
         if level == "ask":
             spec = await _decision_spec(ctx, tx, tool, args, answer, rule)
@@ -653,24 +671,38 @@ async def check_resume_freshness(
     # 4. Repeat decider authorization check when resuming a staff/admin decision.
     decided_by = ticket["decided_by"] if "decided_by" in ticket else None
     if decided_by and ticket["owner_type"] == "team":
-        res = ticket["result"] if isinstance(ticket["result"], dict) else {}
-        try:
-            check_res = await services.permission.check_decider(
-                decided_by,
-                "ticket:decide",
-                {
-                    "ticket_id": ticket["id"],
-                    "kind": ticket["kind"],
-                    "owner_team": ticket["owner_ref"],
-                    "at": now.isoformat(),
-                },
-                res,
-                step_up=True,
-            )
-            if not check_res.valid:
-                return f"decider no longer authorized ({check_res.reason or 'denied'})"
-        except PermissionUnavailable:
-            return "permission service unavailable during resume check"
+        audit = await tx.first(
+            tx.select(
+                ticket_updates,
+                ticket_updates.c.ticket_id == ticket["id"],
+                ticket_updates.c.kind == "change",
+                ticket_updates.c.by == decided_by,
+                ticket_updates.c.body.has_key("decider"),
+            ).order_by(ticket_updates.c.id.desc())
+        )
+        # Older decisions have no identity snapshot. The original authorization still applies.
+        if audit:
+            decider = audit["body"]["decider"]
+            terms = ticket["decision"] or {}
+            try:
+                check_res = await services.permission.check_decider(
+                    decider,
+                    f"ticket:decide:{ticket['kind']}",
+                    {
+                        "ticket_id": ticket["id"],
+                        "kind": ticket["kind"],
+                        "approver_ref": ticket["owner_ref"],
+                        "reservation_id": ticket["reservation_id"] or terms.get("reservation_id"),
+                        "property_id": (terms.get("property_ids") or [None])[0],
+                        "amount_eur": terms.get("amount_eur"),
+                    },
+                    ticket["result"] or {},
+                    step_up=decider["step_up"],
+                )
+                if not check_res.valid:
+                    return f"decider no longer authorized ({check_res.reason or 'denied'})"
+            except PermissionUnavailable:
+                return "permission service unavailable during resume check"
 
     # 5. Fact status freshness: a brief or fact referenced must not have turned conflicting.
     problem = await _fact_status_problem(tx, args)
@@ -719,10 +751,8 @@ async def _decision_spec(
         "limits": answer.limits,
     }
     if rule.force_ask:
-        approver_type = rule.force_ask["approver_type"]
-        approver_ref = rule.force_ask["approver_ref"]
-        spec.update(kind=rule.force_ask["kind"], why=rule.force_ask["why"])
-    if tool.decision:
+        spec.update(rule.force_ask)
+    elif tool.decision:
         spec.update(await tool.decision(ctx, tx, args, answer))
     spec["approver_type"] = spec.pop("approver_type", approver_type)
     spec["approver_ref"] = spec.pop("approver_ref", approver_ref)
@@ -742,6 +772,14 @@ def option_args(ticket: Any, base: dict[str, Any]) -> tuple[dict[str, Any] | Non
         if result.get("answer") != "yes":
             return None, f"{kind.replace('_', ' ')}: {result.get('answer')}"
         key = "consent_ticket_id" if kind == "guest_consent" else "owner_consent_ticket_id"
+        if kind == "owner_consent" and "tickets" in base:
+            specs = list(base["tickets"])
+            repair = (ticket["decision"] or {}).get("repair") or {}
+            index = repair.get("index")
+            # Legacy decisions have no line reference. A fresh gate check asks for scoped terms.
+            if isinstance(index, int) and 0 <= index < len(specs):
+                specs[index] = {**specs[index], key: ticket["id"]}
+            return {**base, "tickets": specs}, None
         return {**base, key: ticket["id"]}, None
     if kind == "conditional":
         if not result.get("approve"):
@@ -761,5 +799,10 @@ def option_args(ticket: Any, base: dict[str, Any]) -> tuple[dict[str, Any] | Non
     if opt_id in ("reject", "no"):
         return None, "decision: rejected"
     options = {o["id"]: o for o in (ticket["decision"] or {}).get("options", [])}
+    if opt_id not in options and (
+        base.get("surcharge_eur")
+        or any(spec.get("surcharge_eur") for spec in base.get("tickets", []))
+    ):
+        return None, "Select an explicit option to authorize the vendor call-out surcharge"
     patch = (options.get(opt_id) or {}).get("args") or {}
     return {**base, **patch, "decision_ticket_id": ticket["id"]}, None

@@ -18,6 +18,7 @@ import {
   loadAdminOperations,
   loadAdminTasks,
   loadCases,
+  loadDemo,
   loadDocs,
   loadField,
   loadGuest,
@@ -66,6 +67,7 @@ const CasesPage = pageComponent(loadCases, (m) => m.CasesPage)
 const FieldPage = pageComponent(loadField, (m) => m.FieldPage)
 const OwnerPortalPage = pageComponent(loadOwner, (m) => m.OwnerPortalPage)
 const PortfolioPage = pageComponent(loadPortfolio, (m) => m.PortfolioPage)
+const DemoStagePage = pageComponent(loadDemo, (m) => m.DemoStagePage)
 const DocsPage = pageComponent(loadDocs, (m) => m.DocsPage)
 
 function pageLabelFor(pathname: string) {
@@ -136,7 +138,20 @@ function RootLayout() {
   )
 }
 
+function DemoRoute() {
+  return (
+    <React.Suspense fallback={<div className="h-dvh w-full bg-sidebar" />}>
+      <DemoStagePage />
+    </React.Suspense>
+  )
+}
+
 const router = createBrowserRouter([
+  {
+    path: "/demo",
+    Component: DemoRoute,
+    ErrorBoundary: RootErrorBoundary,
+  },
   {
     path: "/",
     Component: RootLayout,

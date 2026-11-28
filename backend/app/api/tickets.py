@@ -187,6 +187,21 @@ async def _ticket(tx: Any, ticket_id: int) -> Any:
     return t
 
 
+def _require_repair_authorization(ticket: Any) -> None:
+    if not decision_tickets.repair_authorized(ticket):
+        raise ApiError(409, "quote_required", "The repair quote needs approval before work")
+
+
+def _require_completion_authority(ticket: Any, claims: Claims) -> None:
+    if (
+        ticket["type"] == "handover"
+        and ticket["owner_type"] == "team"
+        and ticket["owner_ref"] != claims.team
+    ):
+        raise ApiError(403, "wrong_team", "Only the owning team can complete this handover")
+    _require_repair_authorization(ticket)
+
+
 class AcceptBody(BaseModel):
     planned_at: AwareDatetime | None = None
 
@@ -199,6 +214,7 @@ async def accept(
         t = await _ticket(tx, ticket_id)
         if t["owner_type"] != "team" or t["owner_ref"] != claims.team:
             raise ApiError(403, "wrong_team", "Only the owning team accepts a hand-over")
+        _require_repair_authorization(t)
         if t["status"] not in ("open", "offered"):
             raise ApiError(409, "already_accepted", f"Ticket is {t['status']}")
         t = await ticket_service.transition(
@@ -250,6 +266,7 @@ class DoneBody(BaseModel):
 async def done(ticket_id: int, body: DoneBody, services: Svc, claims: Admin) -> dict[str, Any]:
     async with services.db.tx() as tx:
         t = await _ticket(tx, ticket_id)
+        _require_completion_authority(t, claims)
         if t["status"] not in ("open", "accepted", "blocked", "offered"):
             raise ApiError(409, "bad_state", f"Ticket is {t['status']}")
         t = await ticket_service.transition(
@@ -278,6 +295,7 @@ async def proof(ticket_id: int, body: ProofBody, services: Svc, claims: Admin) -
 
     async with services.db.tx() as tx:
         t = await _ticket(tx, ticket_id)
+        _require_completion_authority(t, claims)
         item: dict[str, Any] = {"kind": body.kind, "by_role": "admin"}
         if body.kind == "photo":
             item["url"] = body.url

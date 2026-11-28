@@ -85,6 +85,7 @@ async def test_guest_message_stream_and_staff_inbox(app_client, tmp_path, monkey
     client, services = app_client
     monkeypatch.setattr(services.settings, "upload_dir", tmp_path)
     rid = "rsv-3eeb36b503f1"
+    queue = services.bus.subscribe()
     worker = asyncio.create_task(run_forever(services, interval=0.01))
     try:
         response = await client.post(
@@ -97,6 +98,12 @@ async def test_guest_message_stream_and_staff_inbox(app_client, tmp_path, monkey
         message = data["guestMessage"]
         assert message["isIncoming"] and data["case"]["id"]
         assert message["reservationResourceId"] == rid
+        async with asyncio.timeout(10):
+            while True:
+                item = await queue.get()
+                if item.type == "turn.completed" and int(message["id"]) in item.body["message_ids"]:
+                    assert item.body["status"] == "done"
+                    break
         photo = await client.get(message["attachments"][0]["url"])
         assert photo.content.startswith(b"\xff\xd8\xff")
         conv = message["conversationId"]
@@ -141,6 +148,7 @@ async def test_guest_message_stream_and_staff_inbox(app_client, tmp_path, monkey
                 for kind, payload in events[first:complete]
             )
     finally:
+        services.bus.unsubscribe(queue)
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
 

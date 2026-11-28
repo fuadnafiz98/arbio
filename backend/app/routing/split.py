@@ -340,7 +340,10 @@ async def read_message(
         ),
         turns=[Turn(role="user", text=f"<guest_message>\n{text}\n</guest_message>", images=images)],
     )
-    out = await services.llm.ask(1, prompt, schema=SplitResult, offline=offline, purpose="split")
+    if {"danger", "health"} & set(flags):
+        out = await offline()
+    else:
+        out = await services.llm.ask(1, prompt, schema=SplitResult, offline=offline, purpose="split")
     result: SplitResult = out.data
     merged_flags = sorted(set(result.flags) | set(flags))
     merged_obs = {**offline_obs, **(result.observations or {})}

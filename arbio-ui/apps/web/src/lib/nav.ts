@@ -185,6 +185,13 @@ export const arbioViews: ArbioViewItem[] = [
     group: "system",
   },
   {
+    id: "demo",
+    title: "Device Stage",
+    subtitle: "iPhone 18 Pro Max & Safari 3-session view",
+    href: "/demo",
+    group: "system",
+  },
+  {
     id: "docs",
     title: "Design System",
     subtitle: "Arbio × Mono tokens & components",

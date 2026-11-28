@@ -250,6 +250,15 @@ async def test_consent_in_writing_only_with_yes_on_the_dashboard(app_client):
     assert r.json()["status"] == "open"
     async with services.db.tx() as tx:
         assert (await tx.get(tickets, t["id"]))["status"] == "open"
+    # A callback request survives reload and reaches another open browser without authorizing work.
+    from app.api.ui.stream import project
+
+    boot = (await client.get("/api/v1/bootstrap")).json()
+    approval = next(a for a in boot["ownerApprovals"] if a["id"] == str(t["id"]))
+    assert approval["status"] == "call_requested" and approval["decisionNote"] == "Ring me"
+    assert approval["ownerActorSub"] == t["owner_ref"] and approval["propertyId"] == LINDENHOF
+    update = next(e for e in services.bus.recent("ticket.updated") if e.body["id"] == t["id"])
+    assert ("approval.updated", approval) in await project(services, update)
     listed = (await client.get("/api/v1/property/consents", headers=PM_LINDENHOF)).json()["items"]
     assert listed[0]["status"] == "open" and listed[0]["amount_eur"] == 4380
     assert listed[0]["quote_ref"] == "eml:521d6787-9c6b-4b4b-a3f9-3f61714bd89f"

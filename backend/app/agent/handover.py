@@ -4,9 +4,10 @@ Rule 1: any sign of danger goes to a person at once, with the local emergency nu
 A case also goes to a person when the agent is stuck, over budget, or the guest asks.
 """
 
+from datetime import datetime
 from typing import Any
 
-from app.db.models import cases
+from app.db.models import cases, tickets
 from app.db.session import Row, Tx
 from app.events.stream import Audience
 from app.messages.store import conversation_for, send_outbound
@@ -18,13 +19,19 @@ EMERGENCY = {
 
 
 async def hand_over(
-    tx: Tx, services: Any, case: Row, reason: str, *, team: str = "guest_comm_de_at"
+    tx: Tx,
+    services: Any,
+    case: Row,
+    reason: str,
+    *,
+    team: str = "guest_comm_de_at",
+    due_at: datetime | None = None,
 ) -> Row:
-    if case["mode"] == "person":
+    if case["mode"] == "person" and due_at is None:
         return case
     from app.tickets.service import create
 
-    await create(
+    ticket, created = await create(
         tx,
         services,
         type="handover",
@@ -33,8 +40,13 @@ async def hand_over(
         owner_ref=team,
         case_id=case["id"],
         brief={"body": reason},
+        due_at=due_at,
         goal_key=f"handover:case:{case['id']}",
     )
+    if not created and due_at is not None and (ticket["due_at"] is None or due_at < ticket["due_at"]):
+        await tx.set(tickets, ticket["id"], due_at=due_at, updated_at=services.now())
+    if case["mode"] == "person" and "needs_person" in (case["flags"] or []):
+        return case
     row = await tx.set(
         cases,
         case["id"],

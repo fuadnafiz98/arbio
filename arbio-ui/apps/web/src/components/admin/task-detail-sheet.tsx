@@ -49,7 +49,8 @@ import {
   getUnitPhotos,
 } from "@/components/guest/guest-helpers"
 import { useArbioStore } from "@/data/store"
-import type { CasePriority, CaseRecord, CaseStatus, TeamName } from "@/data/types"
+import type { CasePriority, CaseRecord, CaseStatus, DevPersona, TeamName } from "@/data/types"
+import { fetchCaseHandoverTickets, type ServerTicketSummary } from "@/lib/api-client"
 
 type LeftSection = "tasks" | "investigate" | "timeline"
 type RightPane = "guest" | "agent"
@@ -62,8 +63,46 @@ interface TaskDetailSheetProps {
 
 const PRIORITY_OPTIONS: CasePriority[] = ["urgent", "high", "medium", "low"]
 
+const TEAM_SLUG_LABELS: Record<string, string> = {
+  guest_communication: "Guest Communication",
+  property_management: "Property Management",
+  central_ops: "Central Ops",
+  maintenance: "Maintenance",
+  guest_experience: "Guest Experience",
+  finops: "FinOps",
+  cleaning: "Cleaning Partner",
+}
+
+function formatOwnerTeamLabel(ownerRef: string | null | undefined, fallback?: string): string {
+  const slug = (ownerRef ?? "").trim().toLowerCase()
+  if (slug && TEAM_SLUG_LABELS[slug]) return TEAM_SLUG_LABELS[slug]
+  if (fallback) return fallback
+  if (!slug) return "Operations"
+  return slug
+    .split("_")
+    .filter(Boolean)
+    .map((part) => part[0]!.toUpperCase() + part.slice(1))
+    .join(" ")
+}
+
+interface NormalizedHandover {
+  ticketId: number
+  title: string
+  ownerType: string
+  ownerRef: string
+  teamLabel: string
+  status: string
+  assignee?: string
+}
+
+function isHandoverCompletedStatus(status: string): boolean {
+  return status === "proven" || status === "closed"
+}
+
 export function TaskDetailSheet({ activeCase, onOpenChange }: TaskDetailSheetProps) {
   const {
+    backendConnected,
+    personas,
     cases,
     units,
     reservations,
@@ -87,11 +126,15 @@ export function TaskDetailSheet({ activeCase, onOpenChange }: TaskDetailSheetPro
     triggerRemoteUnlock,
     simulateNextEvent,
     sendAgentMessage,
+    completeHandoverTicket,
     completeJob,
   } = useArbioStore()
 
   const activeCaseId = activeCase?.id ?? ""
+  const activeCaseStatus = activeCase?.status ?? ""
+  const activeCaseTasks = activeCase?.tasks
   const activeCaseTeam: TeamName = activeCase?.ownerTeam ?? "Guest Communication"
+  const isServerCase = backendConnected && /^\d+$/.test(activeCaseId)
 
   const [leftSectionState, setLeftSectionState] = React.useState<{
     caseId: string
@@ -135,7 +178,212 @@ export function TaskDetailSheet({ activeCase, onOpenChange }: TaskDetailSheetPro
     {}
   )
   const [executedActionIds, setExecutedActionIds] = React.useState<Set<string>>(() => new Set())
+  const [handoverNotes, setHandoverNotes] = React.useState<Record<number, string>>({})
+  const [handoverStaffSubByTicket, setHandoverStaffSubByTicket] = React.useState<
+    Record<number, string>
+  >({})
+  const [handoverSubmittingId, setHandoverSubmittingId] = React.useState<number | null>(null)
+  const [handoverErrorByTicket, setHandoverErrorByTicket] = React.useState<
+    Record<number, string | null>
+  >({})
+  const [handoverResultByTicket, setHandoverResultByTicket] = React.useState<
+    Record<number, { status: string; actorName: string; note: string }>
+  >({})
+  const [handoverRefreshNonce, setHandoverRefreshNonce] = React.useState(0)
+  const [handoverFetchState, setHandoverFetchState] = React.useState<{
+    key: string
+    tickets: ServerTicketSummary[]
+    error: string | null
+  }>({ key: "", tickets: [], error: null })
   const guestScrollRef = React.useRef<HTMLDivElement>(null)
+
+  const adminPersonas = React.useMemo(
+    () => personas.filter((persona) => persona.claims.role === "admin"),
+    [personas]
+  )
+  const firstAdminActor = adminPersonas[0]?.claims
+  const hasProjectedTicketTypes = React.useMemo(
+    () => Boolean(activeCaseTasks?.some((task) => task.ticketType != null)),
+    [activeCaseTasks]
+  )
+  const fallbackFetchKey =
+    isServerCase && !hasProjectedTicketTypes && firstAdminActor
+      ? `${activeCaseId}:${activeCaseStatus}:${activeCaseTasks?.length ?? 0}:${handoverRefreshNonce}`
+      : ""
+
+  React.useEffect(() => {
+    if (!fallbackFetchKey || !firstAdminActor) return
+    const controller = new AbortController()
+    let active = true
+    void fetchCaseHandoverTickets(activeCaseId, firstAdminActor, controller.signal)
+      .then((items) => {
+        if (!active) return
+        setHandoverFetchState({ key: fallbackFetchKey, tickets: items, error: null })
+      })
+      .catch((err) => {
+        if (!active || controller.signal.aborted) return
+        setHandoverFetchState({
+          key: fallbackFetchKey,
+          tickets: [],
+          error: err instanceof Error ? err.message : "Could not load handover tickets.",
+        })
+      })
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [activeCaseId, fallbackFetchKey, firstAdminActor])
+
+  const serverHandovers = React.useMemo<NormalizedHandover[]>(() => {
+    if (!isServerCase) return []
+    const base: NormalizedHandover[] = hasProjectedTicketTypes
+      ? (activeCaseTasks ?? [])
+          .filter((task) => task.ticketType === "handover" && /^\d+$/.test(task.id))
+          .map((task) => ({
+            ticketId: Number(task.id),
+            title: task.title,
+            ownerType: task.ownerType ?? "team",
+            ownerRef: task.ownerRef ?? "",
+            teamLabel: formatOwnerTeamLabel(task.ownerRef, task.team),
+            status: task.rawStatus ?? (task.done ? "proven" : "open"),
+            assignee: task.assignee,
+          }))
+      : handoverFetchState.key.startsWith(`${activeCaseId}:`)
+        ? handoverFetchState.tickets
+            .filter((ticket) => ticket.type === "handover")
+            .map((ticket) => ({
+              ticketId: ticket.id,
+              title: ticket.title,
+              ownerType: ticket.owner_type,
+              ownerRef: ticket.owner_ref,
+              teamLabel: formatOwnerTeamLabel(ticket.owner_ref, ticket.owner_name ?? undefined),
+              status: ticket.status,
+            }))
+        : []
+
+    return base.map((item) => {
+      const serverResult = handoverResultByTicket[item.ticketId]
+      if (!serverResult) return item
+      if (isHandoverCompletedStatus(item.status)) return item
+      return {
+        ...item,
+        status: serverResult.status || item.status,
+      }
+    })
+  }, [
+    activeCaseId,
+    activeCaseTasks,
+    handoverFetchState,
+    handoverResultByTicket,
+    hasProjectedTicketTypes,
+    isServerCase,
+  ])
+
+  const handoverByTicketId = React.useMemo(() => {
+    const map = new Map<number, NormalizedHandover>()
+    for (const item of serverHandovers) {
+      map.set(item.ticketId, item)
+    }
+    return map
+  }, [serverHandovers])
+
+  const handoverFetchError =
+    fallbackFetchKey && handoverFetchState.key === fallbackFetchKey
+      ? handoverFetchState.error
+      : null
+
+  const resolveStaffPersonaForHandover = React.useCallback(
+    (handover: NormalizedHandover): DevPersona | undefined => {
+      const explicitSub = handoverStaffSubByTicket[handover.ticketId]
+      if (explicitSub) {
+        const chosen = adminPersonas.find((p) => p.claims.sub === explicitSub)
+        if (chosen) return chosen
+      }
+      if (handover.ownerType === "team" && handover.ownerRef) {
+        const matchingTeam = adminPersonas.find((p) => p.claims.team === handover.ownerRef)
+        if (matchingTeam) return matchingTeam
+      }
+      return adminPersonas[0]
+    },
+    [adminPersonas, handoverStaffSubByTicket]
+  )
+
+  const handleCompleteHandover = React.useCallback(
+    async (handover: NormalizedHandover) => {
+      if (handoverSubmittingId !== null) return
+      const note = (handoverNotes[handover.ticketId] ?? "").trim()
+      if (!note) {
+        setHandoverErrorByTicket((prev) => ({
+          ...prev,
+          [handover.ticketId]: "Add a short completion note before marking the handover done.",
+        }))
+        return
+      }
+      const actorPersona = resolveStaffPersonaForHandover(handover)
+      if (!actorPersona) {
+        setHandoverErrorByTicket((prev) => ({
+          ...prev,
+          [handover.ticketId]: "No authenticated staff actor is available for this team.",
+        }))
+        return
+      }
+      const expectedOwnerRef =
+        handover.ownerType === "team" && handover.ownerRef ? handover.ownerRef : null
+      if (expectedOwnerRef && actorPersona.claims.team !== expectedOwnerRef) {
+        setHandoverErrorByTicket((prev) => ({
+          ...prev,
+          [handover.ticketId]: `Only a ${handover.teamLabel} (${expectedOwnerRef}) staff member can complete handover #${handover.ticketId}.`,
+        }))
+        return
+      }
+
+      setHandoverSubmittingId(handover.ticketId)
+      setHandoverErrorByTicket((prev) => ({ ...prev, [handover.ticketId]: null }))
+      try {
+        const res = await completeHandoverTicket(handover.ticketId, note, actorPersona.claims, {
+          expectedOwnerRef,
+        })
+        if (res.ok) {
+          setHandoverResultByTicket((prev) => ({
+            ...prev,
+            [handover.ticketId]: {
+              status: res.status ?? "proven",
+              actorName: actorPersona.claims.name ?? actorPersona.label,
+              note,
+            },
+          }))
+          setHandoverNotes((prev) => ({ ...prev, [handover.ticketId]: "" }))
+          setHandoverErrorByTicket((prev) => ({ ...prev, [handover.ticketId]: null }))
+          setHandoverRefreshNonce((n) => n + 1)
+        } else {
+          if (res.status) {
+            setHandoverResultByTicket((prev) => ({
+              ...prev,
+              [handover.ticketId]: {
+                status: res.status!,
+                actorName: actorPersona.claims.name ?? actorPersona.label,
+                note,
+              },
+            }))
+          }
+          setHandoverErrorByTicket((prev) => ({
+            ...prev,
+            [handover.ticketId]:
+              res.error ?? `Handover #${handover.ticketId} could not be marked done.`,
+          }))
+          setHandoverRefreshNonce((n) => n + 1)
+        }
+      } finally {
+        setHandoverSubmittingId(null)
+      }
+    },
+    [
+      completeHandoverTicket,
+      handoverNotes,
+      handoverSubmittingId,
+      resolveStaffPersonaForHandover,
+    ]
+  )
 
   const linkedUnits = React.useMemo(
     () => (activeCase ? getCaseUnits(activeCase, units) : []),
@@ -423,6 +671,12 @@ export function TaskDetailSheet({ activeCase, onOpenChange }: TaskDetailSheetPro
   const pendingApprovals = linkedApprovals.filter((a) => a.status === "pending")
   const pendingOps = linkedDecisions.filter((d) => !decidedOpsMap[d.id])
   const hasDecisions = linkedApprovals.length > 0 || linkedDecisions.length > 0
+  const openServerHandovers = serverHandovers.filter(
+    (handover) => !isHandoverCompletedStatus(handover.status)
+  )
+  const latestGuestMessage = linkedConversation
+    ? [...linkedConversation.messages].reverse().find((msg) => msg.isIncoming)
+    : undefined
   const internalComments = activeCase.timeline.filter((evt) => evt.kind === "comment")
 
   return (
@@ -475,20 +729,31 @@ export function TaskDetailSheet({ activeCase, onOpenChange }: TaskDetailSheetPro
               </Button>
             )}
 
-            <Button
-              type="button"
-              variant={activeCase.status === "resolved" ? "tactile-soft" : "tactile"}
-              size="sm"
-              onClick={() =>
-                updateCaseStatus(
-                  activeCase.id,
-                  activeCase.status === "resolved" ? "open" : "resolved"
-                )
-              }
-            >
-              <CheckIcon className="size-3.5 shrink-0" />
-              <span>{activeCase.status === "resolved" ? "Reopen" : "Resolve"}</span>
-            </Button>
+            {isServerCase ? (
+              <Badge
+                variant={activeCase.status === "resolved" ? "success" : "secondary"}
+                data-server-case-status={activeCase.status}
+                className="rounded-md font-mono text-[11px]"
+              >
+                {CASE_STATUS_COLUMNS.find((col) => col.value === activeCase.status)?.label ??
+                  activeCase.status}
+              </Badge>
+            ) : (
+              <Button
+                type="button"
+                variant={activeCase.status === "resolved" ? "tactile-soft" : "tactile"}
+                size="sm"
+                onClick={() =>
+                  updateCaseStatus(
+                    activeCase.id,
+                    activeCase.status === "resolved" ? "open" : "resolved"
+                  )
+                }
+              >
+                <CheckIcon className="size-3.5 shrink-0" />
+                <span>{activeCase.status === "resolved" ? "Reopen" : "Resolve"}</span>
+              </Button>
+            )}
 
             <Button
               type="button"
@@ -658,7 +923,16 @@ export function TaskDetailSheet({ activeCase, onOpenChange }: TaskDetailSheetPro
                   size="sm"
                   aria-label="Status"
                   value={activeCase.status}
-                  onChange={(e) => updateCaseStatus(activeCase.id, e.target.value as CaseStatus)}
+                  disabled={isServerCase}
+                  title={
+                    isServerCase
+                      ? "Live case status is synced from the backend"
+                      : undefined
+                  }
+                  onChange={(e) => {
+                    if (isServerCase) return
+                    updateCaseStatus(activeCase.id, e.target.value as CaseStatus)
+                  }}
                   className="rounded-lg bg-panel [&_select]:max-sm:text-base"
                 >
                   {CASE_STATUS_COLUMNS.map((col) => (
@@ -868,6 +1142,306 @@ export function TaskDetailSheet({ activeCase, onOpenChange }: TaskDetailSheetPro
                 </section>
               )}
 
+              {/* 4.5. SERVER STAFF HANDOVERS (Authoritative POST /api/v1/tickets/{id}/done) */}
+              {isServerCase && (serverHandovers.length > 0 || handoverFetchError) && (
+                <section className="space-y-3" aria-label="Staff handovers">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="font-mono text-xs font-semibold uppercase tracking-wide text-faint">
+                      Staff Handover
+                    </h2>
+                    {openServerHandovers.length > 0 ? (
+                      <Badge variant="warning" className="rounded-md font-mono text-[10px]">
+                        {openServerHandovers.length} open
+                      </Badge>
+                    ) : (
+                      <Badge variant="success" className="rounded-md font-mono text-[10px]">
+                        Proven
+                      </Badge>
+                    )}
+                  </div>
+
+                  {handoverFetchError && (
+                    <div
+                      role="alert"
+                      className="flex items-center justify-between gap-3 rounded-xl bg-destructive-muted px-4 py-3 text-xs text-destructive"
+                    >
+                      <span>{handoverFetchError}</span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => setHandoverRefreshNonce((n) => n + 1)}
+                      >
+                        Retry
+                      </Button>
+                    </div>
+                  )}
+
+                  <div className="space-y-3">
+                    {serverHandovers.map((handover) => {
+                      const isCompleted = isHandoverCompletedStatus(handover.status)
+                      const isSubmitting = handoverSubmittingId === handover.ticketId
+                      const actingPersona = resolveStaffPersonaForHandover(handover)
+                      const requiredTeam =
+                        handover.ownerType === "team" && handover.ownerRef
+                          ? handover.ownerRef
+                          : null
+                      const matchingTeamPersonas = requiredTeam
+                        ? adminPersonas.filter((p) => p.claims.team === requiredTeam)
+                        : adminPersonas
+                      const isWrongTeam = Boolean(
+                        requiredTeam &&
+                          actingPersona &&
+                          actingPersona.claims.team !== requiredTeam
+                      )
+                      const noMatchingStaff = Boolean(
+                        requiredTeam && matchingTeamPersonas.length === 0
+                      )
+                      const noteDraft = handoverNotes[handover.ticketId] ?? ""
+                      const inlineError = handoverErrorByTicket[handover.ticketId]
+                      const serverOutcome = handoverResultByTicket[handover.ticketId]
+
+                      if (isCompleted) {
+                        return (
+                          <div
+                            key={handover.ticketId}
+                            data-handover-ticket={handover.ticketId}
+                            data-handover-status={handover.status}
+                            className="space-y-2 rounded-xl border border-success/30 bg-success/5 p-4"
+                          >
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div className="min-w-0 space-y-0.5">
+                                <p className="text-sm font-semibold text-title">
+                                  Handover #{handover.ticketId} · {handover.title}
+                                </p>
+                                <p className="text-xs text-muted-foreground">
+                                  {handover.teamLabel}
+                                  {handover.ownerRef ? ` (${handover.ownerRef})` : ""}
+                                  {serverOutcome?.actorName
+                                    ? ` · Completed by ${serverOutcome.actorName}`
+                                    : ""}
+                                </p>
+                              </div>
+                              <Badge
+                                variant="success"
+                                className="shrink-0 rounded-md font-mono text-[10px]"
+                              >
+                                {handover.status}
+                              </Badge>
+                            </div>
+                            <div className="flex items-start gap-1.5 text-xs text-success">
+                              <CircleCheckIcon className="mt-0.5 size-3.5 shrink-0" />
+                              <span>
+                                {serverOutcome?.note
+                                  ? `Marked ${handover.status} on server: "${serverOutcome.note}"`
+                                  : `Marked ${handover.status} on server.`}
+                              </span>
+                            </div>
+                          </div>
+                        )
+                      }
+
+                      return (
+                        <div
+                          key={handover.ticketId}
+                          data-handover-ticket={handover.ticketId}
+                          data-handover-status={handover.status}
+                          className="space-y-3 rounded-xl border border-border/70 bg-panel p-4"
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="min-w-0 space-y-0.5">
+                              <p className="text-sm font-semibold text-title">
+                                Handover #{handover.ticketId} · {handover.title}
+                              </p>
+                              <p className="text-xs text-muted-foreground">
+                                Assigned team: <span className="font-medium text-foreground">{handover.teamLabel}</span>
+                                {handover.ownerRef ? (
+                                  <span className="font-mono text-[11px] text-faint">
+                                    {" "}
+                                    ({handover.ownerRef})
+                                  </span>
+                                ) : null}
+                              </p>
+                            </div>
+                            <Badge
+                              variant={handover.status === "blocked" ? "destructive" : "warning"}
+                              className="shrink-0 rounded-md font-mono text-[10px]"
+                            >
+                              {handover.status}
+                            </Badge>
+                          </div>
+
+                          {latestGuestMessage && (
+                            <div className="rounded-lg border border-border/60 bg-background px-3 py-2 text-xs">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-medium text-title">
+                                  Latest guest message ({linkedConversation?.recipientName ?? "Guest"})
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setRightPane("guest")
+                                    setMobilePane("guest")
+                                  }}
+                                  className="text-[11px] font-medium text-primary hover:underline lg:hidden"
+                                >
+                                  Open chat
+                                </button>
+                              </div>
+                              <p className="mt-1 line-clamp-3 text-pretty text-muted-foreground">
+                                “{latestGuestMessage.body}”
+                              </p>
+                            </div>
+                          )}
+
+                          <div className="space-y-1.5">
+                            <label
+                              htmlFor={`handover-staff-${handover.ticketId}`}
+                              className="block text-xs font-medium text-muted-foreground"
+                            >
+                              Acting staff member
+                            </label>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <NativeSelect
+                                id={`handover-staff-${handover.ticketId}`}
+                                size="sm"
+                                aria-label={`Acting staff member for handover #${handover.ticketId}`}
+                                value={actingPersona?.claims.sub ?? ""}
+                                disabled={isSubmitting || adminPersonas.length === 0}
+                                onChange={(e) => {
+                                  const nextSub = e.target.value
+                                  setHandoverStaffSubByTicket((prev) => ({
+                                    ...prev,
+                                    [handover.ticketId]: nextSub,
+                                  }))
+                                  setHandoverErrorByTicket((prev) => ({
+                                    ...prev,
+                                    [handover.ticketId]: null,
+                                  }))
+                                }}
+                                className="min-w-0 flex-1 rounded-lg bg-background [&_select]:max-sm:text-base"
+                              >
+                                {adminPersonas.length === 0 ? (
+                                  <NativeSelectOption value="">
+                                    No staff personas loaded
+                                  </NativeSelectOption>
+                                ) : (
+                                  adminPersonas.map((persona) => {
+                                    const matches =
+                                      !requiredTeam || persona.claims.team === requiredTeam
+                                    return (
+                                      <NativeSelectOption
+                                        key={persona.claims.sub}
+                                        value={persona.claims.sub}
+                                      >
+                                        {persona.label}
+                                        {!matches ? " (other team)" : ""}
+                                      </NativeSelectOption>
+                                    )
+                                  })
+                                )}
+                              </NativeSelect>
+                              {isWrongTeam && matchingTeamPersonas[0] && (
+                                <Button
+                                  type="button"
+                                  variant="tactile-soft"
+                                  size="sm"
+                                  disabled={isSubmitting}
+                                  onClick={() => {
+                                    setHandoverStaffSubByTicket((prev) => ({
+                                      ...prev,
+                                      [handover.ticketId]: matchingTeamPersonas[0]!.claims.sub,
+                                    }))
+                                    setHandoverErrorByTicket((prev) => ({
+                                      ...prev,
+                                      [handover.ticketId]: null,
+                                    }))
+                                  }}
+                                >
+                                  Switch to {matchingTeamPersonas[0].claims.name ?? matchingTeamPersonas[0].label}
+                                </Button>
+                              )}
+                            </div>
+                            {(isWrongTeam || noMatchingStaff) && requiredTeam && (
+                              <p className="text-xs text-warning">
+                                {noMatchingStaff
+                                  ? `No loaded staff persona belongs to team "${requiredTeam}".`
+                                  : `This handover is owned by "${requiredTeam}". Select a matching ${handover.teamLabel} staff member to mark it done.`}
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <label
+                              htmlFor={`handover-note-${handover.ticketId}`}
+                              className="block text-xs font-medium text-muted-foreground"
+                            >
+                              Handover completion note
+                            </label>
+                            <textarea
+                              id={`handover-note-${handover.ticketId}`}
+                              name={`handoverNote-${handover.ticketId}`}
+                              aria-label={`Completion note for handover #${handover.ticketId}`}
+                              rows={2}
+                              disabled={isSubmitting}
+                              value={noteDraft}
+                              onChange={(e) => {
+                                const nextVal = e.target.value
+                                setHandoverNotes((prev) => ({
+                                  ...prev,
+                                  [handover.ticketId]: nextVal,
+                                }))
+                                if (inlineError) {
+                                  setHandoverErrorByTicket((prev) => ({
+                                    ...prev,
+                                    [handover.ticketId]: null,
+                                  }))
+                                }
+                              }}
+                              placeholder="Confirm guest verified the repair and summarize handover closure…"
+                              className="field-sizing-content min-h-16 w-full resize-none rounded-lg border border-border/70 bg-background px-3 py-2 text-base leading-relaxed text-foreground outline-none placeholder:text-faint focus:border-foreground/30 disabled:opacity-60 sm:text-sm"
+                            />
+                          </div>
+
+                          {inlineError && (
+                            <div
+                              role="alert"
+                              className="flex items-start gap-2 rounded-lg bg-destructive-muted px-3 py-2 text-xs text-destructive"
+                            >
+                              <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
+                              <span>{inlineError}</span>
+                            </div>
+                          )}
+
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[11px] text-muted-foreground">
+                              Review guest confirmation in Guest Chat before completing.
+                            </span>
+                            <Button
+                              type="button"
+                              variant="brand"
+                              size="sm"
+                              disabled={
+                                isSubmitting ||
+                                handoverSubmittingId !== null ||
+                                !noteDraft.trim() ||
+                                !actingPersona ||
+                                isWrongTeam ||
+                                noMatchingStaff
+                              }
+                              onClick={() => void handleCompleteHandover(handover)}
+                            >
+                              <CheckIcon className="size-3.5 shrink-0" />
+                              <span>{isSubmitting ? "Completing…" : "Mark Handover Done"}</span>
+                            </Button>
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </section>
+              )}
+
               {/* 5. CLEAN SECTION TABS: Subtasks | Investigate | Timeline (Zero cluttered boxes!) */}
               <div className="space-y-4 pt-1">
                 <div className="flex max-w-full items-center justify-between gap-3 overflow-x-auto border-b border-border/60 pb-2.5">
@@ -909,39 +1483,87 @@ export function TaskDetailSheet({ activeCase, onOpenChange }: TaskDetailSheetPro
                 {leftSection === "tasks" && (
                   <div className="space-y-3">
                     <ul role="list" className="divide-y divide-border/50">
-                      {activeCase.tasks.map((task) => (
-                        <li
-                          key={task.id}
-                          className="flex items-start gap-3 py-3 first:pt-1"
-                        >
-                          <Checkbox
-                            id={`issue-task-${task.id}`}
-                            checked={task.done}
-                            onCheckedChange={() => toggleCaseTask(activeCase.id, task.id)}
-                            className="mt-0.5"
-                          />
-                          <label
-                            htmlFor={`issue-task-${task.id}`}
-                            className="min-w-0 flex-1 cursor-pointer"
+                      {activeCase.tasks.map((task) => {
+                        const isServerTask = isServerCase && /^\d+$/.test(task.id)
+                        const matchedHandover = isServerTask
+                          ? handoverByTicketId.get(Number(task.id))
+                          : undefined
+                        const authoritativeStatus =
+                          matchedHandover?.status ??
+                          task.rawStatus ??
+                          (task.done ? "proven" : "open")
+                        const isTaskDone = isServerTask
+                          ? isHandoverCompletedStatus(authoritativeStatus) ||
+                            authoritativeStatus === "decided" ||
+                            task.done
+                          : task.done
+
+                        return (
+                          <li
+                            key={task.id}
+                            className="flex items-start gap-3 py-3 first:pt-1"
                           >
-                            <p
+                            <Checkbox
+                              id={`issue-task-${task.id}`}
+                              checked={isTaskDone}
+                              disabled={isServerTask}
+                              onCheckedChange={() => {
+                                if (isServerTask) return
+                                toggleCaseTask(activeCase.id, task.id)
+                              }}
+                              className="mt-0.5"
+                            />
+                            <label
+                              htmlFor={`issue-task-${task.id}`}
                               className={cn(
-                                "text-sm leading-snug",
-                                task.done ? "text-faint line-through" : "font-medium text-title"
+                                "min-w-0 flex-1",
+                                isServerTask ? "cursor-default" : "cursor-pointer"
                               )}
                             >
-                              {task.title}
-                            </p>
-                            <p className="mt-0.5 text-xs text-muted-foreground">
-                              {task.team}
-                              {task.assignee ? ` · ${task.assignee}` : ""} ·{" "}
-                              <span className="font-mono text-faint tabular-nums">
-                                {task.dueLabel}
-                              </span>
-                            </p>
-                          </label>
-                        </li>
-                      ))}
+                              <div className="flex flex-wrap items-center gap-2">
+                                <p
+                                  className={cn(
+                                    "text-sm leading-snug",
+                                    isTaskDone
+                                      ? "text-faint line-through"
+                                      : "font-medium text-title"
+                                  )}
+                                >
+                                  {task.title}
+                                </p>
+                                {isServerTask && (
+                                  <Badge
+                                    variant={isTaskDone ? "success" : "secondary"}
+                                    className="rounded-md font-mono text-[10px]"
+                                  >
+                                    {task.ticketType === "handover" || matchedHandover
+                                      ? `handover · ${authoritativeStatus}`
+                                      : authoritativeStatus}
+                                  </Badge>
+                                )}
+                              </div>
+                              <p className="mt-0.5 text-xs text-muted-foreground">
+                                {task.team}
+                                {task.assignee ? ` · ${task.assignee}` : ""}
+                                {task.dueLabel ? (
+                                  <>
+                                    {" "}
+                                    ·{" "}
+                                    <span className="font-mono text-faint tabular-nums">
+                                      {task.dueLabel}
+                                    </span>
+                                  </>
+                                ) : null}
+                                {isServerTask &&
+                                !isTaskDone &&
+                                (task.ticketType === "handover" || matchedHandover)
+                                  ? " · Complete in Staff Handover above"
+                                  : ""}
+                              </p>
+                            </label>
+                          </li>
+                        )
+                      })}
                     </ul>
 
                     <form
@@ -1496,7 +2118,7 @@ export function TaskDetailSheet({ activeCase, onOpenChange }: TaskDetailSheetPro
               {rightPane === "guest" && linkedConversation && (
                 <span className="truncate font-mono text-[11px] text-faint">
                   {formatChannelName(linkedConversation.channel)} ·{" "}
-                  {primaryGuest?.guest.preferredLanguage.toUpperCase() ?? "EN"}
+                  {primaryGuest?.guest?.preferredLanguage?.toUpperCase() ?? "EN"}
                 </span>
               )}
               {rightPane === "agent" && (
