@@ -41,6 +41,7 @@ ui-mockup/
 problem-statement.md
 skills-lock.json
 **/README.md
+!/README.md
 arbio-backend/FRONTEND_HANDOFF.md
 arbio-ui/.agents/
 arbio-ui/.claude/
