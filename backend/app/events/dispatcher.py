@@ -68,6 +68,8 @@ async def release_scheduled(services: Any) -> int:
 
 
 async def dispatch_pending(services: Any, limit: int = 100) -> int:
+    from datetime import timedelta
+
     import sqlalchemy as sa
 
     await release_scheduled(services)
@@ -84,7 +86,10 @@ async def dispatch_pending(services: Any, limit: int = 100) -> int:
             )
             .order_by(outbound_calls.c.id)
             .limit(limit)
+            .with_for_update(skip_locked=True)
         )
+        for row in rows:
+            await tx.set(outbound_calls, row["id"], status="sending")
     sent = 0
     for row in rows:
         body = row["body"]
@@ -104,11 +109,25 @@ async def dispatch_pending(services: Any, limit: int = 100) -> int:
         except NotificationUnavailable:
             async with services.db.tx() as tx:
                 attempts = row["attempts"] + 1
+                backoff = min(60, 2**attempts)
                 await tx.set(
                     outbound_calls,
                     row["id"],
                     attempts=attempts,
                     status="failed" if attempts >= MAX_ATTEMPTS else "pending",
+                    deliver_after=services.now() + timedelta(seconds=backoff)
+                    if attempts < MAX_ATTEMPTS
+                    else row["deliver_after"],
+                )
+            continue
+        except Exception:
+            log.exception("Outbound call %s failed unexpectedly", row["id"])
+            async with services.db.tx() as tx:
+                await tx.set(
+                    outbound_calls,
+                    row["id"],
+                    attempts=row["attempts"] + 1,
+                    status="failed",
                 )
             continue
         async with services.db.tx() as tx:

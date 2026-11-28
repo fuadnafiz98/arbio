@@ -46,6 +46,29 @@ ACTIONS: list[tuple[str, str]] = [
     (r"bring|place|deliver|store", "deliver"),
 ]
 
+TRADES = {
+    "washing_machine": "appliance",
+    "dryer": "appliance",
+    "smoke_detector": "handyman",
+    "lock_battery": "handyman",
+    "key_box": "handyman",
+    "boiler": "heating",
+    "heating": "heating",
+    "electric_heater": "handyman",
+    "internet": "electrical",
+    "drain": "plumbing",
+    "dehumidifier": "handyman",
+    "mould": "cleaning",
+    "pests": "pest_control",
+    "towels": "cleaning",
+    "beds": "cleaning",
+    "trash": "cleaning",
+    "terrace_furniture": "handyman",
+    "door": "locksmith",
+    "baby_cot": "cleaning",
+    "high_chair": "cleaning",
+}
+
 
 def slugify(name: str) -> str:
     text = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
@@ -87,26 +110,8 @@ def for_pack_job(name: str, department: str, unit_slug: str, reservation_id: str
 def trade_for(text: str, department: str | None = None) -> str:
     if department == "housekeeping":
         return "cleaning"
-    thing = thing_of(text)
-    return {
-        "washing_machine": "appliance",
-        "dryer": "appliance",
-        "smoke_detector": "handyman",
-        "lock_battery": "handyman",
-        "key_box": "handyman",
-        "boiler": "heating",
-        "heating": "heating",
-        "electric_heater": "handyman",
-        "internet": "electrical",
-        "drain": "plumbing",
-        "dehumidifier": "handyman",
-        "mould": "painting" if re.search(r"paint|treat", text.lower()) else "cleaning",
-        "pests": "pest_control",
-        "towels": "cleaning",
-        "beds": "cleaning",
-        "trash": "cleaning",
-        "terrace_furniture": "handyman",
-        "door": "locksmith",
-        "baby_cot": "cleaning",
-        "high_chair": "cleaning",
-    }.get(thing or "", "handyman")
+    candidate = text.strip().lower()
+    thing = candidate if candidate in TRADES else thing_of(text)
+    if thing == "mould" and re.search(r"paint|treat", candidate):
+        return "painting"
+    return TRADES.get(thing or "", "handyman")

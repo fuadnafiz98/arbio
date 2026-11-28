@@ -14,6 +14,8 @@ from app.feedback import effects as fx
 REASONS = (
     "wrong_playbook",
     "wrong_step",
+    "wrong_rule",
+    "wrong_rank",
     "wrong_team",
     "wrong_vendor",
     "wrong_message",

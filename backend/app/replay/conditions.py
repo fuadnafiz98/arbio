@@ -139,7 +139,9 @@ async def s04_team_went(tx: Tx, services: Any) -> bool:
             tickets.c.status.in_(("accepted", "done_claimed", "proven")),
         )
     )
-    return any(r["planned_at"] and r["planned_at"].astimezone().hour <= 11 for r in rows)
+    from app.timeutil import DEFAULT_ZONE as BERLIN
+
+    return any(r["planned_at"] and r["planned_at"].astimezone(BERLIN).hour <= 11 for r in rows)
 
 
 async def s04_called_bm(tx: Tx, services: Any) -> bool:

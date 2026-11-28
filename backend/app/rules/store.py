@@ -137,7 +137,9 @@ async def active_rank_rules(tx: Tx) -> list[dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
-async def _playbook_step_ids(tx: Tx, playbook_id: str | None) -> tuple[list[str] | None, dict[str, list[Any]] | None]:
+async def _playbook_step_ids(
+    tx: Tx, playbook_id: str | None
+) -> tuple[list[str] | None, dict[str, list[Any]] | None]:
     if not playbook_id:
         return None, None
     from app.playbooks import store as pb_store
@@ -165,9 +167,7 @@ async def create_rule(
     if pb_id and step_ids == []:
         raise RuleError([f"unknown playbook {pb_id!r}"])
     existing_active = (
-        [dict(r) for r in await list_rules(tx, playbook_id=pb_id, status="active")]
-        if pb_id
-        else []
+        [dict(r) for r in await list_rules(tx, playbook_id=pb_id, status="active")] if pb_id else []
     )
     parsed, errors = validate_rule(
         raw,
@@ -339,6 +339,7 @@ async def evaluate_shadow_rules(
     snap: FactSnapshot,
     *,
     actual_tool: str | None,
+    actual_reply: str | None = None,
 ) -> list[dict[str, Any]]:
     """Run shadow rules without acting; count agreement and auto-activate gather/say rules."""
     shadows = await shadow_rules_for(tx, playbook_id, step)
@@ -348,7 +349,17 @@ async def evaluate_shadow_rules(
             continue
         then = r.get("then") or {}
         want_tool = then.get("tool")
-        agreed = (want_tool is None) or (actual_tool == want_tool)
+        if r["kind"] == "say":
+            if not actual_reply:
+                continue
+            low = actual_reply.lower()
+            must = (then.get("must_say") or "").strip().lower()
+            must_not = (then.get("must_not_say") or "").strip().lower()
+            agreed = (not must or must in low) and (not must_not or must_not not in low)
+        elif want_tool is not None:
+            agreed = actual_tool == want_tool
+        else:
+            continue
         if agreed:
             agree = int(r["shadow_agree"] or 0) + 1
             disagree = int(r["shadow_disagree"] or 0)
@@ -359,7 +370,10 @@ async def evaluate_shadow_rules(
                 and agree >= AUTO_ACTIVATE_AGREEMENTS
                 and disagree == 0
             ):
-                await set_status(tx, services, r["id"], "active", by="auto_shadow")
+                try:
+                    await set_status(tx, services, r["id"], "active", by="auto_shadow")
+                except RuleError:
+                    pass
             out.append({"rule_id": r["id"], "agreed": True, "shadow_agree": agree})
         else:
             disagree = int(r["shadow_disagree"] or 0) + 1

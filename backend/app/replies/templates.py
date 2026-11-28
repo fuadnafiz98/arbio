@@ -83,7 +83,11 @@ def maybe_template(
     if len(points) in (1, 2):
         cred = next((p for p in points if getattr(p, "key", "") == "credential"), None)
         others = [p for p in points if p is not cred]
-        if cred and all(getattr(p, "key", "") == "ask_if_solved" for p in others):
+        if (
+            cred
+            and getattr(cred, "fact_status", "confirmed") == "confirmed"
+            and all(getattr(p, "key", "") == "ask_if_solved" for p in others)
+        ):
             return render_credential(
                 language,
                 kind=str(cred.params.get("kind") or "code"),

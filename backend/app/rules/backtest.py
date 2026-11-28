@@ -67,9 +67,7 @@ async def backtest_rule(
     where = [decisions.c.snapshot.isnot(None)]
     if rule.get("playbook_id"):
         where.append(decisions.c.situation_type == rule["playbook_id"])
-    rows = await tx.all(
-        tx.select(decisions, *where).order_by(decisions.c.id.desc()).limit(limit)
-    )
+    rows = await tx.all(tx.select(decisions, *where).order_by(decisions.c.id.desc()).limit(limit))
     need_ids = sorted({int(r["need_id"]) for r in rows if r["need_id"]})
     need_statuses: dict[int, str] = {}
     if need_ids:

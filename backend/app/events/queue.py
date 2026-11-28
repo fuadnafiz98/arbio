@@ -33,11 +33,22 @@ async def enqueue(tx: Tx, services: Any, ev: EventIn) -> tuple[int, bool]:
     existing = await tx.first(tx.select(events, events.c.dedupe_key == key))
     if existing:
         return existing["id"], True
-    scope = Scope(
-        ev.refs.get("reservationResourceId") or ev.refs.get("reservation_id"),
-        ev.refs.get("unitResourceId") or ev.refs.get("unit_id"),
-        ev.refs.get("property_id"),
-    )
+    rsv_id = ev.refs.get("reservationResourceId") or ev.refs.get("reservation_id")
+    unit_id = ev.refs.get("unitResourceId") or ev.refs.get("unit_id")
+    prop_id = ev.refs.get("property_id")
+    if not (rsv_id or unit_id or prop_id) and ev.text:
+        from app.routing.places import PlaceIndex
+
+        places = await PlaceIndex.build(tx)
+        matched = places.resolve(ev.text)
+        if matched:
+            if matched.scope_type == "unit":
+                unit_id = matched.scope_id
+            prop_id = matched.property_id or (
+                matched.scope_id if matched.scope_type == "property" else None
+            )
+    fallback_id = "evt-" + hashlib.sha256(key.encode()).hexdigest()[:12]
+    scope = Scope(rsv_id, unit_id, prop_id, fallback_id=fallback_id)
     text, found = services.redactor.scrub(ev.text, scope)
     if found:
         from app.ingest import credentials as vault_store

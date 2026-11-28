@@ -49,11 +49,34 @@ DDL = {
 MAX_BUFFER = 20_000
 
 
-def _value(v: Any) -> Any:
+_STRING_COLUMNS = {
+    "organisation_id",
+    "kind",
+    "source",
+    "status",
+    "summary",
+    "tool",
+    "lane",
+    "level",
+    "verdict",
+    "decided",
+    "policy_version",
+    "actor",
+    "model",
+    "purpose",
+    "handler",
+    "outcome",
+    "audience",
+    "language",
+    "sent_by",
+}
+
+
+def _value(v: Any, key: str = "") -> Any:
     if isinstance(v, datetime):
         return v.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
     if v is None:
-        return 0
+        return "" if key in _STRING_COLUMNS else 0
     return v
 
 
@@ -68,15 +91,13 @@ class Analytics:
         self.history: dict[str, deque] = defaultdict(lambda: deque(maxlen=MAX_BUFFER))
 
     def log(self, table: str, row: dict[str, Any]) -> None:
-        clean = {k: _value(v) for k, v in row.items()}
+        clean = {k: _value(v, k) for k, v in row.items()}
         self.buffer[table].append(clean)
         self.history[table].append(clean)
 
     async def _post(self, query: str, body: str | None = None) -> httpx.Response:
         url = httpx.URL(self.url).copy_merge_params({"query": query})
-        return await self.http.post(
-            url, content=body.encode() if body else None, timeout=5
-        )
+        return await self.http.post(url, content=body.encode() if body else None, timeout=5)
 
     async def ensure_tables(self) -> bool:
         if not self.enabled:

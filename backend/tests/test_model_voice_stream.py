@@ -5,8 +5,6 @@ response; everything around it (prompt assembly, validation, the gate, caching, 
 llm_calls log) is the real code.
 """
 
-import json
-
 import pytest
 from pydantic import SecretStr
 from starlette.testclient import TestClient
@@ -104,21 +102,31 @@ def test_voice_socket_in_text_mode(engine_env):
         from app.replay.pack_loader import load_pack
 
         tc.portal.call(load_pack, app.state.services)
-        dev = json.dumps({"role": "guest", "sub": "g", "reservation_ids": [SARAH]})
-        with tc.websocket_connect(f"/api/v1/voice/ws?dev_actor={dev}") as ws:
-            ws.send_json({"type": "start", "language": "en"})
+        created = tc.post(
+            "/api/v1/voice/sessions",
+            json={"reservationId": SARAH, "callKind": "ai_voice", "initiatedBy": "guest"},
+        )
+        assert created.status_code == 201
+        ws_url = created.json()["wsUrl"]
+        with tc.websocket_connect(ws_url) as ws:
             ready = ws.receive_json()
-            assert ready["type"] == "ready" and ready["text_mode"] is True
-            ws.send_json({"type": "text", "text": "Hi, what is the check-out time on Sunday?"})
+            assert ready["type"] == "session_ready"
+            ws.send_json(
+                {"type": "text_input", "text": "Hi, what is the check-out time on Sunday?"}
+            )
             kinds = []
-            for _ in range(6):
+            for _ in range(10):
                 msg = ws.receive_json()
                 kinds.append(msg["type"])
-                if msg["type"] == "reply_text" and not msg.get("holding"):
+                if (
+                    msg["type"] == "transcript"
+                    and msg.get("speaker") == "ai"
+                    and "concierge" not in msg.get("text", "").lower()
+                ):
                     assert "{{cred:" not in msg["text"]
                     break
-            assert "transcript" in kinds and "reply_text" in kinds
-            ws.send_json({"type": "stop"})
+            assert "transcript" in kinds
+            ws.send_json({"type": "end_call"})
 
 
 async def test_stream_is_filtered_by_role(app_client):

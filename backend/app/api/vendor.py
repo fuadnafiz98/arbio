@@ -820,6 +820,42 @@ async def vendor_update(ticket_id: int, body: UpdateIn, claims: Who, services: S
             },
             at=now,
         )
+        # Code reaction (section 17): blocked or new ETA updates linked fault, flags
+        # threatened promises, wakes linked cases, and re-ranks them.
+        if body.blocked_on or body.eta:
+            from app.db.models import promises as promises_tbl
+            from app.faults import service as fault_service
+            from app.ranking.score import rank_linked, rank_ticket
+
+            if row["fault_id"] and body.eta:
+                await fault_service.set_eta(
+                    tx,
+                    services,
+                    row["fault_id"],
+                    eta_at=body.eta,
+                    eta_status="confirmed",
+                    by=vendor["name"] if vendor else claims.sub,
+                )
+            linked_cids = list(
+                dict.fromkeys(
+                    [c for c in (row["case_ids"] or []) if c]
+                    + ([row["case_id"]] if row["case_id"] else [])
+                )
+            )
+            if linked_cids:
+                open_proms = await tx.all(
+                    tx.select(
+                        promises_tbl,
+                        promises_tbl.c.case_id.in_(linked_cids),
+                        promises_tbl.c.status == "open",
+                    )
+                )
+                for pr in open_proms:
+                    if body.blocked_on or (body.eta and pr["due_at"] and pr["due_at"] < body.eta):
+                        await tx.set(promises_tbl, pr["id"], status="renegotiated")
+                for cid in linked_cids:
+                    await rank_linked(tx, services, case_id=cid)
+            await rank_ticket(tx, services, row["id"])
         await notify_sessions(
             tx,
             services,
@@ -862,7 +898,12 @@ async def vendor_done(ticket_id: int, body: DoneIn, claims: Who, services: Svc):
                 match = False
                 if handle and code:
                     result = await vault_store.confirm_by_reading(
-                        tx, services.vault, handle, code, by=f"vendor:{vid}:{claims.sub}"
+                        tx,
+                        services.vault,
+                        handle,
+                        code,
+                        by=f"vendor:{vid}:{claims.sub}",
+                        services=services,
                     )
                     match = result == "confirmed"
                 # The value read on site is never stored, only whether it matched.

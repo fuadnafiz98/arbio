@@ -209,7 +209,11 @@ def evaluate_step(
 
     # 2. require (holds do rules if its blocking condition matches)
     for r in ordered:
-        if r.get("kind") == "require" and int(r["id"]) not in skip_ids and matches(r.get("when"), snap):
+        if (
+            r.get("kind") == "require"
+            and int(r["id"]) not in skip_ids
+            and matches(r.get("when"), snap)
+        ):
             res.matched_any = True
             res.fired_rule_ids.append(int(r["id"]))
             then = r.get("then") or {}
@@ -226,7 +230,11 @@ def evaluate_step(
 
     # 3. gather (run a read tool to fill an unknown fact)
     for r in ordered:
-        if r.get("kind") == "gather" and int(r["id"]) not in skip_ids and matches(r.get("when"), snap):
+        if (
+            r.get("kind") == "gather"
+            and int(r["id"]) not in skip_ids
+            and matches(r.get("when"), snap)
+        ):
             then = r.get("then") or {}
             tool = then.get("tool")
             if tool and tool in res.forbidden_tools:
@@ -245,7 +253,11 @@ def evaluate_step(
 
     # 4. escalate
     for r in ordered:
-        if r.get("kind") == "escalate" and int(r["id"]) not in skip_ids and matches(r.get("when"), snap):
+        if (
+            r.get("kind") == "escalate"
+            and int(r["id"]) not in skip_ids
+            and matches(r.get("when"), snap)
+        ):
             then = r.get("then") or {}
             res.matched_any = True
             res.fired_rule_ids.append(int(r["id"]))
@@ -278,7 +290,11 @@ def evaluate_step(
 
     # 6. wait (schedule a wake and end the turn)
     for r in ordered:
-        if r.get("kind") == "wait" and int(r["id"]) not in skip_ids and matches(r.get("when"), snap):
+        if (
+            r.get("kind") == "wait"
+            and int(r["id"]) not in skip_ids
+            and matches(r.get("when"), snap)
+        ):
             then = r.get("then") or {}
             res.matched_any = True
             res.fired_rule_ids.append(int(r["id"]))

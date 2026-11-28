@@ -39,9 +39,7 @@ class RankResult:
     reasons: list[str] = field(default_factory=list)
 
 
-def score_case_snapshot(
-    snap: FactSnapshot, rank_rules: list[dict[str, Any]]
-) -> RankResult:
+def score_case_snapshot(snap: FactSnapshot, rank_rules: list[dict[str, Any]]) -> RankResult:
     """Pure computation of ``(band, score, reasons)`` from snapshot and active ``rank`` rules."""
     band, reasons = case_band(snap)
     score = 0
@@ -83,7 +81,9 @@ async def rank_case(
         return None
     if snap is None:
         need = await tx.first(
-            tx.select(needs, needs.c.case_id == case_id, needs.c.status == "open").order_by(needs.c.id)
+            tx.select(needs, needs.c.case_id == case_id, needs.c.status == "open").order_by(
+                needs.c.id
+            )
         )
         snap = await build_snapshot(tx, services, case=case, need=need, observations=observations)
     rules = await active_rank_rules(tx)
@@ -167,7 +167,9 @@ async def rank_ticket(tx: Tx, services: Any, ticket_id: int) -> RankResult | Non
             case_ids.add(int(n["case_id"]))
     if fault_ids:
         for imp in await tx.all(
-            tx.select(impacts, impacts.c.fault_id.in_(list(fault_ids)), impacts.c.case_id.isnot(None))
+            tx.select(
+                impacts, impacts.c.fault_id.in_(list(fault_ids)), impacts.c.case_id.isnot(None)
+            )
         ):
             case_ids.add(int(imp["case_id"]))
 
@@ -241,7 +243,9 @@ async def rank_fault(tx: Tx, services: Any, fault_id: int) -> RankResult | None:
         linked = await tx.all(tx.select(cases, cases.c.id.in_(case_ids)))
         open_cases = [c for c in linked if c["status"] == "open"] or linked
         band = min(int(c["rank_band"] or 3) for c in open_cases)
-        score = max(int(c["rank_score"] or 0) for c in open_cases if int(c["rank_band"] or 3) == band)
+        score = max(
+            int(c["rank_score"] or 0) for c in open_cases if int(c["rank_band"] or 3) == band
+        )
         reasons.append(f"affects {len(imps)} stay(s)")
     else:
         band = 2 if f["family"] in ("lock_battery", "double_booking") else 3
@@ -281,9 +285,22 @@ async def rank_linked(
             )
         ):
             ticket_ids.add(int(t["id"]))
+        need_ids: list[int] = []
         for n in await tx.all(tx.select(needs, needs.c.case_id == case_id)):
+            need_ids.append(int(n["id"]))
             if n["fault_id"]:
                 fault_ids.add(int(n["fault_id"]))
+        for lnk in await tx.all(
+            tx.select(
+                ticket_links,
+                ((ticket_links.c.subject_type == "case") & (ticket_links.c.subject_id == case_id))
+                | (
+                    (ticket_links.c.subject_type == "need")
+                    & ticket_links.c.subject_id.in_(need_ids or [0])
+                ),
+            )
+        ):
+            ticket_ids.add(int(lnk["ticket_id"]))
         for imp in await tx.all(tx.select(impacts, impacts.c.case_id == case_id)):
             fault_ids.add(int(imp["fault_id"]))
 
@@ -294,6 +311,14 @@ async def rank_linked(
         await rank_fault(tx, services, fid)
         for t in await tx.all(tx.select(tickets, tickets.c.fault_id == fid)):
             ticket_ids.add(int(t["id"]))
+        for lnk in await tx.all(
+            tx.select(
+                ticket_links,
+                ticket_links.c.subject_type == "fault",
+                ticket_links.c.subject_id == fid,
+            )
+        ):
+            ticket_ids.add(int(lnk["ticket_id"]))
 
     for tid in ticket_ids:
         await rank_ticket(tx, services, tid)

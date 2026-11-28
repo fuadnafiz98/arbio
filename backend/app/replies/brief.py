@@ -27,6 +27,8 @@ POINT_KEYS: dict[str, tuple[str, ...]] = {
     "next_update": ("at",),
     "vendor_requested": ("who", "what"),
     "vendor_booked": ("who", "what", "when"),
+    "vendor_completed": (),
+    "repair_confirmation_pending": (),
     "cleaner_coming": ("when", "items"),
     "equipment_out_of_order": ("item", "note"),
     "outside_suggestion": ("name", "detail", "url"),
@@ -102,7 +104,9 @@ class TurnReply:
     def __init__(self, *, reservation_id: str | None = None, language: str = "en"):
         self.reservation_id = reservation_id
         self.language = language
-        self.kind: Literal["answer", "update", "ack", "question", "consent", "follow_up"] = "answer"
+        self.kind: Literal["answer", "update", "ack", "question", "consent", "follow_up"] | None = (
+            None
+        )
         self.need_ids: list[int] = []
         self.points: list[Point] = []
         self.promises: list[BriefPromise] = []
@@ -110,7 +114,9 @@ class TurnReply:
         self.allowed_values: list[str] = []
         self.next_update_at: datetime | None = None
         self.sensitive: bool = False
-        self.audience: Literal["guest", "property_manager", "building_management", "vendor"] = "guest"
+        self.audience: Literal["guest", "property_manager", "building_management", "vendor"] = (
+            "guest"
+        )
         self.first_name: str | None = None
 
     @property
@@ -124,17 +130,23 @@ class TurnReply:
             self.first_name = brief.first_name
         if brief.language and brief.language != "en":
             self.language = brief.language
-        if brief.kind in ("consent", "question", "answer"):
+        priority = {"ack": 0, "update": 1, "follow_up": 2, "answer": 3, "question": 4, "consent": 5}
+        if self.kind is None or priority.get(brief.kind, 0) > priority.get(self.kind, 0):
             self.kind = brief.kind
         for nid in brief.need_ids:
             if nid not in self.need_ids:
                 self.need_ids.append(nid)
         for p in brief.points:
             # Avoid duplicate identical points across work items.
-            if not any(existing.key == p.key and existing.params == p.params for existing in self.points):
+            if not any(
+                existing.key == p.key and existing.params == p.params for existing in self.points
+            ):
                 self.points.append(p)
         for pr in brief.promises:
-            if not any(existing.text == pr.text and existing.due_at == pr.due_at for existing in self.promises):
+            if not any(
+                existing.text == pr.text and existing.due_at == pr.due_at
+                for existing in self.promises
+            ):
                 self.promises.append(pr)
         for m in brief.must_not_say:
             if m not in self.must_not_say:
@@ -172,7 +184,7 @@ class TurnReply:
             reservation_id=self.reservation_id,
             first_name=self.first_name,
             language=self.language,
-            kind=self.kind,
+            kind=self.kind or "answer",
             need_ids=list(self.need_ids),
             points=list(self.points),
             promises=list(self.promises),

@@ -21,7 +21,7 @@ from sqlalchemy.dialects.postgresql import insert
 from app.db.models import llm_cache
 from app.llm import gemini
 from app.llm.types import ModelOutput, ModelUnavailable, Prompt, ToolCall
-from app.tracing import trace_generation
+from app.tracing import output_view, prompt_view, trace_generation
 
 OfflineFn = Callable[[], Awaitable[ModelOutput]]
 
@@ -144,13 +144,23 @@ class Router:
                 raise CacheMissError(f"LLM cache miss in replay mode for {model} ({key[:12]})")
         api_key = self.settings.gemini_api_key.get_secret_value()
         tracer = getattr(self.services, "langfuse", None)
-        with trace_generation(tracer, f"llm.{purpose}", model, metadata=metadata) as generation:
+        capture = getattr(self.settings, "langfuse_capture_content", True)
+        with trace_generation(
+            tracer,
+            f"llm.{purpose}",
+            model,
+            metadata=metadata,
+            input=prompt_view(prompt) if capture else None,
+        ) as generation:
             started = time.monotonic()
             out = await gemini.generate(
                 api_key, model, tier, prompt, tools, schema, force_tool=force_tool, seed=seed
             )
             if generation is not None:
-                generation.update(usage_details={"input": out.tokens_in, "output": out.tokens_out})
+                generation.update(
+                    output=output_view(out) if capture else None,
+                    usage_details={"input": out.tokens_in, "output": out.tokens_out},
+                )
         out.raw["_latency_ms"] = int((time.monotonic() - started) * 1000)
         if use_cache and cache_mode == "record":
             async with db.tx() as tx:

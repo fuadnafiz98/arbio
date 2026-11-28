@@ -82,6 +82,7 @@ class Scope:
     reservation_id: str | None = None
     unit_id: str | None = None
     property_id: str | None = None
+    fallback_id: str | None = None
 
     def for_kind(self, kind: str) -> tuple[str, str] | None:
         if kind in ("door_code", "pickup_code") and self.reservation_id:
@@ -94,18 +95,21 @@ class Scope:
             return "property", self.property_id
         if self.reservation_id:
             return "reservation", self.reservation_id
+        if self.fallback_id:
+            return "event", self.fallback_id
         return None
 
 
 # A number following a word that names a code, within a short distance.
 _YEAR = r"(?:19|20)\d{2}"
+_DATE_TOKEN = rf"(?:\b{_YEAR}-\d{{2}}-\d{{2}}\b|\b\d{{2}}\.\d{{2}}\.{_YEAR}\b|\b{_YEAR}\b)"
 _CODE_RE = re.compile(
     r"(?<![a-zäöüß])"
     r"(?P<label>personal code|pickup code|door code|türcode|haustür\w*|code|pin|kennwort)\b"
-    # The gap may name a month and year ("Code November 2026: 4471#").
-    rf"(?P<gap>(?:[^\n\d{{}}]|\b{_YEAR}\b){{0,30}}?)"
-    # A year followed by a colon or another number is part of the label, not the code.
-    rf"(?P<value>(?!{_YEAR}:|{_YEAR}\s+\d)\d{{3,8}}#?)(?!\d|[.,]\d)",
+    # The gap may name a date or month and year ("Code November 2026: 4471#", "code from 2026-12-01: 8492#").
+    rf"(?P<gap>(?:[^\n\d{{}}]|{_DATE_TOKEN}){{0,30}}?)"
+    # A year followed by -, :, or another number is part of a date/label, not the code.
+    rf"(?P<value>(?!{_YEAR}[-:]|{_YEAR}\s+\d)\d{{3,8}}#?)(?!\d|[.,]\d)",
     re.IGNORECASE,
 )
 _PASSWORD_RE = re.compile(
@@ -233,14 +237,20 @@ class Redactor:
 _SECRET_KEYS = {"password", "defaultcode", "code", "pin"}
 
 
-def _valid_from(text: str) -> datetime | None:
+def _valid_from(text: str, tz_name: str | None = None) -> datetime | None:
+    from datetime import date, time
+
+    from app.timeutil import combine_local
+
     m = _VALID_FROM_RE.search(text)
     if not m:
         return None
     try:
         if m.group(1):
-            return datetime.fromisoformat(f"{m.group(3)}-{m.group(2)}-{m.group(1)}T00:00:00+01:00")
-        return datetime.fromisoformat(f"{m.group(4)}T00:00:00+01:00")
+            day = date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+        else:
+            day = date.fromisoformat(m.group(4))
+        return combine_local(day, time(0, 0), tz_name)
     except ValueError:
         return None
 

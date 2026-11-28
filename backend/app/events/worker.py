@@ -53,7 +53,13 @@ async def process_one(services: Any, *, queue: str | None = None) -> bool:
         status, error = "failed", f"{type(exc).__name__}: {exc}\n{traceback.format_exc()[-1500:]}"
     async with services.db.tx() as tx:
         for row in batch:
-            await tx.set(events, row["id"], status=status, error=error, processed_at=services.now())
+            await tx.set(
+                events,
+                row["id"],
+                status=status,
+                error=error,
+                processed_at=None if status == "queued" else services.now(),
+            )
         case_ids = (
             await tx.scalars(
                 tx.select_cols(agent_sessions, agent_sessions.c.subject_id).where(
@@ -107,10 +113,13 @@ async def _queue_worker(services: Any, queue: str, interval: float) -> None:
     while True:
         try:
             if not await process_one(services, queue=queue):
-                try:
-                    await asyncio.wait_for(services.wake.wait(), timeout=interval)
-                except TimeoutError:
-                    pass
+                if services.wake.is_set():
+                    await asyncio.sleep(min(interval, 0.1))
+                else:
+                    try:
+                        await asyncio.wait_for(services.wake.wait(), timeout=interval)
+                    except TimeoutError:
+                        pass
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -125,9 +134,7 @@ async def run_forever(services: Any, interval: float = 1.0) -> None:
     bg_n = getattr(services.settings, "workers_background", 1)
     workers = [
         asyncio.create_task(_queue_worker(services, "live", interval)) for _ in range(live_n)
-    ] + [
-        asyncio.create_task(_queue_worker(services, "background", interval)) for _ in range(bg_n)
-    ]
+    ] + [asyncio.create_task(_queue_worker(services, "background", interval)) for _ in range(bg_n)]
     try:
         while True:
             try:

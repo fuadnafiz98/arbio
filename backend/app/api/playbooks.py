@@ -102,7 +102,9 @@ async def list_playbooks(services: Svc, _: Admin) -> dict[str, Any]:
                     "met": sum(v["met"] for v in versions),
                     "corrections": sum(v["corrections"] for v in versions),
                     "drafts": sum(1 for v in versions if v["status"] == "draft"),
-                    "lane_share": shares.get(pb["id"], {"rule": 0.0, "constrained": 0.0, "open": 0.0}),
+                    "lane_share": shares.get(
+                        pb["id"], {"rule": 0.0, "constrained": 0.0, "open": 0.0}
+                    ),
                 }
             )
     return {"items": out, "next_cursor": None}
@@ -289,7 +291,9 @@ async def set_rule_status(
             raise ApiError(404, "not_found", "No such rule")
         owner_team = None
         if row["playbook_id"]:
-            pb = next((p for p in await store.all_playbooks(tx) if p["id"] == row["playbook_id"]), None)
+            pb = next(
+                (p for p in await store.all_playbooks(tx) if p["id"] == row["playbook_id"]), None
+            )
             owner_team = pb["owner_team"] if pb else None
         await require_permission(
             services,
@@ -309,4 +313,6 @@ async def set_rule_status(
             )
         except rule_store.RuleError as exc:
             raise ApiError(exc.status, "bad_transition", str(exc), {"errors": exc.errors}) from exc
-    return jsonable({**_rule(updated), "evidence": updated["evidence"], "backtest": updated["backtest"]})
+    return jsonable(
+        {**_rule(updated), "evidence": updated["evidence"], "backtest": updated["backtest"]}
+    )

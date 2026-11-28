@@ -189,8 +189,11 @@ async def run_pipeline(
         session_id=session_id,
         previous_texts=earlier,
         situation_type=situation,
+        tz_name=tz_name,
     )
-    checks = code_checks(draft.text, brief, known_values=known, previous_texts=earlier)
+    checks = code_checks(
+        draft.text, brief, known_values=known, previous_texts=earlier, tz_name=tz_name
+    )
     pre_critic = _needs_pre_send_critic(case, lane, checks, brief)
     if pre_critic:
         verdict = await critic_mod.critique(
@@ -213,8 +216,11 @@ async def run_pipeline(
             feedback=feedback,
             previous=draft,
             situation_type=situation,
+            tz_name=tz_name,
         )
-        checks = code_checks(draft.text, brief, known_values=known, previous_texts=earlier)
+        checks = code_checks(
+            draft.text, brief, known_values=known, previous_texts=earlier, tz_name=tz_name
+        )
         verdict = await critic_mod.critique(
             services, draft.text, brief, checks, case_id=case_id, session_id=session_id
         )
@@ -230,11 +236,12 @@ async def run_pipeline(
         if locked_case is not None and locked_case["mode"] == "person":
             effective_mode = "assist"
 
+    critic_failed = (pre_critic or rewritten) and verdict.get("score", 1.0) < critic_mod.BAR
     if blocking_failed(checks):
         status = "blocked"
     elif effective_mode == "assist":
         status = "suggested"
-    elif failed(checks) or brief.sensitive or conv is None:
+    elif failed(checks) or critic_failed or brief.sensitive or conv is None:
         status = "needs_staff"
     else:
         status = "sent"
@@ -242,7 +249,9 @@ async def run_pipeline(
     scheduled_for = None
     if status == "sent" and brief.audience == "guest":
         unsolicited = brief.kind in ("update", "follow_up")
-        band = int((locked_case["rank_band"] if locked_case and "rank_band" in locked_case else None) or 3)
+        band = int(
+            (locked_case["rank_band"] if locked_case and "rank_band" in locked_case else None) or 3
+        )
         last_in = locked_case["last_guest_message_at"] if locked_case else None
         scheduled_for = quiet_hours_release_at(
             services,

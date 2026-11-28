@@ -60,7 +60,12 @@ def test_closed_tool_registry_matches_section_10():
     assert reg.missing() == set()
     for forbidden in ("start_playbook", "advance_step", "switch_playbook"):
         assert forbidden not in ALL_TOOLS
-    for required in ("propose_rule", "propose_playbook_change", "playbook_does_not_fit", "finish_turn"):
+    for required in (
+        "propose_rule",
+        "propose_playbook_change",
+        "playbook_does_not_fit",
+        "finish_turn",
+    ):
         assert required in ALL_TOOLS
 
 
@@ -228,7 +233,13 @@ def test_ruleset_seq_pinning_and_immediate_retirement():
 
 
 def test_done_advancement_and_lane_selection():
-    snap = FactSnapshot(facts={"lock.reachable": False, "guest.verified": True, "backup_key.code_status": "confirmed"})
+    snap = FactSnapshot(
+        facts={
+            "lock.reachable": False,
+            "guest.verified": True,
+            "backup_key.code_status": "confirmed",
+        }
+    )
     rules = [
         {
             "id": 10,
@@ -249,21 +260,35 @@ def test_done_advancement_and_lane_selection():
             "then": {"tool": "send_credential", "args": {"kind": "backup_key"}},
         },
     ]
-    step, closed, fired = advance_while_done(["resend_code", "backup_key"], "resend_code", rules, snap)
+    step, closed, fired = advance_while_done(
+        ["resend_code", "backup_key"], "resend_code", rules, snap
+    )
     assert step == "backup_key" and not closed and fired == [10]
 
     step_rules = [r for r in rules if r["step"] == "backup_key"]
     assert pick_lane(playbook_id="cannot_get_in", step_rules=step_rules, snap=snap) is Lane.RULE
     # Set aside rule 11 -> drops to constrained
-    assert pick_lane(playbook_id="cannot_get_in", step_rules=step_rules, snap=snap, set_aside={11}) is Lane.CONSTRAINED
+    assert (
+        pick_lane(playbook_id="cannot_get_in", step_rules=step_rules, snap=snap, set_aside={11})
+        is Lane.CONSTRAINED
+    )
     # Three turns in rule lane without finishing -> drops to constrained
-    assert pick_lane(playbook_id="cannot_get_in", step_rules=step_rules, snap=snap, step_turns=3) is Lane.CONSTRAINED
+    assert (
+        pick_lane(playbook_id="cannot_get_in", step_rules=step_rules, snap=snap, step_turns=3)
+        is Lane.CONSTRAINED
+    )
     # Guest says fix did not work -> drops to constrained
     snap_bad = FactSnapshot(facts={**snap.facts, "guest.says_fixed": False})
-    assert pick_lane(playbook_id="cannot_get_in", step_rules=step_rules, snap=snap_bad) is Lane.CONSTRAINED
+    assert (
+        pick_lane(playbook_id="cannot_get_in", step_rules=step_rules, snap=snap_bad)
+        is Lane.CONSTRAINED
+    )
     # Unknown playbook or low confidence -> open lane
     assert pick_lane(playbook_id="default_unknown", step_rules=[], snap=snap) is Lane.OPEN
-    assert pick_lane(playbook_id="cannot_get_in", step_rules=step_rules, snap=snap, confidence=0.3) is Lane.OPEN
+    assert (
+        pick_lane(playbook_id="cannot_get_in", step_rules=step_rules, snap=snap, confidence=0.3)
+        is Lane.OPEN
+    )
 
 
 def test_backtest_snapshots_counts_matches_and_agreements():
@@ -286,11 +311,22 @@ def test_backtest_snapshots_counts_matches_and_agreements():
     ]
     rule = {
         "kind": "do",
-        "when": {"all_of": [{"fact": "lock.reachable", "is": False}, {"fact": "guest.verified", "is": True}]},
+        "when": {
+            "all_of": [
+                {"fact": "lock.reachable", "is": False},
+                {"fact": "guest.verified", "is": True},
+            ]
+        },
         "then": {"tool": "send_credential"},
     }
     bt = backtest_snapshots(rule, past)
-    assert bt == {"total_decisions": 3, "would_fire": 2, "agreed": 1, "disagreed": 1, "met_after": 1}
+    assert bt == {
+        "total_decisions": 3,
+        "would_fire": 2,
+        "agreed": 1,
+        "disagreed": 1,
+        "met_after": 1,
+    }
 
 
 def test_snapshot_hash_is_deterministic():
@@ -356,9 +392,14 @@ def test_turn_reply_merges_multiple_needs_into_one_brief():
     tr = TurnReply(reservation_id="rsv-1", language="en")
     tr.add_brief(Brief(need_ids=[1], points=[Point(key="ack", text_en="Thanks", need_id=1)]))
     tr.add_brief(
-        Brief(need_ids=[2], points=[Point(key="fact_answer", params={"label": "Wifi", "value": "ok"}, need_id=2)])
+        Brief(
+            need_ids=[2],
+            points=[Point(key="fact_answer", params={"label": "Wifi", "value": "ok"}, need_id=2)],
+        )
     )
-    tr.add_say_rule({"must_say": "We are checking the estimate.", "must_not_say": "confirmed Monday"}, need_id=3)
+    tr.add_say_rule(
+        {"must_say": "We are checking the estimate.", "must_not_say": "confirmed Monday"}, need_id=3
+    )
     merged = tr.build()
     assert merged is not None
     assert merged.need_ids == [1, 2, 3]
@@ -377,7 +418,12 @@ def test_quiet_hours_holds_band_3_until_0700_local_but_sends_band_1_immediately(
     # Band 1 goes out at once
     assert (
         quiet_hours_release_at(
-            services, night_utc, "Europe/Berlin", band=1, last_guest_message_at=None, unsolicited=True
+            services,
+            night_utc,
+            "Europe/Berlin",
+            band=1,
+            last_guest_message_at=None,
+            unsolicited=True,
         )
         is None
     )
@@ -431,7 +477,54 @@ async def test_llm_cache_replay_mode_fails_on_miss():
     cm.__aexit__ = AsyncMock(return_value=None)
     db = MagicMock()
     db.tx.return_value = cm
-    services = SimpleNamespace(settings=settings, db=db, analytics=None, now=lambda: datetime.now(UTC))
+    services = SimpleNamespace(
+        settings=settings, db=db, analytics=None, now=lambda: datetime.now(UTC)
+    )
     router = Router(services)
     with pytest.raises(CacheMissError):
         await router.ask(1, Prompt(system="sys", turns=[Turn(role="user", text="hi")]))
+
+
+def test_fixes_redaction_webhooks_turn_reply_feedback_clickhouse_templates():
+    from app.feedback.intake import REASONS
+    from app.ingest.redact import Redactor, Scope
+    from app.integrations.clickhouse import _value as ch_value
+    from app.replies.templates import maybe_template
+
+    # 1. Empty-refs inbound credential redaction still scrubs via fallback_id.
+    red = Redactor()
+    cleaned, found = red.scrub(
+        "New building door code from 2026-12-01: 8492#",
+        Scope(fallback_id="evt-123456789abc"),
+    )
+    assert cleaned is not None and "8492" not in cleaned
+    assert "{{cred:evt-123456789abc:building_code}}" in cleaned
+    assert len(found) == 1 and found[0].scope_type == "event"
+
+    # 2. Section 25.5 dot-separated webhook kinds map cleanly on EventIn.
+    assert EventIn(kind="message.inbound", sender_type="guest", text="Hi").kind == "guest_message"
+    assert EventIn(kind="message.sent_by_person", text="Hi").kind == "staff_message"
+    assert EventIn(kind="notification.delivered").kind == "notification_status"
+    assert EventIn(kind="verification.completed").kind == "verification_result"
+    assert EventIn(kind="policy.changed").kind == "policy_changed"
+
+    # 3. TurnReply preserves unsolicited update / follow_up kind for quiet hours.
+    tr = TurnReply(reservation_id="rsv-1", language="en")
+    tr.add_brief(Brief(kind="update", points=[Point(key="ack", text_en="Update")]))
+    built = tr.build()
+    assert built is not None and built.kind == "update"
+
+    # 4. Feedback intake accepts wrong_rule and wrong_rank.
+    assert "wrong_rule" in REASONS and "wrong_rank" in REASONS
+
+    # 5. ClickHouse _value maps None on string columns to "" and ints to 0.
+    assert ch_value(None, "tool") == ""
+    assert ch_value(None, "case_id") == 0
+
+    # 6. Credential template refuses unconfirmed/conflicting credential points.
+    unconfirmed = Point(
+        key="credential",
+        params={"kind": "backup_key", "handle": "{{cred:unt-1:backup_key}}"},
+        fact_status="conflicting",
+    )
+    assert maybe_template("answer", [unconfirmed], language="en", next_update_at=None) is None

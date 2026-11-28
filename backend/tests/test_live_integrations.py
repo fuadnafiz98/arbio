@@ -83,11 +83,3 @@ async def test_tavily_search():
         S.http = http
         results = await lookup(S, "laundromat open on Sunday", near="Am Kanalbogen 7, 12047 Berlin")
     assert results and results[0]["url"].startswith("http")
-
-
-@pytest.mark.skipif(not os.environ.get("GRADIUM_API_KEY"), reason="GRADIUM_API_KEY not set")
-async def test_gradium_text_to_speech():
-    from app.integrations.gradium import Gradium
-
-    frames = [f async for f in Gradium(Settings()).synthesize("Hello, this is Arbio.")]
-    assert frames and sum(len(f) for f in frames) > 1000

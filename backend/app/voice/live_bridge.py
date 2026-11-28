@@ -22,7 +22,22 @@ class LiveBridge:
     async def __aenter__(self):
         self.stack = AsyncExitStack()
         model = self.services.settings.gemini_live_model
-        self.stack.enter_context(trace_generation(self.services.langfuse, "llm.voice_live", model))
+        instruction = "Transcribe the caller's audio in its original language."
+        self.capture = self.services.settings.langfuse_capture_content
+        self.transcripts: list[str] = []
+        self.generation = self.stack.enter_context(
+            trace_generation(
+                self.services.langfuse,
+                "llm.voice_live",
+                model,
+                input=[
+                    {"role": "system", "content": instruction},
+                    {"role": "user", "content": "[audio/pcm;rate=16000 stream]"},
+                ]
+                if self.capture
+                else None,
+            )
+        )
         try:
             async with asyncio.timeout(10):
                 api = await self.stack.enter_async_context(client(self.services))
@@ -32,7 +47,7 @@ class LiveBridge:
                         config=types.LiveConnectConfig(
                             response_modalities=["AUDIO"],
                             input_audio_transcription=types.AudioTranscriptionConfig(),
-                            system_instruction="Transcribe the caller's audio in its original language.",
+                            system_instruction=instruction,
                         ),
                     )
                 )
@@ -42,6 +57,8 @@ class LiveBridge:
         return self
 
     async def __aexit__(self, *exc):
+        if self.generation is not None and self.capture:
+            self.generation.update(output="\n".join(self.transcripts) or None)
         await self.stack.__aexit__(*exc)
 
     async def send(self, pcm: bytes) -> None:
@@ -55,7 +72,9 @@ class LiveBridge:
     async def receive(self, on_turn: Callable[[str], Awaitable[None]]) -> None:
         while True:
             chunks = []
+            saw_message = False
             async for message in self.session.receive():
+                saw_message = True
                 content = message.server_content
                 transcript = content.input_transcription if content else None
                 if transcript and transcript.text:
@@ -64,4 +83,7 @@ class LiveBridge:
                     break
             text = "".join(chunks).strip()
             if text:
+                self.transcripts.append(text)
                 await on_turn(text)
+            if not saw_message:
+                return

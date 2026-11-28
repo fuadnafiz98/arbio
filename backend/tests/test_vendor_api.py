@@ -197,6 +197,182 @@ async def test_accept_and_a_colleague_gets_409(app_client):
     assert any(e["refs"].get("ticket_id") == job and e["refs"]["what"] == "accepted" for e in woke)
 
 
+async def test_repair_consent_and_completion_survive_turn_end_and_event_retry(
+    app_client, monkeypatch
+):
+    from pydantic import SecretStr
+
+    from app.agent.session import for_subject
+    from app.agent.turn import run_turn
+    from app.db.models import cases, needs
+    from app.events.worker import drain
+    from app.llm import gemini
+    from app.llm.types import ModelOutput, ToolCall
+    from app.routing.split import SplitResult
+
+    client, services = app_client
+    reservation = "rsv-42e3c5922f83"
+    guest = actor("guest", "repair-guest", reservation_ids=[reservation])
+    vendor_id = (await ids(services))["Installateur Wagner"]
+    vendor = as_vendor(vendor_id)
+    services.settings.llm_enabled = True
+    services.settings.gemini_api_key = SecretStr("scripted-key")
+    asked_tools = []
+
+    async def scripted(key, model, tier, prompt, tools, schema, **kwargs):
+        if schema is SplitResult:
+            data = SplitResult.model_validate(
+                {
+                    "language": "en",
+                    "flags": [],
+                    "needs": [
+                        {
+                            "summary": "Washing machine broken",
+                            "situation_type": "something_broken",
+                            "thing": "washing_machine",
+                        }
+                    ],
+                }
+            )
+            return ModelOutput(data.model_dump_json(), [], model, tier, data=data)
+        if schema is not None:
+            raise ValueError("Use the deterministic reply drafter for this test")
+        asked_tools.append({tool.name for tool in tools})
+        if any(turn.role == "tool" for turn in prompt.turns):
+            return ModelOutput(None, [ToolCall("finish_turn", {})], model, tier)
+        return ModelOutput(
+            None,
+            [
+                ToolCall(
+                    "open_tickets",
+                    {
+                        "tickets": [
+                            {
+                                "type": "job",
+                                "title": "Washing machine repair",
+                                "owner_type": "vendor",
+                                "vendor_id": vendor_id,
+                                "trade": "appliance",
+                                "hold_until_consent": True,
+                            }
+                        ]
+                    },
+                )
+            ],
+            model,
+            tier,
+        )
+
+    monkeypatch.setattr(gemini, "generate", scripted)
+    sent = await client.post(
+        f"{API}/guest/messages", headers=guest, json={"text": "The washing machine is broken."}
+    )
+    assert sent.status_code == 202
+    await drain(services)
+    assert len(asked_tools) == 2
+    assert "ask_guest_consent" not in asked_tools[-1]
+    services.settings.llm_enabled = False
+
+    home = (await client.get(f"{API}/guest", headers=guest)).json()
+    [consent] = home["pending_consents"]
+    decision = await ticket(services, consent["id"])
+    job_id = decision["decision"]["then"]["args"]["ticket_id"]
+    assert (await ticket(services, job_id))["status"] == "on_hold"
+    approved = await client.post(
+        f"{API}/guest/consents/{consent['id']}", headers=guest, json={"answer": "yes"}
+    )
+    assert approved.status_code == 200, approved.text
+    await drain(services)
+    assert (await ticket(services, job_id))["status"] == "offered"
+    accepted = await client.post(f"{API}/vendor/tickets/{job_id}/accept", headers=vendor, json={})
+    assert accepted.status_code == 200, accepted.text
+    await drain(services)
+    done = await client.post(
+        f"{API}/vendor/tickets/{job_id}/done",
+        headers=vendor,
+        json={"note": "Ran a successful test cycle after cleaning the filter."},
+    )
+    assert done.status_code == 200, done.text
+    assert done.json()["status"] == "proven"
+    await drain(services)
+    async with services.db.tx() as tx:
+        case = await tx.first(tx.select(cases, cases.c.reservation_id == reservation))
+        session = await for_subject(tx, "case", case["id"])
+        completion = await tx.first(
+            tx.select(
+                events,
+                events.c.kind == "ticket_update",
+                events.c.refs["ticket_id"].as_integer() == job_id,
+                events.c.refs["what"].as_string() == "proven",
+            )
+        )
+    assert completion["status"] == "done"
+    await run_turn(services, session["id"], [completion])
+
+    thread = (await client.get(f"{API}/guest/messages", headers=guest)).json()
+    updates = [
+        m
+        for m in thread["items"]
+        if m["sender_type"] == "agent" and "completed the work" in m["text"]
+    ]
+    assert len(updates) == 1
+    async with services.db.tx() as tx:
+        assert (
+            await tx.count(tickets, tickets.c.case_id == case["id"], tickets.c.type == "job") == 1
+        )
+        assert (
+            await tx.count(
+                tickets, tickets.c.case_id == case["id"], tickets.c.kind == "guest_consent"
+            )
+            == 1
+        )
+        need = await tx.get(needs, (await tx.get(tickets, job_id))["need_id"])
+    assert need["status"] == "open"
+    assert "vendor_done_proven" in need["proof_seen"]
+
+    services.settings.llm_enabled = True
+    status_request = await client.post(
+        f"{API}/guest/messages", headers=guest, json={"text": "Any news about the washing machine?"}
+    )
+    assert status_request.status_code == 202
+    await drain(services)
+    assert len(asked_tools) == 2
+    services.settings.llm_enabled = False
+    thread = (await client.get(f"{API}/guest/messages", headers=guest)).json()
+    assert any(
+        m["sender_type"] == "agent" and "confirm whether the repair" in m["text"]
+        for m in thread["items"]
+    )
+    async with services.db.tx() as tx:
+        assert (
+            await tx.count(tickets, tickets.c.case_id == case["id"], tickets.c.type == "job") == 1
+        )
+
+    failed_repair = await client.post(
+        f"{API}/guest/messages",
+        headers=guest,
+        json={"text": "Any news? The washing machine is still broken. The problem is not solved."},
+    )
+    assert failed_repair.status_code == 202
+    await drain(services)
+    async with services.db.tx() as tx:
+        [retry] = await tx.all(
+            tx.select(
+                tickets,
+                tickets.c.case_id == case["id"],
+                tickets.c.type == "job",
+                tickets.c.id != job_id,
+            )
+        )
+        need = await tx.get(needs, need["id"])
+    assert retry["trade"] == "appliance"
+    assert retry["owner_ref"] == str(vendor_id)
+    assert retry["status"] == "on_hold"
+    assert need["status"] == "open"
+    assert "guest_confirms" not in need["proof_seen"]
+    assert "vendor_done_proven" not in need["proof_seen"]
+
+
 async def test_decline_hands_back_to_property_management(app_client):
     client, services = app_client
     v = await ids(services)

@@ -64,6 +64,37 @@ async def store_upload(
     return {"url": f"/api/v1/uploads/{token}", "mime": mime}
 
 
+def load_attachment_images(
+    services: Services, attachments: list[dict[str, Any]] | None
+) -> list[tuple[bytes, str]]:
+    """Read local uploaded image attachments into ``(bytes, mime)`` pairs for multimodal models."""
+    if not attachments:
+        return []
+    out: list[tuple[bytes, str]] = []
+    folder = services.settings.upload_dir.resolve()
+    for att in attachments:
+        if not isinstance(att, dict):
+            continue
+        mime = str(att.get("mime") or "")
+        if not mime.startswith("image/"):
+            continue
+        url = str(att.get("url") or "")
+        token = url.rstrip("/").rsplit("/", 1)[-1]
+        if not token or "/" in token or "\\" in token or ".." in token:
+            continue
+        for candidate in folder.glob(f"{token}.*"):
+            try:
+                resolved = candidate.resolve()
+                if resolved.is_relative_to(folder) and resolved.is_file():
+                    data = resolved.read_bytes()
+                    if data and len(data) <= MAX_BYTES:
+                        out.append((data, mime))
+                        break
+            except OSError:
+                continue
+    return out
+
+
 @router.get("/uploads/{token}")
 async def get_upload(
     token: str,

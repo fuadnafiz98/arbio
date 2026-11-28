@@ -1232,7 +1232,11 @@ class OfflinePolicy:
                 "planned_at": (top.get("availability") or {}).get("earliest"),
             }
             res = yield [call("assign_vendor", **assign)]
-            if res and res[0].get("status") == "refused" and "Hard rule 2" in (res[0].get("reason") or ""):
+            if (
+                res
+                and res[0].get("status") == "refused"
+                and "Hard rule 2" in (res[0].get("reason") or "")
+            ):
                 # The guest is in the flat: the new vendor comes only with their yes.
                 q = f"May {top['name']} come into the flat for: {t['title']}?"
                 yield [

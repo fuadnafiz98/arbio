@@ -21,7 +21,9 @@ class FactDef:
         return {
             "name": self.name,
             "type": self.type,
-            "allowed_values": list(self.allowed_values) if self.allowed_values is not None else None,
+            "allowed_values": list(self.allowed_values)
+            if self.allowed_values is not None
+            else None,
             "source": self.source,
             "observation": self.observation,
         }
@@ -113,7 +115,9 @@ def is_known_fact(name: str, extra_observations: dict[str, list[Any]] | None = N
     return False
 
 
-def observation_facts(extra_observations: dict[str, list[Any]] | None = None) -> dict[str, list[Any]]:
+def observation_facts(
+    extra_observations: dict[str, list[Any]] | None = None,
+) -> dict[str, list[Any]]:
     out: dict[str, list[Any]] = {
         f.name: list(f.allowed_values)
         for f in CORE_FACTS

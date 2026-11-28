@@ -18,6 +18,7 @@ from app.replies import phrases
 from app.replies.brief import Brief
 from app.replies.checks import sentence_ok, sentences
 from app.replies.style import STYLE_GUIDE, closest
+from app.timeutil import DEFAULT_TZ, to_local
 
 RULES = (
     "Rules: write one message in the language given, for the guest. State only what the "
@@ -45,7 +46,7 @@ class Draft:
     model: str | None = None
 
 
-def brief_for_model(brief: Brief, now: datetime) -> dict[str, Any]:
+def brief_for_model(brief: Brief, now: datetime, *, tz_name: str = DEFAULT_TZ) -> dict[str, Any]:
     """The brief as the model reads it, with times already in the guest's local form."""
     lang = brief.language if brief.language in phrases.LANGUAGES else "en"
     return {
@@ -53,7 +54,7 @@ def brief_for_model(brief: Brief, now: datetime) -> dict[str, Any]:
         "audience": brief.audience,
         "first_name": brief.first_name,
         "kind": brief.kind,
-        "now": now.astimezone(phrases.BERLIN).strftime("%A %d %B %Y %H:%M"),
+        "now": to_local(now, tz_name).strftime("%A %d %B %Y %H:%M"),
         "points": [
             {
                 "key": p.key,
@@ -96,33 +97,44 @@ async def write(
     feedback: list[str] | None = None,
     previous: "Draft | None" = None,
     situation_type: str | None = None,
+    tz_name: str = DEFAULT_TZ,
 ) -> Draft:
+    from app.replies.templates import maybe_template
+
     now = services.now()
 
-    async def offline() -> ModelOutput:
-        from app.replies.templates import maybe_template
-
-        if previous is not None:
-            text = repair(previous.text, brief)
-            en = repair(previous.translation_en, brief) if brief.language != "en" else text
-        else:
-            tmpl = maybe_template(
-                brief.kind,
-                brief.points,
-                language=brief.language,
-                next_update_at=brief.next_update_at,
-            )
-            text = tmpl or phrases.render(brief, brief.language, now)
-            if brief.language != "en":
-                tmpl_en = maybe_template(
+    # Plan section 19: credential deliveries and first holding replies are always filled
+    # templates per language, not LLM-drafted text (even when a live model is enabled).
+    if previous is None:
+        tmpl = maybe_template(
+            brief.kind,
+            brief.points,
+            language=brief.language,
+            next_update_at=brief.next_update_at,
+            tz_name=tz_name,
+        )
+        if tmpl:
+            en = (
+                maybe_template(
                     brief.kind,
                     brief.points,
                     language="en",
                     next_update_at=brief.next_update_at,
+                    tz_name=tz_name,
                 )
-                en = tmpl_en or phrases.render(brief, "en", now)
-            else:
-                en = text
+                or tmpl
+                if brief.language != "en"
+                else tmpl
+            )
+            return Draft(text=tmpl, translation_en=en, offline=True, model="template")
+
+    async def offline() -> ModelOutput:
+        if previous is not None:
+            text = repair(previous.text, brief)
+            en = repair(previous.translation_en, brief) if brief.language != "en" else text
+        else:
+            text = phrases.render(brief, brief.language, now)
+            en = phrases.render(brief, "en", now) if brief.language != "en" else text
         data = DraftOut(text=text, translation_en=en)
         return ModelOutput(
             text=data.model_dump_json(), tool_calls=[], model="offline-phrases", tier=0, data=data
@@ -131,7 +143,7 @@ async def write(
     examples = (
         await closest(tx, brief.language, situation_type) if services.llm.available(2) else []
     )
-    turn: dict[str, Any] = {"brief": brief_for_model(brief, now)}
+    turn: dict[str, Any] = {"brief": brief_for_model(brief, now, tz_name=tz_name)}
     if examples:
         turn["style_examples"] = examples
     if previous_texts:

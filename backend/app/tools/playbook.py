@@ -109,9 +109,7 @@ class PlaybookDoesNotFit(BaseModel):
     ),
     group="playbook",
 )
-async def playbook_does_not_fit(
-    ctx: ToolCtx, tx: Tx, args: PlaybookDoesNotFit
-) -> dict[str, Any]:
+async def playbook_does_not_fit(ctx: ToolCtx, tx: Tx, args: PlaybookDoesNotFit) -> dict[str, Any]:
     nid = args.need_id or (ctx.need["id"] if ctx.need else None)
     if nid:
         row = await tx.get(needs, nid)

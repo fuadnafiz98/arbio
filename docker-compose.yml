@@ -2,9 +2,9 @@ services:
   postgres:
     image: postgres:17
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-arbio}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-arbio_local}
-      POSTGRES_DB: ${POSTGRES_DB:-arbio}
+      POSTGRES_USER: ${PGUSER:-arbio}
+      POSTGRES_PASSWORD: ${PGPASSWORD:-arbio_local}
+      POSTGRES_DB: ${PGDATABASE:-arbio}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -29,6 +29,8 @@ services:
   backend:
     build: ./backend
     env_file:
+      - path: ./.env
+        required: false
       - ./backend/compose.env
       - path: ./backend/.env
         required: false
@@ -47,6 +49,20 @@ services:
       timeout: 6s
       retries: 10
 
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL:-admin@arbio.local}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD:-arbio_local}
+    ports:
+      - "127.0.0.1:${PGADMIN_PORT:-5050}:80"
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+    depends_on:
+      postgres:
+        condition: service_healthy
+
 volumes:
   postgres_data:
   clickhouse_data:
+  pgadmin_data:

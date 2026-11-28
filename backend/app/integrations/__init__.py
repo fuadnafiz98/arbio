@@ -1,1 +1,1 @@
-"""Sponsor integrations: ClickHouse, Gemini (in app.llm), Tavily and Gradium."""
+"""Sponsor integrations: ClickHouse, Gemini (in app.llm), and Tavily."""

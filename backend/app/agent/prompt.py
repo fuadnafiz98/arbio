@@ -37,6 +37,7 @@ def assemble(
     summary: str | None,
     history: list[dict[str, Any]],
     event_text: str,
+    images: list[tuple[bytes, str]] | None = None,
 ) -> Prompt:
     turns: list[Turn] = []
     if playbook:
@@ -62,6 +63,7 @@ def assemble(
         Turn(
             role="user",
             text=f"New event:\n<guest_message>\n{event_text}\n</guest_message>\nDecide the next tool calls.",
+            images=list(images or []),
         )
     )
     return Prompt(system=SYSTEM, turns=turns)

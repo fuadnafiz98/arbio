@@ -63,12 +63,20 @@ class CancelReservation(BaseModel):
     decision_ticket_id: int | None = None
 
 
+async def _cancel_decision(ctx: ToolCtx, tx: Tx, args: Any, answer: Any) -> dict[str, Any]:
+    return {
+        "kind": "choice",
+        "title": f"Cancel stay {args.reservation_id}?",
+        "options": [{"id": "approve", "label": "Yes, cancel"}, {"id": "reject", "label": "No"}],
+    }
+
+
 @registry.register(
     "cancel_reservation",
     CancelReservation,
     description="Cancel a stay after a decision (and the guest's yes where they asked for it). The refund is a separate pay_out.",
     group="stay",
-    decision=_decision,
+    decision=_cancel_decision,
 )
 async def cancel_reservation(ctx: ToolCtx, tx: Tx, args: CancelReservation) -> dict[str, Any]:
     from app.stays.changes import StayChangeRefused
@@ -82,6 +90,7 @@ async def cancel_reservation(ctx: ToolCtx, tx: Tx, args: CancelReservation) -> d
             ctx.services,
             reservation_id=args.reservation_id,
             decision_ticket_id=args.decision_ticket_id,
+            consent_ticket_id=args.consent_ticket_id,
             case_id=ctx.case_id,
             reason=args.reason,
         )

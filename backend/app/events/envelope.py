@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import AwareDatetime, BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
 PACK_KINDS = (
     "guest_message",
@@ -41,6 +41,16 @@ class Attachment(BaseModel):
     description: str | None = None
 
 
+WEBHOOK_KIND_MAP: dict[str, str] = {
+    "message.sent_by_person": "staff_message",
+    "notification.delivered": "notification_status",
+    "notification.read": "notification_status",
+    "notification.failed": "notification_status",
+    "verification.completed": "verification_result",
+    "policy.changed": "policy_changed",
+}
+
+
 class EventIn(BaseModel):
     at: AwareDatetime | None = None
     kind: EventKind
@@ -52,6 +62,27 @@ class EventIn(BaseModel):
     text: str | None = None
     attachments: list[Attachment] = []
     dedupe_key: str | None = Field(default=None, max_length=300)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _map_webhook_kind(cls, data: Any) -> Any:
+        """Map dot-separated webhook names from section 25.5 to internal event kinds."""
+        if not isinstance(data, dict):
+            return data
+        kind = data.get("kind")
+        if kind == "message.inbound":
+            sender = (data.get("sender_type") or "").lower()
+            mapped = {
+                "guest": "guest_message",
+                "vendor": "partner_update",
+                "partner": "partner_update",
+                "staff": "staff_message",
+                "email": "email",
+            }.get(sender, "guest_message")
+            return {**data, "kind": mapped}
+        if kind in WEBHOOK_KIND_MAP:
+            return {**data, "kind": WEBHOOK_KIND_MAP[kind]}
+        return data
 
 
 class EventAccepted(BaseModel):

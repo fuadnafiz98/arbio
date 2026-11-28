@@ -586,6 +586,7 @@ def code_checks(
     known_values: set[str],
     previous_texts: list[str],
     extra_values: list[Any] | None = None,
+    tz_name: str | None = None,
 ) -> list[dict[str, Any]]:
     """Every check, each ``{name, passed, detail, blocking}``."""
     return [
@@ -642,15 +643,20 @@ _COMMIT_RE = re.compile(
 _TOMORROW_RE = re.compile(r"\b(?:tomorrow|(?<!guten )morgen)\b", re.I)
 
 
-def promised_times(text: str, now: datetime) -> list[tuple[str, datetime]]:
+def promised_times(
+    text: str, now: datetime, *, tz_name: str | None = None
+) -> list[tuple[str, datetime]]:
     """Clock times someone commits to in the text ("we will call by 18:00", "wir melden uns
     bis 18 Uhr").
 
     Each becomes (sentence, due_at): that time today, or tomorrow when it has passed or
     the sentence says tomorrow.
     """
+    from app.timeutil import to_local, zone
+
+    tz = zone(tz_name)
     out: list[tuple[str, datetime]] = []
-    today = now.astimezone(BERLIN)
+    today = to_local(now, tz_name)
     for s in sentences(text):
         if not _COMMIT_RE.search(s):
             continue
@@ -659,7 +665,7 @@ def promised_times(text: str, now: datetime) -> list[tuple[str, datetime]]:
             if not got:
                 continue
             hh, mm = (int(x) for x in sorted(got)[0].split(":"))
-            due = datetime.combine(today.date(), time(hh, mm), BERLIN)
+            due = datetime.combine(today.date(), time(hh, mm), tz)
             if _TOMORROW_RE.search(s) or due <= now:
                 due += timedelta(days=1)
             out.append((s, due))

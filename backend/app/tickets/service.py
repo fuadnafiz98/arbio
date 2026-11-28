@@ -117,6 +117,9 @@ async def create(
             for subject_type, sid in (("need", need_id), ("fault", fault_id), ("case", case_id)):
                 if sid:
                     await link(tx, existing["id"], subject_type, sid)
+            from app.ranking.score import rank_ticket
+
+            await rank_ticket(tx, services, existing["id"])
             return existing, False
     if status is None:
         status = "offered" if owner_type == "vendor" else "open"
@@ -165,6 +168,10 @@ async def create(
             await link(tx, row["id"], subject_type, sid)
     for cid in case_ids or []:
         await link(tx, row["id"], "case", cid)
+    from app.ranking.score import rank_ticket
+
+    await rank_ticket(tx, services, row["id"])
+    row = await tx.get(tickets, row["id"]) or row
     tx.after_commit(lambda: publish(services, row, "created"))
     return row, True
 
