@@ -73,6 +73,8 @@ class CaseContext:
     tickets: list[Row] = field(default_factory=list)
     promises: list[Row] = field(default_factory=list)
     facts: list[dict[str, Any]] = field(default_factory=list)
+    ontology_warnings: list[dict[str, Any]] = field(default_factory=list)
+    ontology_contacts: list[dict[str, Any]] = field(default_factory=list)
     emails: list[Row] = field(default_factory=list)
     cited: set[str] = field(default_factory=set)
     thread: list[Row] = field(default_factory=list)
@@ -186,6 +188,15 @@ async def load_context(tx: Tx, services: Any, case: Row) -> CaseContext:
     subjects = ctx.scope_ids + ([case["reservation_id"]] if case["reservation_id"] else [])
     subjects += [f"fault:{f['id']}" for f in ctx.faults]
     ctx.facts = await facts_for(tx, subjects)
+    from app.ontology import ground as ontology_ground
+
+    ont_sig = await ontology_ground.assist_signals(
+        tx,
+        ctx.unit,
+        fault_families=[f["family"] for f in ctx.faults if f.get("family")],
+    )
+    ctx.ontology_warnings = ont_sig["warnings"]
+    ctx.ontology_contacts = ont_sig["contacts"]
     linked_ids = {f["id"] for f in ctx.faults}
     if ctx.scope_ids:
         ctx.emails = await tx.all(
@@ -476,6 +487,7 @@ def warnings(ctx: CaseContext) -> list[dict[str, Any]]:
                     else f"Only claimed ({_values(fact)}), not checked."
                 )
             out.append({"key": f"fact:{fact['id']}", "text": text, "why": why, "source_refs": refs})
+    out.extend(ctx.ontology_warnings)
     return out
 
 
@@ -595,6 +607,7 @@ async def linked_items(tx: Tx, ctx: CaseContext) -> list[dict[str, Any]]:
                 "source_refs": [{"type": "promise", "ref": p["id"]}],
             }
         )
+    out.extend(ctx.ontology_contacts)
     return out
 
 

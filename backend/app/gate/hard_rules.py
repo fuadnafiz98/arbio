@@ -191,17 +191,29 @@ async def check(ctx: ToolCtx, tx: Tx, name: str, args: Any) -> RuleResult:
                 "vendor",
                 "team",
             ):
+                if unit_id and (spec.get("trade") == "heating" or HEATING_WORK.search(text)):
+                    kind = (
+                        "hot_water"
+                        if re.search(r"\b(hot water|warmwasser)\b", text, re.I)
+                        and not re.search(r"\b(heating|heizung|boiler|gastherme)\b", text, re.I)
+                        else "boiler"
+                        if re.search(r"\b(boiler|gastherme)\b", text, re.I)
+                        else "heating"
+                    )
+                    blocked, owner_detail = await _building_runs_heating_detail(
+                        tx, unit_id, system_kind=kind
+                    )
+                    if blocked:
+                        detail = f" ({owner_detail})" if owner_detail else ""
+                        return RuleResult(
+                            f"This flat's heating and hot water are run by the building management{detail}; use contact_outside",
+                            9,
+                        )
                 if BUILDING_SYSTEMS.search(text):
                     return RuleResult(
                         "Building heating, hot water, lift and wiring belong to building management; use contact_outside",
                         9,
                     )
-                if unit_id and (spec.get("trade") == "heating" or HEATING_WORK.search(text)):
-                    if await _building_runs_heating(tx, unit_id):
-                        return RuleResult(
-                            "This flat's heating and hot water are run by the building management; use contact_outside",
-                            9,
-                        )
             # Rule 2: no entry to an occupied flat without the guest's recorded consent.
             if (
                 guest_repair
@@ -424,14 +436,28 @@ def _parse(value: Any) -> datetime | None:
     return None
 
 
-async def _building_runs_heating(tx: Tx, unit_id: str) -> bool:
+async def _building_runs_heating_detail(
+    tx: Tx, unit_id: str, *, system_kind: str = "heating"
+) -> tuple[bool, str | None]:
+    """Check certified ontology system ownership first; fall back to unit text & faults."""
+    from app.ontology import ground as ontology_ground
+
+    sys_row = await ontology_ground.system_owner(tx, unit_id, system_kind)
+    if sys_row is not None:
+        if sys_row.get("hard_no_touch"):
+            ref = sys_row.get("owner_ref") or sys_row.get("owner_party")
+            phone = (sys_row.get("attributes") or {}).get("emergency_phone")
+            detail = f"{ref}, emergency {phone}" if phone else str(ref)
+            return True, detail
+        return False, None
+
     unit = await tx.get(units, unit_id)
     if not unit:
-        return False
+        return False, None
     tech = (unit["raw"].get("profile") or {}).get("technical") or {}
     text = f"{tech.get('heating') or ''} {tech.get('boiler') or ''}"
     if re.search(r"of the building|central heating|central hot water|\(HV", text, re.I):
-        return True
+        return True, None
     open_building = await tx.first(
         tx.select(
             faults,
@@ -440,7 +466,12 @@ async def _building_runs_heating(tx: Tx, unit_id: str) -> bool:
             faults.c.scope_id.in_([unit["building_id"] or "", unit["property_id"] or ""]),
         )
     )
-    return open_building is not None
+    return (open_building is not None), None
+
+
+async def _building_runs_heating(tx: Tx, unit_id: str) -> bool:
+    blocked, _ = await _building_runs_heating_detail(tx, unit_id)
+    return blocked
 
 
 def _covers_repair(

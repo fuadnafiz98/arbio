@@ -1,6 +1,6 @@
 # Backend data model
 
-The main Postgres tables and how they relate, from `IMPLEMENTATION_PLAN.md`, revision 12, section 5, and `MERGE_PLAN.md`, revision 3. This is the target design; the migrations may not cover all of it yet. Only key columns are shown.
+The main Postgres tables and how they relate, covering `IMPLEMENTATION_PLAN.md` (revisions 10–12), `MERGE_PLAN.md`, the inventory database (`0006_inventory`), and the Operational Auto-Ontology (`0007_ontology`). Only key columns are shown.
 
 Every table also carries `organisation_id`.
 
@@ -80,6 +80,7 @@ erDiagram
   PLAYBOOKS ||--o{ PLAYBOOK_VERSIONS : "has"
   PLAYBOOKS ||--o{ PLAYBOOK_RULES : "has"
   PLAYBOOK_VERSIONS ||--o{ NEEDS : "is run by"
+  ONTOLOGY_PREDICATES ||--o{ PLAYBOOK_RULES : "gates activation of"
 
   PLAYBOOKS {
     string id PK
@@ -107,10 +108,11 @@ erDiagram
     int retired_at_seq
     int fired
     int overridden
+    int ontology_predicate_id FK
   }
 ```
 
-A `rank` rule has no playbook. A need pins the `ruleset_seq` it started under, so a rule activated later does not change a need in progress. A retired rule stops firing at once for every need. A fault runs through a playbook the same way a need does.
+A `rank` rule has no playbook. A need pins the `ruleset_seq` it started under, so a rule activated later does not change a need in progress. A retired rule stops firing at once for every need. A fault runs through a playbook the same way a need does. When `ontology_predicate_id` is set, the rule cannot move `draft → shadow` until that ontology predicate is `certified`.
 
 ## Tickets, decisions and vendors
 
@@ -231,4 +233,109 @@ erDiagram
 
 `holds` has an exclusion constraint, so two active holds cannot cover the same night of one flat. `credentials.value` is the only place a real code is stored; every other text carries a handle.
 
-A voice call on Gemini Live is one `call_sessions` row, and its sentences, tool calls and handoffs are `call_events` rows. Each finished guest sentence is also appended to the case's agent session, and the call summary is stored as a message. `conversations.staff_read_at` backs the inbox's read flag. These three additions come from the merge plan and are not in the migrations yet.
+A voice call on Gemini Live is one `call_sessions` row, and its sentences, tool calls and handoffs are `call_events` rows. Each finished guest sentence is also appended to the case's agent session, and the call summary is stored as a message. `conversations.staff_read_at` backs the inbox's read flag.
+
+## Inventory and allocations
+
+```mermaid
+erDiagram
+  UNITS ||--o{ INVENTORY_ITEMS : "stocks (unit/building/property scope)"
+  INVENTORY_ITEMS ||--o{ INVENTORY_ALLOCATIONS : "is held or allocated by"
+  CASES ||--o{ INVENTORY_ALLOCATIONS : "requests"
+  RESERVATIONS ||--o{ INVENTORY_ALLOCATIONS : "borrows for stay"
+  TICKETS ||--o{ INVENTORY_ALLOCATIONS : "approves or delivers"
+
+  INVENTORY_ITEMS {
+    int id PK
+    string scope_type
+    string scope_id
+    string inventory_type
+    string name
+    string slug
+    string aliases
+    string category
+    int quantity_total
+    int quantity_available
+    string status
+    string delivery_mode
+    bool requires_approval
+    numeric fee_eur
+    string source
+  }
+  INVENTORY_ALLOCATIONS {
+    int id PK
+    int item_id FK
+    int case_id FK
+    int need_id FK
+    string reservation_id FK
+    string unit_id FK
+    int quantity
+    string status
+    daterange nights
+    int decision_ticket_id FK
+    int delivery_ticket_id FK
+    numeric fee_eur
+    timestamptz released_at
+  }
+```
+
+`inventory_items` is unique per `(organisation_id, scope_type, scope_id, slug, inventory_type)` and distinguishes `in_room` stock from requestable `extra` stock (`requires_approval`, `delivery_mode`, `fee_eur`). `inventory_allocations` tracks reservation-scoped holds (`held → approved → fulfilled`, or `released` on decline, expiry, checkout, or cancellation) while keeping `quantity_available` consistent.
+
+## Operational Auto-Ontology
+
+```mermaid
+erDiagram
+  ONTOLOGY_PREDICATES ||--o{ PLAYBOOK_RULES : "gates draft -> shadow"
+  ONTOLOGY_PREDICATES ||--o{ FACTS : "resolves disputed conflicts"
+  FACTS ||--o{ KNOWLEDGE_FIXES : "proposes fixes for losing sources"
+  VENDORS ||--o{ ONTOLOGY_SYSTEMS : "is preferred vendor for"
+
+  ONTOLOGY_PREDICATES {
+    int id PK
+    string slug UK
+    string value_type
+    jsonb allowed_values
+    string resolver_kind
+    jsonb resolver_spec
+    string scope_level
+    string visibility
+    string status
+    jsonb evidence
+    string certified_by
+    timestamptz certified_at
+  }
+  ONTOLOGY_SYSTEMS {
+    int id PK
+    string scope_type
+    string scope_id
+    string system_kind
+    string owner_party
+    string owner_ref
+    bool hard_no_touch
+    string preferred_trade
+    int preferred_vendor_id FK
+    jsonb attributes
+    string status
+    jsonb evidence
+    string certified_by
+    timestamptz certified_at
+  }
+  ONTOLOGY_EDGES {
+    int id PK
+    string from_type
+    string from_key
+    string relation
+    string to_type
+    string to_key
+    string scope_type
+    string scope_id
+    jsonb conditions
+    jsonb params
+    string status
+    jsonb evidence
+    string certified_by
+    timestamptz certified_at
+  }
+```
+
+Stewardship status (`ontology_*.status`: `draft | certified | disputed | retired`) is separate from runtime truth (`facts.status`: `confirmed | conflicting | claimed | unknown`). Only `certified` ontology rows enter the Tier-0 grounding cache for `FactSnapshot`, Gate Hard Rule 9 (`unit → building → property → city` system inheritance), and deterministic ticket/message cascades. All three tables store `vault:` credential handles only (never plaintext codes) and are cleared per organisation on `/sim/reset` and re-seeded idempotently from `backend/config/ontology.seed.json` during `load_pack()` and `make seed`.

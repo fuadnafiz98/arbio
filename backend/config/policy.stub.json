@@ -388,6 +388,9 @@
     },
     "inventory:edit": {
       "decision": "allow"
+    },
+    "ontology:certify": {
+      "decision": "allow"
     }
   },
   "properties": {

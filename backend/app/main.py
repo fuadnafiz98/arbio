@@ -19,6 +19,7 @@ from app.health import (
     oldest_event_wait,
     queue_depth,
 )
+from app.ontology.mcp import mcp_router
 from app.settings import Settings
 from app.tracing import langfuse_client, trace_operation
 
@@ -158,3 +159,4 @@ async def health(request: Request, response: Response) -> Health:
 
 
 app.include_router(api_router, prefix="/api/v1")
+app.include_router(mcp_router)

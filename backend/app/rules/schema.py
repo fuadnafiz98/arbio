@@ -52,6 +52,7 @@ class RuleIn(BaseModel):
     then: dict[str, Any] = Field(default_factory=dict)
     why: str = ""
     evidence: list[int] = Field(default_factory=list)
+    ontology_predicate_id: int | None = None
 
 
 def _walk_condition(
@@ -60,6 +61,7 @@ def _walk_condition(
     *,
     path: str = "when",
     extra_obs: dict[str, list[Any]] | None = None,
+    ontology_predicates: dict[str, Any] | set[str] | None = None,
 ) -> None:
     if not isinstance(node, dict):
         errors.append(f"{path}: condition must be an object")
@@ -72,7 +74,13 @@ def _walk_condition(
             errors.append(f"{path}.all_of: must be a non-empty list")
             return
         for i, item in enumerate(items):
-            _walk_condition(item, errors, path=f"{path}.all_of[{i}]", extra_obs=extra_obs)
+            _walk_condition(
+                item,
+                errors,
+                path=f"{path}.all_of[{i}]",
+                extra_obs=extra_obs,
+                ontology_predicates=ontology_predicates,
+            )
         return
     if "any_of" in node:
         items = node["any_of"]
@@ -80,14 +88,26 @@ def _walk_condition(
             errors.append(f"{path}.any_of: must be a non-empty list")
             return
         for i, item in enumerate(items):
-            _walk_condition(item, errors, path=f"{path}.any_of[{i}]", extra_obs=extra_obs)
+            _walk_condition(
+                item,
+                errors,
+                path=f"{path}.any_of[{i}]",
+                extra_obs=extra_obs,
+                ontology_predicates=ontology_predicates,
+            )
         return
     if "not" in node:
-        _walk_condition(node["not"], errors, path=f"{path}.not", extra_obs=extra_obs)
+        _walk_condition(
+            node["not"],
+            errors,
+            path=f"{path}.not",
+            extra_obs=extra_obs,
+            ontology_predicates=ontology_predicates,
+        )
         return
     if "fact" in node:
         name = node["fact"]
-        if not isinstance(name, str) or not is_known_fact(name, extra_obs):
+        if not isinstance(name, str) or not is_known_fact(name, extra_obs, ontology_predicates):
             errors.append(f"{path}: unknown fact {name!r}")
         ops = [op for op in COMPARATORS if op in node]
         if len(ops) != 1:
@@ -180,6 +200,7 @@ def validate_rule(
     playbook_steps: list[str] | None = None,
     active_rules: list[dict[str, Any]] | None = None,
     extra_observations: dict[str, list[Any]] | None = None,
+    ontology_predicates: dict[str, Any] | set[str] | None = None,
 ) -> tuple[RuleIn | None, list[str]]:
     """Return ``(parsed_rule, errors)`` checking every constraint in section 15."""
     errors: list[str] = []
@@ -204,7 +225,12 @@ def validate_rule(
                 f"known steps: {', '.join(playbook_steps)}"
             )
 
-    _walk_condition(parsed.when, errors, extra_obs=extra_observations)
+    _walk_condition(
+        parsed.when,
+        errors,
+        extra_obs=extra_observations,
+        ontology_predicates=ontology_predicates,
+    )
 
     then = parsed.then or {}
     if parsed.kind == "gather":

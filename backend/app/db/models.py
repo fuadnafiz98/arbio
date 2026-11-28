@@ -1169,6 +1169,7 @@ playbook_rules = sa.Table(
     sa.Column("overridden", sa.Integer, nullable=False, server_default="0"),
     sa.Column("shadow_agree", sa.Integer, nullable=False, server_default="0"),
     sa.Column("shadow_disagree", sa.Integer, nullable=False, server_default="0"),
+    sa.Column("ontology_predicate_id", sa.BigInteger, index=True),
     _created(),
 )
 
@@ -1177,6 +1178,124 @@ ruleset_meta = sa.Table(
     metadata,
     sa.Column("organisation_id", sa.Uuid, primary_key=True),
     sa.Column("seq", sa.Integer, nullable=False, server_default="0"),
+)
+
+# --------------------------------------------------------------------------- ontology
+
+ONTOLOGY_STATUSES = ("draft", "certified", "disputed", "retired")
+ONTOLOGY_VALUE_TYPES = ("bool", "enum", "number", "duration", "text", "fact_status")
+ONTOLOGY_RESOLVER_KINDS = ("core_code", "fact_store", "unit_field", "observation_enum")
+ONTOLOGY_SCOPE_LEVELS = ("unit", "building", "property", "city", "reservation", "case", "org")
+ONTOLOGY_SYSTEM_SCOPE_TYPES = ("city", "property", "building", "unit")
+ONTOLOGY_SYSTEM_KINDS = (
+    "heating",
+    "hot_water",
+    "boiler",
+    "smart_lock",
+    "building_door",
+    "wifi",
+    "appliance",
+    "lift",
+)
+ONTOLOGY_OWNER_PARTIES = ("arbio", "building_management", "owner", "vendor", "provider")
+ONTOLOGY_EDGE_RELATIONS = (
+    "owned_by",
+    "requires_trade",
+    "forbids_party",
+    "requires_consent",
+    "requires_proof",
+    "blocks_ticket",
+    "mutates_ticket",
+    "spawns_ticket",
+    "holds_message",
+    "impacts_scope",
+    "re_ranks_scope",
+    "guest_action",
+    "never_guest_action",
+)
+
+ontology_predicates = sa.Table(
+    "ontology_predicates",
+    metadata,
+    _id(),
+    _org(),
+    sa.Column("slug", sa.Text, nullable=False),
+    sa.Column("value_type", sa.Text, nullable=False),
+    sa.Column("allowed_values", JSONB),
+    sa.Column("resolver_kind", sa.Text, nullable=False, server_default="fact_store"),
+    sa.Column("resolver_spec", JSONB, nullable=False, server_default="{}"),
+    sa.Column("scope_level", sa.Text, nullable=False, server_default="unit"),
+    sa.Column("visibility", sa.Text, nullable=False, server_default="admin"),
+    sa.Column("status", sa.Text, nullable=False, server_default="draft"),
+    sa.Column("evidence", JSONB, nullable=False, server_default="[]"),
+    sa.Column("certified_by", sa.Text),
+    sa.Column("certified_at", TS),
+    _created(),
+    sa.Column("updated_at", TS, nullable=False, server_default=sa.func.now()),
+    sa.UniqueConstraint("organisation_id", "slug", name="uq_ontology_predicates_org_slug"),
+)
+
+ontology_systems = sa.Table(
+    "ontology_systems",
+    metadata,
+    _id(),
+    _org(),
+    sa.Column("scope_type", sa.Text, nullable=False),
+    sa.Column("scope_id", sa.Text, nullable=False),
+    sa.Column("system_kind", sa.Text, nullable=False),
+    sa.Column("owner_party", sa.Text, nullable=False),
+    sa.Column("owner_ref", sa.Text),
+    sa.Column("hard_no_touch", sa.Boolean, nullable=False, server_default=sa.false()),
+    sa.Column("preferred_trade", sa.Text),
+    sa.Column("preferred_vendor_id", sa.BigInteger),
+    sa.Column("attributes", JSONB, nullable=False, server_default="{}"),
+    sa.Column("status", sa.Text, nullable=False, server_default="draft"),
+    sa.Column("evidence", JSONB, nullable=False, server_default="[]"),
+    sa.Column("certified_by", sa.Text),
+    sa.Column("certified_at", TS),
+    _created(),
+    sa.Column("updated_at", TS, nullable=False, server_default=sa.func.now()),
+    sa.UniqueConstraint(
+        "organisation_id",
+        "scope_type",
+        "scope_id",
+        "system_kind",
+        name="uq_ontology_systems_scope_kind",
+    ),
+)
+sa.Index(
+    "ix_ontology_systems_scope",
+    ontology_systems.c.organisation_id,
+    ontology_systems.c.scope_type,
+    ontology_systems.c.scope_id,
+)
+
+ontology_edges = sa.Table(
+    "ontology_edges",
+    metadata,
+    _id(),
+    _org(),
+    sa.Column("from_type", sa.Text, nullable=False),
+    sa.Column("from_key", sa.Text, nullable=False),
+    sa.Column("relation", sa.Text, nullable=False),
+    sa.Column("to_type", sa.Text, nullable=False),
+    sa.Column("to_key", sa.Text, nullable=False),
+    sa.Column("scope_type", sa.Text),
+    sa.Column("scope_id", sa.Text),
+    sa.Column("conditions", JSONB, nullable=False, server_default="{}"),
+    sa.Column("params", JSONB, nullable=False, server_default="{}"),
+    sa.Column("status", sa.Text, nullable=False, server_default="draft"),
+    sa.Column("evidence", JSONB, nullable=False, server_default="[]"),
+    sa.Column("certified_by", sa.Text),
+    sa.Column("certified_at", TS),
+    _created(),
+    sa.Column("updated_at", TS, nullable=False, server_default=sa.func.now()),
+)
+sa.Index(
+    "ix_ontology_edges_from",
+    ontology_edges.c.organisation_id,
+    ontology_edges.c.from_key,
+    ontology_edges.c.relation,
 )
 
 # --------------------------------------------------------------------------- scheduler
@@ -1259,6 +1378,9 @@ ENGINE_TABLES = (
     playbook_versions,
     playbook_rules,
     ruleset_meta,
+    ontology_predicates,
+    ontology_systems,
+    ontology_edges,
     scheduled_tasks,
     task_runs,
     knowledge_chunks,

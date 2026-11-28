@@ -1,0 +1,623 @@
+{
+  "version": "2026-11-28.1",
+  "predicates": [
+    {
+      "slug": "property.pets_allowed",
+      "value_type": "bool",
+      "allowed_values": [true, false],
+      "resolver_kind": "fact_store",
+      "resolver_spec": {
+        "attribute": "pets_allowed",
+        "subject": "prp-0efd576848a5",
+        "conflict_summary": "Lindenhof house manual / owner lease states no pets, while Booking.com listing says pets on request."
+      },
+      "scope_level": "property",
+      "visibility": "guest",
+      "status": "disputed",
+      "evidence": [
+        {
+          "source_type": "knowledge",
+          "source_ref": "kne-c8bca49063ac",
+          "value": "no",
+          "snippet": "Lindenhof house manual: no pets allowed under owner lease."
+        },
+        {
+          "source_type": "ota_listing",
+          "source_ref": "ota:bookingcom:prp-0efd576848a5",
+          "value": "on_request",
+          "snippet": "Booking.com listing shows pets on request."
+        }
+      ]
+    },
+    {
+      "slug": "unit.backup_key_code",
+      "value_type": "fact_status",
+      "allowed_values": ["confirmed", "conflicting", "claimed", "unknown"],
+      "resolver_kind": "fact_store",
+      "resolver_spec": {
+        "attribute": "backup_key_code",
+        "subject": "unt-04d1cfc2733a",
+        "handle": "vault:unt-04d1cfc2733a:backup_key",
+        "conflict_summary": "Studio 11 keybox code conflicts between kne-c0ef2ad3446e and unit operational notes (vault handle only)."
+      },
+      "scope_level": "unit",
+      "visibility": "admin",
+      "status": "disputed",
+      "evidence": [
+        {
+          "source_type": "knowledge",
+          "source_ref": "kne-c0ef2ad3446e",
+          "snippet": "Studio 11 door and keypad entry references vault:unt-04d1cfc2733a:backup_key."
+        },
+        {
+          "source_type": "unit_note",
+          "source_ref": "unt-04d1cfc2733a:notes",
+          "snippet": "Unit notes list a different keybox value for vault:unt-04d1cfc2733a:backup_key."
+        }
+      ]
+    },
+    {
+      "slug": "property.quiet_hours",
+      "value_type": "text",
+      "resolver_kind": "fact_store",
+      "resolver_spec": {
+        "attribute": "quiet_hours",
+        "default_value": "22:00-06:00"
+      },
+      "scope_level": "property",
+      "visibility": "guest",
+      "status": "certified",
+      "certified_by": "seed",
+      "evidence": [
+        {
+          "source_type": "knowledge",
+          "source_ref": "kne-c8bca49063ac",
+          "snippet": "Quiet hours 22:00 to 06:00."
+        },
+        {
+          "source_type": "knowledge",
+          "source_ref": "kne-bd0f087c097f",
+          "snippet": "Ruhezeiten 22:00 bis 06:00."
+        }
+      ]
+    },
+    {
+      "slug": "property.luggage_storage",
+      "value_type": "text",
+      "resolver_kind": "fact_store",
+      "resolver_spec": {
+        "attribute": "luggage_storage",
+        "default_value": "none",
+        "fallback": "Bags & More (6 EUR/bag)"
+      },
+      "scope_level": "property",
+      "visibility": "guest",
+      "status": "certified",
+      "certified_by": "seed",
+      "evidence": [
+        {
+          "source_type": "knowledge",
+          "source_ref": "kne-c8bca49063ac",
+          "snippet": "No luggage storage in the building; fallback partner Bags & More (6 EUR/bag)."
+        },
+        {
+          "source_type": "knowledge",
+          "source_ref": "kne-ad1a1d43d3f8",
+          "snippet": "No on-site luggage storage in Vienna buildings."
+        }
+      ]
+    },
+    {
+      "slug": "policy.early_checkin_fee",
+      "value_type": "enum",
+      "allowed_values": ["free", "paid"],
+      "resolver_kind": "fact_store",
+      "resolver_spec": {
+        "attribute": "early_checkin_fee",
+        "conflict_summary": "HOW_WE_WORK.md §2 notes internal pages disagree on whether early check-in is free or paid."
+      },
+      "scope_level": "org",
+      "visibility": "admin",
+      "status": "disputed",
+      "evidence": [
+        {
+          "source_type": "process",
+          "source_ref": "HOW_WE_WORK.md#2",
+          "value": "free_vs_paid",
+          "snippet": "Not settled: our own pages disagree on whether an early check-in is free or paid."
+        }
+      ]
+    },
+    {
+      "slug": "policy.repair_assignment_owner",
+      "value_type": "enum",
+      "allowed_values": ["guest_comm_de_at", "property_management"],
+      "resolver_kind": "fact_store",
+      "resolver_spec": {
+        "attribute": "repair_assignment_owner",
+        "conflict_summary": "HOW_WE_WORK.md §7 notes internal pages disagree on who assigns a repair job to a technician."
+      },
+      "scope_level": "org",
+      "visibility": "admin",
+      "status": "disputed",
+      "evidence": [
+        {
+          "source_type": "process",
+          "source_ref": "HOW_WE_WORK.md#7",
+          "value": "ambiguous",
+          "snippet": "Our pages disagree on who assigns a repair job to a technician."
+        }
+      ]
+    },
+    {
+      "slug": "policy.move_approval_order",
+      "value_type": "enum",
+      "allowed_values": ["ge_before_gc", "gc_may_start"],
+      "resolver_kind": "fact_store",
+      "resolver_spec": {
+        "attribute": "move_approval_order",
+        "conflict_summary": "HOW_WE_WORK.md §10 notes pages disagree on empty-flat block duration and whether GC may start a move before GE agrees."
+      },
+      "scope_level": "org",
+      "visibility": "admin",
+      "status": "disputed",
+      "evidence": [
+        {
+          "source_type": "process",
+          "source_ref": "HOW_WE_WORK.md#10",
+          "value": "ambiguous",
+          "snippet": "Our pages disagree on how long the empty flat stays blocked, and on whether Guest Communication may start a move before Guest Experience agrees."
+        }
+      ]
+    },
+    {
+      "slug": "boiler.error_code",
+      "value_type": "enum",
+      "allowed_values": ["none", "F28", "F22", "F75", "other"],
+      "resolver_kind": "observation_enum",
+      "resolver_spec": {
+        "extraction_hint": "Vaillant ecoTEC boiler error code reported by guest or technician"
+      },
+      "scope_level": "unit",
+      "visibility": "admin",
+      "status": "certified",
+      "certified_by": "seed",
+      "evidence": [
+        {
+          "source_type": "knowledge",
+          "source_ref": "kne-0c2424dac83b",
+          "snippet": "Vaillant ecoTEC error codes F28 (ignition), F22/F75 (water pressure)."
+        }
+      ]
+    },
+    {
+      "slug": "owner.requires_presence_for_entry",
+      "value_type": "bool",
+      "allowed_values": [true, false],
+      "resolver_kind": "fact_store",
+      "resolver_spec": {
+        "attribute": "owner_requires_presence_for_entry",
+        "subject": "unt-cab3955b7c25",
+        "default_value": true
+      },
+      "scope_level": "unit",
+      "visibility": "admin",
+      "status": "certified",
+      "certified_by": "seed",
+      "evidence": [
+        {
+          "source_type": "knowledge",
+          "source_ref": "kne-5a470477d5d1",
+          "snippet": "Stadtbahn Studio owner (Herbert Lechner) requires coordination before entry."
+        }
+      ]
+    },
+    {
+      "slug": "unit.max_pets_allowed",
+      "value_type": "number",
+      "resolver_kind": "unit_field",
+      "resolver_spec": {
+        "path": "maxPetsAllowed"
+      },
+      "scope_level": "unit",
+      "visibility": "guest",
+      "status": "certified",
+      "certified_by": "seed",
+      "evidence": [
+        {
+          "source_type": "unit_record",
+          "source_ref": "units.json",
+          "snippet": "Structured maxPetsAllowed field on unit records."
+        }
+      ]
+    }
+  ],
+  "systems": [
+    {
+      "scope_type": "building",
+      "scope_id": "bld-c4dd6b9eba2c",
+      "system_kind": "heating",
+      "owner_party": "building_management",
+      "owner_ref": "HV Brandl",
+      "hard_no_touch": true,
+      "attributes": {
+        "emergency_phone": "030 23125 299",
+        "building_name": "Lindenhof Front Building (Vorderhaus)"
+      },
+      "status": "certified",
+      "certified_by": "seed",
+      "evidence": [
+        {
+          "source_type": "knowledge",
+          "source_ref": "kne-354d3eb61abf",
+          "snippet": "Front Building (VH) central gas heating is run by HV Brandl, not by Arbio."
+        },
+        {
+          "source_type": "email",
+          "source_ref": "eml:9acba215-6b9d-4140-afae-b387688639c7",
+          "snippet": "WG: Wartungsarbeiten Heizung Vorderhaus."
+        }
+      ]
+    },
+    {
+      "scope_type": "building",
+      "scope_id": "bld-c4dd6b9eba2c",
+      "system_kind": "hot_water",
+      "owner_party": "building_management",
+      "owner_ref": "HV Brandl",
+      "hard_no_touch": true,
+      "attributes": {
+        "emergency_phone": "030 23125 299",
+        "building_name": "Lindenhof Front Building (Vorderhaus)"
+      },
+      "status": "certified",
+      "certified_by": "seed",
+      "evidence": [
+        {
+          "source_type": "knowledge",
+          "source_ref": "kne-354d3eb61abf",
+          "snippet": "Front Building central hot water is run by HV Brandl."
+        }
+      ]
+    },
+    {
+      "scope_type": "unit",
+      "scope_id": "unt-a80ad179fd0b",
+      "system_kind": "boiler",
+      "owner_party": "owner",
+      "owner_ref": "Lindenhof Grundbesitz GmbH (Frau Weiß)",
+      "hard_no_touch": false,
+      "preferred_trade": "heating",
+      "preferred_vendor_name": "Haustechnik Kowalczyk",
+      "attributes": {
+        "model": "Vaillant ecoTEC (2009)",
+        "guest_can_reset_once": true,
+        "location": "bathroom"
+      },
+      "status": "certified",
+      "certified_by": "seed",
+      "evidence": [
+        {
+          "source_type": "knowledge",
+          "source_ref": "kne-354d3eb61abf",
+          "snippet": "Back Building Loft 31 has its own Vaillant ecoTEC gas boiler."
+        },
+        {
+          "source_type": "knowledge",
+          "source_ref": "kne-0c2424dac83b",
+          "snippet": "Gastherme Vaillant ecoTEC reset and error codes."
+        }
+      ]
+    },
+    {
+      "scope_type": "unit",
+      "scope_id": "unt-f781c5368a2e",
+      "system_kind": "boiler",
+      "owner_party": "owner",
+      "owner_ref": "Lindenhof Grundbesitz GmbH (Frau Weiß)",
+      "hard_no_touch": false,
+      "preferred_trade": "heating",
+      "preferred_vendor_name": "Haustechnik Kowalczyk",
+      "attributes": {
+        "model": "Vaillant ecoTEC plus",
+        "guest_can_reset_once": true,
+        "location": "bathroom behind the door"
+      },
+      "status": "certified",
+      "certified_by": "seed",
+      "evidence": [
+        {
+          "source_type": "knowledge",
+          "source_ref": "kne-354d3eb61abf",
+          "snippet": "Back Building Garden 02 has its own Vaillant ecoTEC plus gas boiler."
+        }
+      ]
+    },
+    {
+      "scope_type": "property",
+      "scope_id": "prp-2907a8a99479",
+      "system_kind": "building_door",
+      "owner_party": "building_management",
+      "owner_ref": "Hr Sommer",
+      "hard_no_touch": true,
+      "attributes": {
+        "rotates_monthly": "1st_00:00_local",
+        "timezone_source": "properties.timezone"
+      },
+      "status": "certified",
+      "certified_by": "seed",
+      "evidence": [
+        {
+          "source_type": "knowledge",
+          "source_ref": "kne-703be3faee5d",
+          "snippet": "Kanalblick building door code rotates on the 1st of each month."
+        },
+        {
+          "source_type": "email",
+          "source_ref": "eml:809c7b4d-424e-4c9c-a73a-828c40769c48",
+          "snippet": "Neuer Türcode Am Kanalbogen 7 ab 01.12.2026."
+        }
+      ]
+    },
+    {
+      "scope_type": "building",
+      "scope_id": "bld-9582c4544209",
+      "system_kind": "heating",
+      "owner_party": "building_management",
+      "owner_ref": "Hofgarten Hausverwaltung",
+      "hard_no_touch": true,
+      "attributes": {
+        "building_name": "Hofgarten Residenz"
+      },
+      "status": "certified",
+      "certified_by": "seed",
+      "evidence": [
+        {
+          "source_type": "unit_record",
+          "source_ref": "unt-a3bd2dc97b50:record",
+          "snippet": "Gas central heating of the building."
+        }
+      ]
+    },
+    {
+      "scope_type": "unit",
+      "scope_id": "unt-cab3955b7c25",
+      "system_kind": "boiler",
+      "owner_party": "owner",
+      "owner_ref": "Herbert Lechner",
+      "hard_no_touch": false,
+      "preferred_trade": "plumbing",
+      "attributes": {
+        "model": "Electric boiler 80 l",
+        "location": "shower room"
+      },
+      "status": "certified",
+      "certified_by": "seed",
+      "evidence": [
+        {
+          "source_type": "unit_record",
+          "source_ref": "unt-cab3955b7c25:record",
+          "snippet": "Electric boiler 80 l in the shower room."
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from_type": "symptom",
+      "from_key": "symptom:boiler_F28",
+      "relation": "guest_action",
+      "to_type": "action",
+      "to_key": "reset_once",
+      "params": {
+        "wait_minutes": 2,
+        "recurs_within_minutes": 60,
+        "then_trade": "heating",
+        "required_skill": "gas_boiler"
+      },
+      "status": "certified",
+      "certified_by": "seed",
+      "evidence": [
+        {
+          "source_type": "knowledge",
+          "source_ref": "kne-0c2424dac83b",
+          "snippet": "On F28, guest may reset once and wait 2 minutes; if it recurs within 1h dispatch gas boiler technician."
+        }
+      ]
+    },
+    {
+      "from_type": "symptom",
+      "from_key": "symptom:boiler_F22_F75",
+      "relation": "never_guest_action",
+      "to_type": "action",
+      "to_key": "refill_water",
+      "params": {
+        "reason": "Guests must never refill boiler water pressure on F22/F75; requires certified heating technician."
+      },
+      "status": "certified",
+      "certified_by": "seed",
+      "evidence": [
+        {
+          "source_type": "knowledge",
+          "source_ref": "kne-0c2424dac83b",
+          "snippet": "Never instruct guests to refill water pressure on F22 or F75."
+        }
+      ]
+    },
+    {
+      "from_type": "stay_change",
+      "from_key": "stay_change:extension",
+      "relation": "mutates_ticket",
+      "to_type": "ticket",
+      "to_key": "ticket:departure_clean",
+      "params": {
+        "note": "Stay extension must shift or remove original departure cleaning."
+      },
+      "status": "certified",
+      "certified_by": "seed",
+      "evidence": [
+        {
+          "source_type": "process",
+          "source_ref": "HOW_WE_WORK.md#3",
+          "snippet": "Remove or move original departure cleaning when a stay extends."
+        }
+      ]
+    },
+    {
+      "from_type": "stay_change",
+      "from_key": "stay_change:late_checkout",
+      "relation": "mutates_ticket",
+      "to_type": "ticket",
+      "to_key": "ticket:departure_clean",
+      "params": {
+        "note": "Late check-out moves the departure cleaning window together with check-out time."
+      },
+      "status": "certified",
+      "certified_by": "seed",
+      "evidence": [
+        {
+          "source_type": "process",
+          "source_ref": "HOW_WE_WORK.md#1",
+          "snippet": "Check-out time and cleaning time move together."
+        }
+      ]
+    },
+    {
+      "from_type": "stay_change",
+      "from_key": "stay_change:move",
+      "relation": "holds_message",
+      "to_type": "message",
+      "to_key": "message:checkin_guide",
+      "params": {
+        "reason": "Hold old flat check-in guide when reservation moves."
+      },
+      "status": "certified",
+      "certified_by": "seed",
+      "evidence": [
+        {
+          "source_type": "process",
+          "source_ref": "HOW_WE_WORK.md#10",
+          "snippet": "Hold old check-in message and send new check-in instructions on move."
+        }
+      ]
+    },
+    {
+      "from_type": "fault_family",
+      "from_key": "fault:bed_bugs",
+      "relation": "blocks_ticket",
+      "to_type": "ticket",
+      "to_key": "ticket:departure_clean",
+      "params": {
+        "reason": "Do not send cleaners into a unit with suspected bed bugs until pest control clears it."
+      },
+      "status": "certified",
+      "certified_by": "seed",
+      "evidence": [
+        {
+          "source_type": "process",
+          "source_ref": "HOW_WE_WORK.md#not_covered",
+          "snippet": "Bed bug treatment requires two pest control visits; block normal departure clean."
+        }
+      ]
+    },
+    {
+      "from_type": "fault_family",
+      "from_key": "fault:bed_bugs",
+      "relation": "holds_message",
+      "to_type": "message",
+      "to_key": "message:checkin_guide",
+      "params": {
+        "reason": "Hold incoming guest check-in guide while unit has active bed bug fault."
+      },
+      "status": "certified",
+      "certified_by": "seed",
+      "evidence": [
+        {
+          "source_type": "process",
+          "source_ref": "HOW_WE_WORK.md#not_covered",
+          "snippet": "Prevent check-in instructions from going out while pest quarantine is active."
+        }
+      ]
+    },
+    {
+      "from_type": "fault_family",
+      "from_key": "fault:heating",
+      "relation": "impacts_scope",
+      "to_type": "scope",
+      "to_key": "scope:building",
+      "params": {
+        "note": "Building heating outages affect all units in the same building."
+      },
+      "status": "certified",
+      "certified_by": "seed",
+      "evidence": [
+        {
+          "source_type": "process",
+          "source_ref": "HOW_WE_WORK.md#11",
+          "snippet": "Building-wide heating outage impacts every stay in the building."
+        }
+      ]
+    },
+    {
+      "from_type": "fault_family",
+      "from_key": "fault:heating",
+      "relation": "re_ranks_scope",
+      "to_type": "scope",
+      "to_key": "scope:building",
+      "params": {
+        "note": "Re-rank all linked cases and tickets across the building blast radius."
+      },
+      "status": "certified",
+      "certified_by": "seed",
+      "evidence": [
+        {
+          "source_type": "process",
+          "source_ref": "HOW_WE_WORK.md#11",
+          "snippet": "Re-prioritize affected guests across the building."
+        }
+      ]
+    },
+    {
+      "from_type": "fault_family",
+      "from_key": "fault:lockout",
+      "relation": "requires_proof",
+      "to_type": "proof",
+      "to_key": "guest_confirms",
+      "params": {
+        "note": "Stay in contact until guest confirms they are inside."
+      },
+      "status": "certified",
+      "certified_by": "seed",
+      "evidence": [
+        {
+          "source_type": "process",
+          "source_ref": "HOW_WE_WORK.md#6",
+          "snippet": "Stay in contact until the guest confirms they are inside."
+        }
+      ]
+    },
+    {
+      "from_type": "event",
+      "from_key": "event:backup_key_used",
+      "relation": "spawns_ticket",
+      "to_type": "ticket",
+      "to_key": "ticket:return_key_check",
+      "params": {
+        "title": "Verify backup key returned to keybox",
+        "owner_type": "team",
+        "owner_ref": "property_management_de",
+        "trade": "cleaning",
+        "proof_type": "photo"
+      },
+      "status": "certified",
+      "certified_by": "seed",
+      "evidence": [
+        {
+          "source_type": "process",
+          "source_ref": "HOW_WE_WORK.md#6",
+          "snippet": "From that moment a job stays open until the backup key is back."
+        }
+      ]
+    }
+  ]
+}

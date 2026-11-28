@@ -62,9 +62,13 @@ def _ts(value: str | None) -> datetime | None:
 
 
 async def clear(tx: Tx, *, pack_too: bool) -> None:
+    from app.ontology import ground as ontology_ground
+
     tables = list(ENGINE_TABLES) + (list(PACK_TABLES) if pack_too else [])
     for table in reversed(tables):
         await tx.execute(sa.delete(table).where(table.c.organisation_id == tx.org))
+    ontology_ground.invalidate(tx.org)
+    tx.after_commit(lambda org=tx.org: ontology_ground.invalidate(org))
 
 
 class _Loader:
@@ -856,10 +860,15 @@ async def load_pack(
         )
         loader = _Loader(tx, services.vault, pack, services.settings.config_path)
         counts = await loader.load()
+        from app.ontology.store import seed_ontology
         from app.playbooks.store import seed_playbooks
         from app.replies.style import seed_style_examples
         from app.scheduler.seed import seed_tasks
 
+        ont_counts = await seed_ontology(tx, services)
+        counts["ontology_predicates"] = ont_counts["predicates"]
+        counts["ontology_systems"] = ont_counts["systems"]
+        counts["ontology_edges"] = ont_counts["edges"]
         counts["playbooks"] = await seed_playbooks(tx)
         counts["style_examples"] = await seed_style_examples(tx)
         counts["scheduled_tasks"] = await seed_tasks(tx, snapshot)

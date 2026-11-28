@@ -660,6 +660,16 @@ async def move_reservation(
         reason=f"Stay moved to {to_unit['name']}",
         category="checkin_guide",
     )
+    from app.ontology import ground as ontology_ground
+
+    cascades = await ontology_ground.run_cascades(
+        tx,
+        services,
+        from_key="stay_change:move",
+        unit_id=to_unit_id,
+        reservation_id=reservation_id,
+        case_id=case_id,
+    )
     guide = await queue_checkin_guide(tx, services, moved, to_unit, case_id)
     services.bus.publish(
         "case.updated",
@@ -675,6 +685,7 @@ async def move_reservation(
         cleans=cleans,
         access_codes=access,
         held_message_ids=held,
+        ontology_cascades=cascades,
         checkin_guide=guide,
         repeated=False,
     )
