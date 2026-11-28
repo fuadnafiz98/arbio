@@ -302,7 +302,7 @@ export interface CaseTimelineItem {
   id: string
   at: string
   actor: string
-  kind: "system" | "guest" | "team" | "device" | "owner"
+  kind: "system" | "guest" | "team" | "device" | "owner" | "comment"
   text: string
 }
 

@@ -1208,204 +1208,354 @@ export function GuestMessages({
           </div>
         </div>
 
-        {/* Scrollable message feed */}
-        <div
-          ref={scrollRef}
-          className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5 sm:px-6"
+        {/* Scrollable message feed powered by shadcn MessageScroller + Message + Bubble + Trace */}
+        <MessageScrollerProvider
+          key={activeReservation.resourceId}
+          autoScroll
+          defaultScrollPosition="last-anchor"
+          scrollPreviousItemPeek={64}
         >
-          <div className="mx-auto max-w-2xl space-y-6">
-            {groupedMessages.length === 0 ? (
-              <div className="rounded-2xl bg-panel px-5 py-8 text-center">
-                <p className="text-base font-medium text-title sm:text-sm">
-                  Welcome to {activeUnit.name}
-                </p>
-                <p className="mt-1 text-base text-pretty text-muted-foreground sm:text-sm">
-                  Write a message below or tap the voice wave button to speak with Arbio anytime.
-                </p>
-              </div>
-            ) : (
-              groupedMessages.map((group) => (
-                <div key={group.day} className="space-y-4">
-                  {/* Centered date divider */}
-                  <div className="flex justify-center">
-                    <p className="rounded-full px-3 py-0.5 text-xs font-medium text-faint">
-                      {group.day}
-                    </p>
-                  </div>
+          <MessageScroller className="min-h-0 flex-1">
+            <MessageScrollerViewport className="px-4 py-5 sm:px-6">
+              <MessageScrollerContent
+                aria-busy={isAgentWorking}
+                className="mx-auto w-full max-w-2xl gap-4"
+              >
+                {groupedMessages.length === 0 && !isAgentWorking ? (
+                  <MessageScrollerItem messageId="empty-welcome">
+                    <div className="rounded-2xl bg-panel px-5 py-8 text-center">
+                      <p className="text-base font-medium text-title sm:text-sm">
+                        Welcome to {activeUnit.name}
+                      </p>
+                      <p className="mt-1 text-base text-pretty text-muted-foreground sm:text-sm">
+                        Write a message below or tap the voice wave button to speak with Arbio anytime.
+                      </p>
+                    </div>
+                  </MessageScrollerItem>
+                ) : (
+                  groupedMessages.map((group) => (
+                    <React.Fragment key={group.day}>
+                      {/* Date separator using shadcn Marker */}
+                      <MessageScrollerItem messageId={`day-${group.day}`}>
+                        <Marker variant="separator" className="py-1 text-xs">
+                          <MarkerContent>{group.day}</MarkerContent>
+                        </Marker>
+                      </MessageScrollerItem>
 
-                  <ul role="list" className="space-y-4">
-                    {group.messages.map((msg) => {
-                      const isGuest = msg.isIncoming
-                      const rawSender = msg.sentBy ?? host.shortHost
-                      const isAutomated =
-                        rawSender.includes("AI") ||
-                        rawSender.includes("Auto") ||
-                        rawSender.includes("Arbio")
-                      const senderLabel = isGuest
-                        ? "You"
-                        : isAutomated
-                          ? "Arbio"
-                          : rawSender
+                      {group.messages.map((msg) => {
+                        const isGuest = msg.isIncoming
+                        const rawSender = msg.sentBy ?? host.shortHost
+                        const isAutomated =
+                          rawSender.includes("AI") ||
+                          rawSender.includes("Auto") ||
+                          rawSender.includes("Arbio")
+                        const senderLabel = isGuest
+                          ? "You"
+                          : isAutomated
+                            ? "Arbio"
+                            : rawSender
+                        const completedSteps = agentRun?.completedStepsByMessageId[msg.id]
 
-                      return (
-                        <li
-                          key={msg.id}
-                          className={cn(
-                            "flex items-end gap-2.5",
-                            isGuest ? "justify-end" : "justify-start"
-                          )}
-                        >
-                          {/* Human portrait for live host colleagues; Arbio "A" mark for Arbio automated/concierge */}
-                          {!isGuest &&
-                            (isAutomated ? (
-                              <div className="flex size-7 shrink-0 -translate-y-1.5 items-center justify-center rounded-full bg-brand text-brand-foreground outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10">
-                                <Logo className="size-3.5" />
-                              </div>
-                            ) : (
-                              <Avatar className="size-7 shrink-0 -translate-y-1.5 rounded-full outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10">
-                                <AvatarImage src={host.avatarUrl} alt="" className="object-cover" />
-                                <AvatarFallback className="bg-panel text-[0.625rem] font-medium text-title">
-                                  {getInitials(senderLabel)}
-                                </AvatarFallback>
-                              </Avatar>
-                            ))}
+                        const serverAtts = msg.attachments ?? []
+                        const serverImages: PendingPhoto[] = serverAtts
+                          .filter(
+                            (a) =>
+                              a.url &&
+                              (a.kind === "image" ||
+                                a.kind === "keyframe" ||
+                                a.mimeType?.startsWith("image/"))
+                          )
+                          .map((a, idx) => ({
+                            id: a.id ?? `${msg.id}-img-${idx}`,
+                            name: a.filename ?? "Uploaded photo",
+                            url: resolveMediaUrl(a.url) ?? a.url!,
+                          }))
+                        const serverAudio = serverAtts.filter(
+                          (a) =>
+                            a.url &&
+                            (a.kind === "audio" || a.mimeType?.startsWith("audio/"))
+                        )
+                        const gIdx = guestMessageIndexById.get(msg.id)
+                        const localPhotos =
+                          gIdx !== undefined
+                            ? sentPhotos[`${activeReservation.resourceId}:${gIdx}`]
+                            : undefined
+                        const displayPhotos =
+                          serverImages.length > 0 ? serverImages : (localPhotos ?? [])
+                        const hidePhotoOnlyPlaceholder =
+                          isGuest &&
+                          (msg.body === "Sent a photo" ||
+                            /^Sent \d+ photos$/.test(msg.body)) &&
+                          displayPhotos.length > 0
 
-                          <div
-                            className={cn(
-                              "flex min-w-0 max-w-[82%] flex-col gap-1 sm:max-w-[75%]",
-                              isGuest ? "items-end" : "items-start"
-                            )}
+                        const showFooter =
+                          (isGuest && msg.id === lastOutgoingId) ||
+                          (!isGuest && isAutomated && msg.claimCheck?.passed)
+
+                        return (
+                          <MessageScrollerItem
+                            key={msg.id}
+                            messageId={msg.id}
+                            scrollAnchor={isGuest}
                           >
-                            {/* Sender + timestamp */}
-                            <div
-                              className={cn(
-                                "flex max-w-full items-baseline gap-2 px-1",
-                                isGuest && "justify-end"
-                              )}
-                            >
+                            <Message align={isGuest ? "end" : "start"}>
                               {!isGuest && (
-                                <p className="truncate text-xs font-medium text-muted-foreground">
-                                  {senderLabel}
-                                </p>
-                              )}
-                              <p className="shrink-0 font-mono text-xs text-faint tabular-nums">
-                                {formatMessageTime(msg.sentAt)}
-                              </p>
-                            </div>
-
-                            {/* Server-backed & local image / audio attachments */}
-                            {(() => {
-                              const serverAtts = msg.attachments ?? []
-                              const serverImages: PendingPhoto[] = serverAtts
-                                .filter(
-                                  (a) =>
-                                    a.url &&
-                                    (a.kind === "image" ||
-                                      a.kind === "keyframe" ||
-                                      a.mimeType?.startsWith("image/"))
-                                )
-                                .map((a, idx) => ({
-                                  id: a.id ?? `${msg.id}-img-${idx}`,
-                                  name: a.filename ?? "Uploaded photo",
-                                  url: resolveMediaUrl(a.url) ?? a.url!,
-                                }))
-                              const serverAudio = serverAtts.filter(
-                                (a) =>
-                                  a.url &&
-                                  (a.kind === "audio" || a.mimeType?.startsWith("audio/"))
-                              )
-                              const gIdx = guestMessageIndexById.get(msg.id)
-                              const localPhotos =
-                                gIdx !== undefined
-                                  ? sentPhotos[`${activeReservation.resourceId}:${gIdx}`]
-                                  : undefined
-                              const displayPhotos =
-                                serverImages.length > 0 ? serverImages : (localPhotos ?? [])
-
-                              return (
-                                <>
-                                  {displayPhotos.length > 0 && (
-                                    <div
-                                      className={cn(
-                                        "grid gap-1.5",
-                                        displayPhotos.length === 1 ? "grid-cols-1" : "grid-cols-2"
-                                      )}
-                                    >
-                                      {displayPhotos.map((photo) => (
-                                        <button
-                                          key={photo.id}
-                                          type="button"
-                                          onClick={() => setLightboxPhoto(photo)}
-                                          className="overflow-hidden rounded-2xl outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-                                        >
-                                          <img
-                                            src={photo.url}
-                                            alt={photo.name}
-                                            className={cn(
-                                              "object-cover outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10",
-                                              displayPhotos.length === 1
-                                                ? "max-h-60 w-64 rounded-2xl"
-                                                : "size-32 rounded-2xl"
-                                            )}
-                                          />
-                                        </button>
-                                      ))}
-                                    </div>
+                                <MessageAvatar
+                                  className={cn(
+                                    "size-8",
+                                    isAutomated &&
+                                      "bg-brand text-brand-foreground outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10"
                                   )}
-                                  {serverAudio.map((att, idx) => (
-                                    <div
-                                      key={att.id ?? `${msg.id}-aud-${idx}`}
-                                      className="w-full max-w-xs rounded-2xl bg-panel px-3 py-2 dark:inset-ring dark:inset-ring-white/10"
-                                    >
+                                >
+                                  {isAutomated ? (
+                                    <Logo className="size-3.5" />
+                                  ) : (
+                                    <Avatar className="size-8">
+                                      <AvatarImage
+                                        src={host.avatarUrl}
+                                        alt={senderLabel}
+                                        className="object-cover"
+                                      />
+                                      <AvatarFallback className="bg-panel text-[0.625rem] font-medium text-title">
+                                        {getInitials(senderLabel)}
+                                      </AvatarFallback>
+                                    </Avatar>
+                                  )}
+                                </MessageAvatar>
+                              )}
+
+                              <MessageContent className="gap-1.5">
+                                <MessageHeader
+                                  className={cn(
+                                    "gap-2 px-1",
+                                    isGuest && "justify-end"
+                                  )}
+                                >
+                                  {!isGuest && <span>{senderLabel}</span>}
+                                  <span className="font-mono text-[0.6875rem] text-faint tabular-nums">
+                                    {formatMessageTime(msg.sentAt)}
+                                  </span>
+                                </MessageHeader>
+
+                                {/* Completed Baton harness trace (collapsed by default) */}
+                                {!isGuest && completedSteps && completedSteps.length > 0 && (
+                                  <Trace className="px-1">
+                                    <TraceCollapsible>
+                                      <TraceCollapsibleTrigger>
+                                        <TraceLine>
+                                          <TraceIcon>
+                                            <BadgeCheckIcon />
+                                          </TraceIcon>
+                                          <TraceTitle>
+                                            Verified across {completedSteps.length}{" "}
+                                            {completedSteps.length === 1 ? "check" : "checks"}
+                                          </TraceTitle>
+                                        </TraceLine>
+                                      </TraceCollapsibleTrigger>
+                                      <TraceCollapsibleContent>
+                                        <Trace>
+                                          {completedSteps.map((step) => (
+                                            <TraceLine
+                                              key={step.stepId}
+                                              status={step.status === "error" ? "error" : undefined}
+                                            >
+                                              <TraceIcon>
+                                                {step.phase === "verify" ? (
+                                                  <BadgeCheckIcon />
+                                                ) : step.phase === "tool" ? (
+                                                  <SearchIcon />
+                                                ) : (
+                                                  <CheckIcon />
+                                                )}
+                                              </TraceIcon>
+                                              <TraceTitle>{step.label}</TraceTitle>
+                                              {step.durationMs !== undefined && (
+                                                <TraceDescription>{step.durationMs}ms</TraceDescription>
+                                              )}
+                                            </TraceLine>
+                                          ))}
+                                        </Trace>
+                                      </TraceCollapsibleContent>
+                                    </TraceCollapsible>
+                                  </Trace>
+                                )}
+
+                                {/* Image attachments using shadcn AttachmentGroup + Attachment */}
+                                {displayPhotos.length > 0 && (
+                                  <AttachmentGroup
+                                    className={cn(
+                                      "max-w-full",
+                                      isGuest && "justify-end"
+                                    )}
+                                  >
+                                    {displayPhotos.map((photo) => (
+                                      <Attachment
+                                        key={photo.id}
+                                        state="done"
+                                        orientation="vertical"
+                                        className="w-36"
+                                      >
+                                        <AttachmentTrigger
+                                          aria-label={`Preview ${photo.name}`}
+                                          onClick={() => setLightboxPhoto(photo)}
+                                        />
+                                        <AttachmentMedia variant="image" className="w-full">
+                                          <img src={photo.url} alt={photo.name} />
+                                        </AttachmentMedia>
+                                        <AttachmentContent>
+                                          <AttachmentTitle className="text-xs">
+                                            {photo.name}
+                                          </AttachmentTitle>
+                                        </AttachmentContent>
+                                      </Attachment>
+                                    ))}
+                                  </AttachmentGroup>
+                                )}
+
+                                {/* Audio voice note attachments */}
+                                {serverAudio.map((att, idx) => (
+                                  <Attachment
+                                    key={att.id ?? `${msg.id}-aud-${idx}`}
+                                    state="done"
+                                    size="sm"
+                                    className="w-full max-w-xs"
+                                  >
+                                    <AttachmentMedia variant="icon">
+                                      <AudioWaveIcon />
+                                    </AttachmentMedia>
+                                    <AttachmentContent className="flex flex-col gap-1">
+                                      <AttachmentTitle>Voice message</AttachmentTitle>
                                       <audio
                                         controls
                                         preload="metadata"
                                         src={resolveMediaUrl(att.url)}
-                                        className="h-9 w-full"
+                                        className="h-8 w-full"
                                       />
-                                    </div>
-                                  ))}
-                                </>
-                              )
-                            })()}
+                                    </AttachmentContent>
+                                  </Attachment>
+                                ))}
 
-                            {/* Message bubble */}
-                            {!(
-                              isGuest &&
-                              (msg.body === "Sent a photo" ||
-                                /^Sent \d+ photos$/.test(msg.body)) &&
-                              guestMessageIndexById.get(msg.id) !== undefined &&
-                              sentPhotos[
-                                `${activeReservation.resourceId}:${guestMessageIndexById.get(msg.id)}`
-                              ]?.length
-                            ) && (
-                              <div
-                                dir="auto"
-                                className={cn(
-                                  "max-w-full rounded-2xl px-4 py-3 text-base whitespace-pre-wrap text-pretty [overflow-wrap:anywhere] sm:text-sm",
-                                  isGuest
-                                    ? "bg-primary text-primary-foreground"
-                                    : "bg-panel text-foreground dark:inset-ring dark:inset-ring-white/5"
+                                {/* Message surface using shadcn Bubble */}
+                                {!hidePhotoOnlyPlaceholder && (
+                                  <Bubble
+                                    variant={isGuest ? "default" : "muted"}
+                                    align={isGuest ? "end" : "start"}
+                                  >
+                                    <BubbleContent
+                                      dir="auto"
+                                      className="rounded-2xl px-4 py-2.5 text-base whitespace-pre-wrap text-pretty [overflow-wrap:anywhere] sm:text-sm"
+                                    >
+                                      {msg.body}
+                                    </BubbleContent>
+                                  </Bubble>
                                 )}
-                              >
-                                {msg.body}
-                              </div>
-                            )}
 
-                            {/* Read receipt on last guest message */}
-                            {isGuest && msg.id === lastOutgoingId && (
-                              <p className="px-1 text-xs text-faint">Read by {host.shortHost}</p>
-                            )}
-                          </div>
-                        </li>
-                      )
-                    })}
-                  </ul>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
+                                {showFooter && (
+                                  <MessageFooter className="gap-1.5 px-1 text-[0.6875rem] text-faint">
+                                    {isGuest && msg.id === lastOutgoingId ? (
+                                      <span>Read by {host.shortHost}</span>
+                                    ) : (
+                                      <>
+                                        <BadgeCheckIcon className="size-3 shrink-0" />
+                                        <span>Verified against stay records</span>
+                                      </>
+                                    )}
+                                  </MessageFooter>
+                                )}
+                              </MessageContent>
+                            </Message>
+                          </MessageScrollerItem>
+                        )
+                      })}
+                    </React.Fragment>
+                  ))
+                )}
+
+                {/* Live Arbio AI typing indicator, real-time Baton harness Trace, and verified streaming bubble */}
+                {isAgentWorking && (
+                  <MessageScrollerItem messageId="agent-live-turn">
+                    <Message align="start">
+                      <MessageAvatar className="size-8 bg-brand text-brand-foreground outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10">
+                        <Logo className="size-3.5" />
+                      </MessageAvatar>
+                      <MessageContent className="gap-2">
+                        <MessageHeader className="gap-2 px-1">
+                          <span>Arbio</span>
+                          <span className="font-mono text-[0.6875rem] text-faint">
+                            {agentRun?.streamingText ? "responding…" : "working…"}
+                          </span>
+                        </MessageHeader>
+
+                        {liveSteps.length > 0 && (
+                          <Trace className="px-1" role="status" aria-live="polite">
+                            {liveSteps.map((step) => (
+                              <TraceLine
+                                key={step.stepId}
+                                status={
+                                  step.status === "running"
+                                    ? "running"
+                                    : step.status === "error"
+                                      ? "error"
+                                      : undefined
+                                }
+                              >
+                                <TraceIcon>
+                                  {step.status === "running" ? (
+                                    <Spinner />
+                                  ) : step.phase === "verify" ? (
+                                    <BadgeCheckIcon />
+                                  ) : step.phase === "tool" ? (
+                                    <SearchIcon />
+                                  ) : step.phase === "reasoning" ? (
+                                    <SparklesIcon />
+                                  ) : (
+                                    <CheckIcon />
+                                  )}
+                                </TraceIcon>
+                                <TraceTitle>{step.label}</TraceTitle>
+                                {step.durationMs !== undefined && step.status !== "running" && (
+                                  <TraceDescription>{step.durationMs}ms</TraceDescription>
+                                )}
+                              </TraceLine>
+                            ))}
+                          </Trace>
+                        )}
+
+                        {agentRun?.streamingText ? (
+                          <Bubble variant="muted" align="start">
+                            <BubbleContent
+                              dir="auto"
+                              className="rounded-2xl px-4 py-2.5 text-base whitespace-pre-wrap text-pretty [overflow-wrap:anywhere] sm:text-sm"
+                            >
+                              {agentRun.streamingText}
+                              <span
+                                className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse rounded-xs bg-foreground/60 align-middle motion-reduce:animate-none"
+                                aria-hidden="true"
+                              />
+                            </BubbleContent>
+                          </Bubble>
+                        ) : (
+                          <Bubble variant="muted" align="start">
+                            <BubbleContent
+                              role="status"
+                              aria-label="Arbio is typing"
+                              className="flex items-center gap-1.5 rounded-2xl px-4 py-3"
+                            >
+                              <span className="size-1.5 animate-bounce rounded-full bg-muted-foreground/70 [animation-delay:-0.25s] motion-reduce:animate-none" />
+                              <span className="size-1.5 animate-bounce rounded-full bg-muted-foreground/70 [animation-delay:-0.12s] motion-reduce:animate-none" />
+                              <span className="size-1.5 animate-bounce rounded-full bg-muted-foreground/70 motion-reduce:animate-none" />
+                            </BubbleContent>
+                          </Bubble>
+                        )}
+                      </MessageContent>
+                    </Message>
+                  </MessageScrollerItem>
+                )}
+              </MessageScrollerContent>
+            </MessageScrollerViewport>
+            <MessageScrollerButton className="rounded-full shadow-md" />
+          </MessageScroller>
+        </MessageScrollerProvider>
 
         {/* Bottom Airbnb-style composer with Voice Wave button + safe-area inset */}
         <div className="shrink-0 px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-6">
@@ -1468,31 +1618,29 @@ export function GuestMessages({
                 className="hidden"
               />
 
-              {/* Pending photo thumbnails */}
+              {/* Pending photo attachments using shadcn AttachmentGroup + Attachment */}
               {pendingPhotos.length > 0 && (
-                <ul role="list" className="flex flex-wrap items-center gap-2 pb-2.5">
+                <AttachmentGroup className="pb-2">
                   {pendingPhotos.map((photo) => (
-                    <li key={photo.id} className="relative">
-                      <img
-                        src={photo.url}
-                        alt={photo.name}
-                        className="size-16 rounded-xl object-cover outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10"
-                      />
-                      <button
-                        type="button"
-                        aria-label={`Remove ${photo.name}`}
-                        onClick={() => handleRemovePendingPhoto(photo.id)}
-                        className="absolute -top-1.5 -right-1.5 flex size-5 items-center justify-center rounded-full bg-primary text-primary-foreground ring-2 ring-background hover:bg-primary/90 active:scale-95"
-                      >
-                        <span
-                          className="pointer-fine:hidden absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2"
-                          aria-hidden="true"
-                        />
-                        <XIcon className="size-3 shrink-0" />
-                      </button>
-                    </li>
+                    <Attachment key={photo.id} state="done" size="sm">
+                      <AttachmentMedia variant="image">
+                        <img src={photo.url} alt={photo.name} />
+                      </AttachmentMedia>
+                      <AttachmentContent>
+                        <AttachmentTitle>{photo.name}</AttachmentTitle>
+                        <AttachmentDescription>Ready to send</AttachmentDescription>
+                      </AttachmentContent>
+                      <AttachmentActions>
+                        <AttachmentAction
+                          aria-label={`Remove ${photo.name}`}
+                          onClick={() => handleRemovePendingPhoto(photo.id)}
+                        >
+                          <XIcon />
+                        </AttachmentAction>
+                      </AttachmentActions>
+                    </Attachment>
                   ))}
-                </ul>
+                </AttachmentGroup>
               )}
 
               <textarea
@@ -1569,9 +1717,6 @@ export function GuestMessages({
                 </div>
 
                 <div className="flex items-center gap-1.5">
-                  {sending && (
-                    <span className="font-mono text-[0.6875rem] text-faint">Arbio thinking…</span>
-                  )}
                   {/* Squircle Voice Wave button right next to Send */}
                   <Button
                     type="button"

@@ -1086,6 +1086,8 @@ interface ArbioStoreValue {
   createCase: (input: CreateCaseInput) => CaseRecord
   updateCaseStatus: (caseId: string, status: CaseStatus) => void
   updateCasePriority: (caseId: string, priority: CasePriority) => void
+  updateCaseDetails: (caseId: string, updates: { title?: string; summary?: string }) => void
+  addCaseComment: (caseId: string, body: string, author?: string) => void
   reassignCaseTeam: (caseId: string, team: TeamName) => void
   toggleCaseTask: (caseId: string, taskId: string) => void
   addCaseTask: (caseId: string, title: string, team: TeamName) => void
@@ -2220,6 +2222,79 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
     toast.add({ title: "Task added", description: `${trimmed} → ${team}` })
   }, [])
 
+  const updateCaseDetails = React.useCallback(
+    (caseId: string, updates: { title?: string; summary?: string }) => {
+      const nextTitle = updates.title?.trim()
+      const nextSummary = updates.summary?.trim()
+      setCases((prev) =>
+        prev.map((cs) => {
+          if (cs.id !== caseId) return cs
+          const titleChanged = Boolean(nextTitle && nextTitle !== cs.title)
+          const summaryChanged =
+            nextSummary !== undefined && nextSummary !== cs.summary
+          if (!titleChanged && !summaryChanged) return cs
+          const changeLabel =
+            titleChanged && summaryChanged
+              ? "Updated issue title and description."
+              : titleChanged
+                ? "Updated issue title."
+                : "Updated issue description."
+          return {
+            ...cs,
+            title: nextTitle || cs.title,
+            summary: nextSummary !== undefined ? nextSummary : cs.summary,
+            timeline: [
+              ...cs.timeline,
+              {
+                id: `tl-edit-${Date.now()}`,
+                at: "Just now",
+                actor: "Lena Richter",
+                kind: "team",
+                text: changeLabel,
+              },
+            ],
+          }
+        })
+      )
+      toast.add({
+        title: "Issue updated",
+        description: `Saved changes to ${caseId}.`,
+      })
+    },
+    []
+  )
+
+  const addCaseComment = React.useCallback(
+    (caseId: string, body: string, author = "Lena Richter") => {
+      const trimmed = body.trim()
+      if (!trimmed) return
+      setCases((prev) =>
+        prev.map((cs) =>
+          cs.id === caseId
+            ? {
+                ...cs,
+                timeline: [
+                  ...cs.timeline,
+                  {
+                    id: `tl-cmt-${Date.now()}`,
+                    at: "Just now",
+                    actor: author,
+                    kind: "comment",
+                    text: trimmed,
+                  },
+                ],
+              }
+            : cs
+        )
+      )
+      toast.add({
+        title: "Comment added",
+        description: `Internal note posted on ${caseId}.`,
+      })
+    },
+    []
+  )
+
   const simulateNextEvent = React.useCallback(
     (caseId: string) => {
       const target = cases.find((c) => c.id === caseId)
@@ -2756,6 +2831,8 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       createCase,
       updateCaseStatus,
       updateCasePriority,
+      updateCaseDetails,
+      addCaseComment,
       reassignCaseTeam,
       toggleCaseTask,
       addCaseTask,
@@ -2804,6 +2881,8 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       createCase,
       updateCaseStatus,
       updateCasePriority,
+      updateCaseDetails,
+      addCaseComment,
       reassignCaseTeam,
       toggleCaseTask,
       addCaseTask,
