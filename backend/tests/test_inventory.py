@@ -697,3 +697,86 @@ async def test_unanswered_owner_approval_expires_releases_hold_and_escalates(app
     assert after
     assert "finding out" in after[-1]["text"].lower() or "follow up" in after[-1]["text"].lower()
     assert "extra extra" not in after[-1]["text"].lower()
+
+
+def test_missing_item_flag_is_set_for_missing_towels_not_for_extra_ones():
+    from app.routing.split import flags_of
+
+    assert "missing_item" in flags_of("there are no towels in the flat at all")
+    assert "missing_item" in flags_of("Die Handtücher fehlen")
+    assert "missing_item" in flags_of("non ci sono asciugamani")
+    assert "missing_item" not in flags_of("could we get 2 extra towels please?")
+
+
+async def _towel_ctx(services, rsv: dict, flags: list[str]):
+    from app.agent import session as sessions
+    from app.cases.service import ensure_case
+    from app.db.models import needs
+    from app.tools.registry import ToolCtx
+
+    async with services.db.tx() as tx:
+        case, _ = await ensure_case(tx, services, reservation_id=rsv["resource_id"])
+        s = await sessions.ensure(tx, "case", case["id"])
+        version, playbook = await playbook_store.active(tx, "inventory_request")
+        need = await tx.insert(
+            needs,
+            {
+                "case_id": case["id"],
+                "summary": "Towels",
+                "situation_type": playbook.id,
+                "playbook_id": playbook.id,
+                "playbook_version_id": version["id"],
+                "proof": playbook.proof.model_dump(exclude_none=True),
+                "flags": flags,
+            },
+        )
+        towel = await tx.first(
+            tx.select(
+                inventory_items,
+                inventory_items.c.scope_type == "property",
+                inventory_items.c.scope_id == LINDENHOF,
+                inventory_items.c.slug == "extra_towels",
+            )
+        )
+    return ToolCtx(services=services, session=s, case=case, need=need), towel
+
+
+async def test_missing_towels_are_restocked_without_owner_approval(app_client):
+    from app.gate import gate
+    from app.tools.registry import registry
+
+    _, services = app_client
+    rsv = await _live_stay(services, STUDIO_11)
+
+    # Without the flag, extra towels still need the owner.
+    ctx, towel = await _towel_ctx(services, rsv, [])
+    extra = {"item_id": towel["id"], "quantity": 1, "note": "extra"}
+    plain = await gate.submit(
+        ctx,
+        registry.get("request_extra_inventory"),
+        registry.validate("request_extra_inventory", extra),
+    )
+    assert plain.status == "pending_approval"
+    args = registry.validate("request_extra_inventory", {"item_id": towel["id"], "quantity": 1})
+
+    ctx, towel = await _towel_ctx(services, rsv, ["missing_item"])
+    check = registry.validate("check_inventory", {"query": "towels"})
+    async with services.db.tx() as tx:
+        found = await registry.get("check_inventory").run(ctx, tx, check)
+    assert found["match_status"] == "missing_restock"
+    assert found["matched_item"]["requires_approval"] is False
+
+    async with services.db.tx() as tx:
+        consents_before = await tx.count(
+            tickets, tickets.c.kind == "owner_consent", tickets.c.need_id == ctx.need["id"]
+        )
+    v = await gate.submit(ctx, registry.get("request_extra_inventory"), args)
+    assert v.status == "done", v
+    assert v.result["restock"] is True and v.result["deliver_by"]
+    async with services.db.tx() as tx:
+        job = await tx.get(tickets, v.result["delivery_ticket_id"])
+        consents = await tx.count(
+            tickets, tickets.c.kind == "owner_consent", tickets.c.need_id == ctx.need["id"]
+        )
+    assert consents == consents_before == 0
+    assert job["title"].startswith("Restock") and "approved" not in job["brief"]["body"].lower()

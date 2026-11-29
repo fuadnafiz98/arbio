@@ -19,6 +19,7 @@ from pydantic import BaseModel
 
 from app.cases.service import first_reply_due, open_case_for, stay_phase
 from app.db.models import cases, conversations, findings, messages, reservations
+from app.events.queue import guest_event_pending
 from app.events.stream import Audience
 from app.messages.acknowledgment import counts_as_guest_reply
 from app.scheduler.handlers.base import (
@@ -109,6 +110,8 @@ async def run(services: Any, task: Any) -> dict[str, Any]:
     now = services.now()
     events = found = 0
     overdue_cases: list[int] = []
+    candidates: list[tuple[Any, Any, Any, list[Any], datetime, str]] = []
+    deferred = 0
     async with services.db.tx() as tx:
         units = await unit_rows(tx)
         convs = await tx.all(
@@ -151,6 +154,9 @@ async def run(services: Any, task: Any) -> dict[str, Any]:
             deadline = _deadline(services, case, rsv, first["at"])
             if deadline > now:
                 continue
+            # The live turn for this message is still queued or running: not missed yet.
+            if rsv and await guest_event_pending(tx, rsv["resource_id"], now=now):
+                continue
             dedupe = f"unanswered:{conv['id']}:{last['id']}"
             seen = await tx.first(tx.select(findings, findings.c.dedupe_key == dedupe))
             if seen is not None:
@@ -162,6 +168,17 @@ async def run(services: Any, task: Any) -> dict[str, Any]:
                         await _miss(tx, services, case, overdue=True, at_least=2)
                         overdue_cases.append(case["id"])
                 continue
+            candidates.append((conv, rsv, case, pending, deadline, dedupe))
+        # Each finding wakes an agent turn. After a seed or an outage the backlog can be
+        # dozens of threads at once, which swamps the workers and delays live guests. Wake
+        # the most urgent few per sweep; the rest are found by the next sweep (5 min).
+        candidates.sort(key=lambda c: _urgency(c[2], c[1], c[3][-1], now))
+        limit = int(getattr(services.settings, "unanswered_wake_limit", 0) or 0)
+        deferred = max(0, len(candidates) - limit) if limit else 0
+        for conv, rsv, case, pending, deadline, dedupe in (
+            candidates[:limit] if limit else candidates
+        ):
+            first, last = pending[0], pending[-1]
             unit = units.get(rsv["unit_id"]) if rsv else None
             who = (rsv["guest_name"] if rsv else None) or conv["counterpart_ref"]
             summary = (
@@ -203,7 +220,14 @@ async def run(services: Any, task: Any) -> dict[str, Any]:
             events += await emit_finding(tx, services, finding, refs)
     for case_id in overdue_cases:
         services.bus.publish("case.updated", case_id, "case overdue", now, Audience())
-    return result(events, found, overdue=len(overdue_cases))
+    return result(events, found, overdue=len(overdue_cases), deferred=deferred)
+
+
+def _urgency(case: Any, rsv: Any, last: Any, now: datetime) -> tuple[int, int, float]:
+    """Sort key: critical cases, then stays not yet ended, then the newest message first."""
+    critical = 0 if case is not None and case["priority"] == "critical" else 1
+    ended = 1 if rsv is not None and departure_at(rsv) < now else 0
+    return (critical, ended, -last["at"].timestamp())
 
 
 def _pending(thread: list[Any]) -> list[Any]:

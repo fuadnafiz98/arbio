@@ -33,7 +33,7 @@
     "remote",
     "garage"
   ],
-  "guidance": "Answer from confirmed facts only. A credential goes to a verified guest as a handle. Ask whether it worked.",
+  "guidance": "Answer from confirmed facts only. For whether the flat or building has an item or feature (a lift, a washing machine, a hair dryer), call check_inventory first; not_found means find out and promise a time, never guess. A credential goes to a verified guest as a handle. Ask whether it worked. Parking without a paid garage extra: give availability and price, open a handover for Guest Communication to hold the space and send the payment link, promise a time; never describe garage access. With a paid extra, confirm the booking and give access.",
   "gather": [
     "get_stay",
     "get_facts",

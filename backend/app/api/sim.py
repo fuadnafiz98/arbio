@@ -57,6 +57,8 @@ class AdvanceBody(BaseModel):
     to: AwareDatetime | None = None
     by_minutes: int | None = None
     to_next_event: bool = False
+    # Same as the ``wait`` query parameter; the body wins when both are given.
+    wait: bool | None = None
 
 
 @router.post("/sim/advance")
@@ -65,13 +67,20 @@ async def sim_advance(
     services: Annotated[Services, Depends(get_services)],
     _: Annotated[Claims, Depends(ADMIN_OR_SERVICE)],
     wait: bool = Query(
-        True, description="Kept for compatibility: the advance always drains the queue"
+        True,
+        description="True drains both queues; false drains only live events and leaves "
+        "background findings to the background workers",
     ),
 ) -> dict[str, Any]:
     _sim_on(services)
+    background = wait if body.wait is None else body.wait
     try:
         return await sim.advance(
-            services, to=body.to, by_minutes=body.by_minutes, to_next_event=body.to_next_event
+            services,
+            to=body.to,
+            by_minutes=body.by_minutes,
+            to_next_event=body.to_next_event,
+            background=background,
         )
     except ValueError as exc:
         raise ApiError(409, "bad_time", str(exc)) from exc

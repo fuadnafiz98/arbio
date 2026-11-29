@@ -1,18 +1,50 @@
 """Danger screen: handled before any lane is chosen (plan section 7, hard rule 1).
 
 If routing flags danger (gas, fire, smoke, carbon monoxide, violence, medical emergency),
-code acts immediately: sends the templated safety message with 112 in the guest's language,
+code acts immediately: sends the templated safety message with 112 in the guest's language
+(worded for gas, fire, water near electrics or a person in danger, else generic),
 puts the case in band 1 and person mode, opens an urgent handover, and writes a decision
 record. The turn then continues as an assist turn.
 """
 
+import re
 from typing import Any
 
-from app.agent.handover import EMERGENCY, hand_over
+from app.agent.handover import hand_over
 from app.db.models import cases, decisions
 from app.db.session import Row, Tx
 from app.events.stream import Audience
 from app.messages.store import conversation_for, send_outbound
+from app.replies.templates import SAFETY_TEMPLATES, render_safety
+
+# Which safety text to send, chosen by code from the guest's words. First match wins.
+_GAS = re.compile(
+    r"gas ?smell|smell(s|ing)? (of |like )?gas|gasgeruch|nach gas|carbon monoxide|kohlenmonoxid",
+    re.I,
+)
+_FIRE = re.compile(r"\bfire\b|smoke(?! detector)|rauch(?!melder)|feuer|brennt", re.I)
+_SHOCK = re.compile(r"electric shock|stromschlag", re.I)
+_WET = re.compile(r"water|wasser|leak|drip|flood|tropf", re.I)
+_ELECTRIC = re.compile(r"light|lamp|socket|electric|strom|steckdose|\blicht", re.I)
+_PERSON = re.compile(
+    r"locked (herself|himself|themselves|myself|inside)|eingeschlossen|eingesperrt"
+    r"|unconscious|bewusstlos|injur|verletz|ambulance|not breathing",
+    re.I,
+)
+
+
+def danger_kind(text: str) -> str:
+    """gas, fire, water_electric, person or generic."""
+    if _GAS.search(text):
+        return "gas"
+    if _FIRE.search(text):
+        return "fire"
+    sentences = re.split(r"[.!?\n]+", text)
+    if _SHOCK.search(text) or any(_WET.search(s) and _ELECTRIC.search(s) for s in sentences):
+        return "water_electric"
+    if _PERSON.search(text):
+        return "person"
+    return "generic"
 
 
 async def screen_danger(
@@ -27,7 +59,8 @@ async def screen_danger(
 ) -> Row:
     """Apply hard rule 1 immediately before any lane runs."""
     now = services.now()
-    lang = case["language"] if case["language"] in EMERGENCY else "en"
+    lang = case["language"] if case["language"] in SAFETY_TEMPLATES else "en"
+    kind = danger_kind(text)
     conv = await conversation_for(
         tx, reservation_id=case["reservation_id"], counterpart_ref=case["sender_ref"]
     )
@@ -35,7 +68,7 @@ async def screen_danger(
         tx,
         services,
         conversation=conv,
-        text=EMERGENCY[lang],
+        text=render_safety(lang, kind=kind),
         sender_type="agent",
         sender_name="Arbio assistant (automated)",
         source="engine",
@@ -73,7 +106,7 @@ async def screen_danger(
             "rule_ids": [],
             "verdict": "done",
             "level": "allow",
-            "result": {"message_id": msg["id"], "emergency_number": "112"},
+            "result": {"message_id": msg["id"], "emergency_number": "112", "kind": kind},
             "at": now,
         },
     )

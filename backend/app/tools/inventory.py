@@ -23,6 +23,26 @@ def _unit_of(ctx: ToolCtx, unit_id: str | None) -> str | None:
     return None
 
 
+# A missing standard item is restocked for at most one set per guest; more is an extra.
+RESTOCK_CAP = 4
+DELIVERY_WINDOW = timedelta(hours=3)
+
+
+async def _restock(ctx: ToolCtx, tx: Tx, item: Any, quantity: int) -> bool:
+    """A standard item the guest says is missing: restocked without owner approval."""
+    if not inv_service.is_restock(ctx.need, item):
+        return False
+    rid = ctx.case["reservation_id"] if ctx.case else None
+    rsv = await tx.get(reservations, rid) if rid else None
+    cap = int(rsv["num_guests"]) if rsv and rsv["num_guests"] else RESTOCK_CAP
+    return quantity <= cap
+
+
+def _restock_label(name: str) -> str:
+    clean = (name or "item").strip()
+    return clean[6:] if clean.lower().startswith("extra ") else clean
+
+
 class CheckInventory(BaseModel):
     query: str | None = Field(
         None,
@@ -37,10 +57,14 @@ class CheckInventory(BaseModel):
     "check_inventory",
     CheckInventory,
     description=(
-        "Check live room and extra property inventory for a flat. "
+        "Check live room and extra property inventory for a flat, including building "
+        "features such as the lift: ask it before answering whether something is there. "
         "Returns match_status: 'in_room_available' (already in room; tell guest where), "
         "'extra_available' (not in room; call request_extra_inventory), "
-        "'out_of_order', 'out_of_stock', or 'not_found'."
+        "'missing_restock' (a standard item such as towels is missing from the flat; call "
+        "request_extra_inventory, it is restocked at once without owner approval), "
+        "'out_of_order', 'out_of_stock', 'unavailable' (the flat or building does not have "
+        "it, e.g. no lift; see notes), or 'not_found' (no record: find out, do not guess)."
     ),
     group="reads",
 )
@@ -53,7 +77,7 @@ async def check_inventory(ctx: ToolCtx, tx: Tx, args: CheckInventory) -> dict[st
         rsv = await tx.get(reservations, ctx.case["reservation_id"])
         if rsv:
             nights_from, nights_to = rsv["arrival_date"], rsv["departure_date"]
-    return await inv_service.check_inventory(
+    out = await inv_service.check_inventory(
         tx,
         unit_id=uid,
         query=args.query,
@@ -62,6 +86,13 @@ async def check_inventory(ctx: ToolCtx, tx: Tx, args: CheckInventory) -> dict[st
         nights_from=nights_from,
         nights_to=nights_to,
     )
+    matched = out.get("matched_item")
+    if out.get("match_status") == "extra_available" and await _restock(
+        ctx, tx, matched, args.quantity
+    ):
+        out["match_status"] = "missing_restock"
+        out["matched_item"] = {**matched, "requires_approval": False}
+    return out
 
 
 class RequestExtraInventory(BaseModel):
@@ -94,7 +125,11 @@ async def _perm_extra(
     context: dict[str, Any] = {
         "inventory_item_id": args.item_id,
         "inventory_type": item["inventory_type"] if item else None,
-        "requires_approval": bool(item["requires_approval"]) if item else True,
+        "requires_approval": (
+            bool(item["requires_approval"]) and not await _restock(ctx, tx, item, args.quantity)
+            if item
+            else True
+        ),
         "quantity": args.quantity,
         "fee_eur": float(item["fee_eur"]) if item and item["fee_eur"] is not None else 0.0,
         "owner_consent_ticket_id": args.owner_consent_ticket_id,
@@ -172,6 +207,7 @@ async def _decision_extra(
     description=(
         "Request an extra inventory item (not in the room) for the guest. "
         "Places a stock hold and asks the property owner for approval when required. "
+        "A missing standard item (match_status 'missing_restock') is restocked at once. "
         "Once approved, commits the stock allocation and arranges self-pickup or staff delivery."
     ),
     group="resources",
@@ -195,6 +231,7 @@ async def request_extra_inventory(
         )
     rsv_id = args.reservation_id or (ctx.case["reservation_id"] if ctx.case else None)
     now = ctx.now()
+    restock = not args.owner_consent_ticket_id and await _restock(ctx, tx, item, args.quantity)
 
     # Locate existing hold (created when owner_consent ticket was opened) or place one now.
     alloc = None
@@ -236,7 +273,7 @@ async def request_extra_inventory(
 
         if delivery_mode == "staff_delivery":
             delivery_ticket_id, needs_entry_consent = await _create_delivery_ticket(
-                ctx, tx, item, uid, rsv_id, approved_qty
+                ctx, tx, item, uid, rsv_id, approved_qty, restock=restock
             )
 
         committed = await inv_service.commit_allocation(
@@ -266,6 +303,8 @@ async def request_extra_inventory(
         "needs_entry_consent": needs_entry_consent,
         "owner_consent_ticket_id": args.owner_consent_ticket_id,
         "owner_note": owner_note,
+        "restock": restock,
+        "deliver_by": (now + DELIVERY_WINDOW).isoformat() if delivery_ticket_id else None,
     }
 
 
@@ -276,6 +315,8 @@ async def _create_delivery_ticket(
     unit_id: str,
     reservation_id: str | None,
     quantity: int,
+    *,
+    restock: bool = False,
 ) -> tuple[int, bool]:
     """Create a staff/cleaner delivery ticket, holding for guest entry consent if flat is occupied."""
     from app.tickets import service as ticket_service
@@ -297,9 +338,17 @@ async def _create_delivery_ticket(
         window_to=now + timedelta(hours=8),
     )
     candidates = found.get("candidates") or []
-    title = f"Deliver {quantity}x extra {item['name']} to {unit_name}"
     loc_line = f"Pick up from: {item['location']}." if item["location"] else ""
-    body = f"Property owner approved {quantity}x extra {item['name']} for {unit_name}. {loc_line}".strip()
+    if restock:
+        what = _restock_label(item["name"])
+        title = f"Restock {quantity}x {what} in {unit_name}"
+        body = (
+            f"The guest reports {what} missing from the standard set in {unit_name}. "
+            f"Bring {quantity}x {what} now; no owner approval needed. {loc_line}"
+        ).strip()
+    else:
+        title = f"Deliver {quantity}x extra {item['name']} to {unit_name}"
+        body = f"Property owner approved {quantity}x extra {item['name']} for {unit_name}. {loc_line}".strip()
     goal_key = f"inventory:{reservation_id or unit_id}:{item['slug']}:deliver:{ctx.need['id'] if ctx.need else item['id']}"
 
     if candidates:
@@ -327,7 +376,7 @@ async def _create_delivery_ticket(
             need_id=ctx.need["id"] if ctx.need else None,
             unit_id=unit_id,
             reservation_id=reservation_id,
-            due_at=now + timedelta(hours=3),
+            due_at=now + DELIVERY_WINDOW,
             answer_by=(now + timedelta(minutes=30)) if not occupied else None,
             goal_key=goal_key,
             proof_type="photo",
@@ -348,7 +397,7 @@ async def _create_delivery_ticket(
         need_id=ctx.need["id"] if ctx.need else None,
         unit_id=unit_id,
         reservation_id=reservation_id,
-        due_at=now + timedelta(hours=3),
+        due_at=now + DELIVERY_WINDOW,
         goal_key=goal_key,
         proof_type="staff_note",
         status="open",

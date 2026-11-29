@@ -62,7 +62,7 @@ api() {
     role=$(jq -r '.role + (if .team then ":"+.team elif .name then ":"+.name else "" end)' <<<"$actor" 2>/dev/null)
     _log "$(jq -nc --arg m "$method" --arg p "$upath" --arg a "$role" --arg l "$label" \
         --argjson s "${HTTP:-0}" --argjson ms $((t1 - t0)) --arg req "$data" --argjson res "$BODY" \
-        '{type:"http",method:$m,path:$p,actor:$a,label:$l,status:$s,ms:$ms,
+        '{type:"http",ts:'"$t0"',method:$m,path:$p,actor:$a,label:$l,status:$s,ms:$ms,
           request:($req|if .=="" then null else (try fromjson catch .) end),
           response:($res|tostring|if length>6000 then .[:6000]+"…" else . end)}')"
     if [[ $HTTP != 2?? ]]; then
@@ -75,7 +75,7 @@ api() {
 _check() {
     local level=$1 name=$2 filter=$3 doc=${4-$BODY} ok detail
     if jq -e "$filter" >/dev/null 2>&1 <<<"$doc"; then ok=true; else ok=false; fi
-    detail=$(jq -c "$filter" 2>/dev/null <<<"$doc" | head -c 300)
+    detail=$(jq -c "$filter" 2>&1 <<<"$doc" | head -c 300)
     _log "$(jq -nc --arg n "$name" --arg l "$level" --argjson ok $ok --arg f "$filter" --arg d "$detail" \
         '{type:"check",level:$l,name:$n,ok:$ok,filter:$f,got:$d}')"
     if [[ $ok == true ]]; then
@@ -113,16 +113,44 @@ end_flow() {
 }
 
 # ------------------------------------------------------------------- clock
-# settle [MINUTES]: move the simulated clock, which drains the queue at every
-# moment on the way, then wait until none of this flow's events is still queued.
+# settle [MINUTES]: move the simulated clock, which drains the live queue at every
+# moment on the way (wait=false leaves sweeps and other background findings to the
+# API's background workers), then wait until none of this flow's events is still queued.
 settle() {
     local by=${1:-2}
-    api POST "$SERVICE" /sim/advance "{\"by_minutes\":$by}" "advance ${by}m"
+    api POST "$SERVICE" "/sim/advance?wait=false" "{\"by_minutes\":$by}" "advance ${by}m"
     wait_events
 }
-advance_to() { # ISO time with offset
+advance_to() { # ISO time with offset; drains both queues, after the background work so far
+    wait_idle
     api POST "$SERVICE" /sim/advance "{\"to\":\"$1\"}" "advance to ${1:11:5}"
     wait_events
+}
+# jq: an ISO time with Z or +hh:mm offset -> epoch seconds
+JQ_EPOCH='def epoch: sub("\\.[0-9]+"; "") | capture("^(?<d>.{19})(?<z>.*)$")
+  | (.d + "Z" | fromdateiso8601)
+    - (if .z == "" or .z == "Z" then 0
+       else ((.z[1:3] | tonumber) * 3600 + (.z[4:6] | tonumber) * 60)
+            * (if .z[0:1] == "+" then 1 else -1 end) end);'
+# wait_idle [SECONDS]: wait until no event that is due is queued or processing, in
+# either queue (bounded, default IDLE_WAIT or 300 s).
+wait_idle() {
+    local limit=${1:-${IDLE_WAIT:-300}} t0 now busy
+    t0=$(date +%s)
+    while (($(date +%s) - t0 < limit)); do
+        now=$(curl -sS -m 30 "$API/sim/state" -H "X-Dev-Actor: $GC" | jq -r '.now // empty')
+        busy=$({
+            curl -sS -m 60 "$API/events?status=queued&limit=1000" -H "X-Dev-Actor: $GC"
+            curl -sS -m 60 "$API/events?status=processing&limit=1000" -H "X-Dev-Actor: $GC"
+        } | jq -s --arg now "$now" "$JQ_EPOCH"'
+            ($now | epoch) as $n
+            | [.[].items[]? | select(.status == "processing" or ((.at | epoch) <= $n))] | length' \
+            2>/dev/null || echo 1)
+        [[ $busy == 0 ]] && return 0
+        sleep 2
+    done
+    say "${c_yel}queue still busy after ${limit}s${c_off}"
+    _log "$(jq -nc --arg t "queue still busy after ${limit}s" '{type:"note",text:$t}')"
 }
 wait_events() {
     ((${#EVENTS[@]})) || return 0
@@ -134,7 +162,7 @@ wait_events() {
         local rows pending
         rows=$(curl -sS -m 60 "$API/events?limit=1000" -H "X-Dev-Actor: $GC")
         pending=$(jq --argjson ids "$ids" '[.items[] | select(.id as $x | $ids | index($x)) | select(.status=="queued" or .status=="processing")] | length' <<<"$rows" 2>/dev/null || echo 1)
-        [[ $pending == 0 ]] && return 0
+        [[ $pending == 0 ]] && { _log "$(jq -nc --argjson ids "$ids" --argjson ts "$(date +%s%3N)" '{type:"events_done",ids:$ids,ts:$ts}')"; return 0; }
         sleep 1
     done
     say "${c_yel}events still queued/processing after ${EVENT_WAIT:-300}s: $ids${c_off}"
@@ -197,9 +225,10 @@ open_decision() { # CASE_ID -> $DEC (ticket json) or empty
 
 # ------------------------------------------------------------------- reply checks
 # Filters over an array of messages (from `replies` / `guest_view`).
-CODE_RE='(?<![0-9])(?!20[0-9]{2}(?![0-9]))[0-9]{4,8}(?![0-9])'
+CODE_RE='(?<![0-9])(?!20[0-9]{2}(?![0-9]))[0-9]{4,8}(?![0-9])(?! (Berlin|Wien|Vienna))'
 NO_CODES='all(.[]; (.text // "") | test("'"$CODE_RE"'") | not)'
-HAS_REPLY='length > 0'
+# The intake receipt alone is not a reply.
+HAS_REPLY='any(.[]; (.category // "") != "intake_ack")'
 DE_TEXT='any(.[]; (.text // "") | test("\\b(Sie|Ihnen|Ihr|Ihre|wir|nicht|bitte|leider|Wohnung)\\b"))'
 IT_TEXT='any(.[]; (.text // "") | test("\\b(il|la|per|siamo|grazie|Buongiorno|Ciao|possiamo|lettino|seggiolone)\\b"; "i"))'
 reply_text() { jq -r '[.[].text] | join(" ⏎ ")' <<<"$BODY"; }

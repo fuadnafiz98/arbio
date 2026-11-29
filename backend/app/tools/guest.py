@@ -6,7 +6,8 @@ dashboard, then handed to the notification port. Consent is a decision ticket fo
 guest; ``then`` names the call that waits for the guest's yes.
 """
 
-from datetime import datetime, timedelta
+import re
+from datetime import datetime, time, timedelta
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -15,7 +16,7 @@ from app.db.models import cases, decisions, reservations, units
 from app.db.session import Row, Tx
 from app.ingest import credentials as vault_store
 from app.ingest.redact import ATTRIBUTES, make_handle
-from app.replies.brief import Brief, Point
+from app.replies.brief import Brief, BriefPromise, Point
 from app.tools.registry import ToolCtx, ToolError, registry
 
 
@@ -53,23 +54,211 @@ async def _fill(tx: Tx, brief: Brief, case: Row | None) -> Brief:
     if rsv is None:
         raise ToolError("Unknown reservation")
     update: dict[str, Any] = {"reservation_id": rid}
+    # The stay's own check-in and check-out times are always the guest's to hear.
+    stay_times = [t for t in (rsv["check_in_time"], rsv["check_out_time"]) if t]
+    if missing := [t for t in stay_times if t not in brief.allowed_values]:
+        update["allowed_values"] = [*brief.allowed_values, *missing]
     if not brief.first_name:
         update["first_name"] = rsv["guest_first_name"]
-    if brief.language == "en":
-        # The language the guest writes in, else the one on the booking.
-        written = case["language"] if case else None
+    written = case["language"] if case else None
+    if brief.audience == "guest":
+        # Code decides the guest's language: the one they write in, else the booking's.
+        update["language"] = (written or rsv["language"] or "en")[:2].lower()
+    elif brief.language == "en":
         lang = written or rsv["language"]
         if lang and lang != "en":
             update["language"] = lang
     return brief.model_copy(update=update)
 
 
-async def send_brief(ctx: ToolCtx, tx: Tx, brief: Brief, *, idem_key: str) -> dict[str, Any]:
+def _disputed_source(source: str | None, view: Any) -> dict[str, Any] | None:
+    """The disputed predicate a point's source rests on, if any."""
+    if not source:
+        return None
+    for m in re.finditer(r"fact:\s*(\d+)", source):
+        if int(m.group(1)) in view.disputed:
+            return view.disputed[int(m.group(1))]
+    return next((info for ref, info in view.evidence.items() if ref in source), None)
+
+
+async def _guard_brief(ctx: ToolCtx, tx: Tx, brief: Brief, case: Row | None) -> Brief:
+    """Backstop for facts the agent may not state.
+
+    A point resting on a disputed fact becomes "we are finding out" with a clock time
+    and a promise. Values withheld until an extra is paid go to must_not_say, which a
+    blocking check enforces.
+    """
+    from app.facts.store import view_for_stay
+    from app.replies.checks import NON_FACT_KEYS
+
+    view, _ = await view_for_stay(
+        tx, unit_id=case["unit_id"] if case else None, reservation_id=brief.reservation_id
+    )
+    update: dict[str, Any] = {}
+    if view.withheld:
+        update["must_not_say"] = list(dict.fromkeys(brief.must_not_say + view.withheld))
+    if view.disputed or view.evidence:
+        by = ctx.now() + timedelta(minutes=ctx.services.settings.disputed_answer_minutes)
+        points: list[Point] = []
+        promises = list(brief.promises)
+        replaced: set[str] = set()
+        for p in brief.points:
+            info = None
+            if p.key not in NON_FACT_KEYS and p.key != "credential":
+                info = _disputed_source(p.source, view)
+            if info is None:
+                points.append(p)
+                continue
+            if info["predicate"] in replaced:
+                continue
+            replaced.add(info["predicate"])
+            topic = info["predicate"].split(".")[-1].replace("_", " ")
+            points.append(
+                Point(
+                    key="unknown_finding_out",
+                    params={"topic": topic, "by": by.isoformat()},
+                    text_en=f"We are finding out about {topic} and will tell you by then.",
+                    need_id=p.need_id,
+                    fact_status="unknown",
+                )
+            )
+            promises.append(BriefPromise(text=f"Tell the guest about {topic}", due_at=by))
+        if replaced:
+            nxt = brief.next_update_at
+            update.update(
+                points=points,
+                promises=promises,
+                next_update_at=min(nxt, by) if nxt else by,
+            )
+    return brief.model_copy(update=update) if update else brief
+
+
+def _claimed_times(brief: Brief) -> set[str]:
+    """Local HH:MM of every time an unconfirmed point claims."""
+    from app.replies.checks import (
+        NON_CLAIM_PARAMS,
+        NON_FACT_KEYS,
+        local_hhmm,
+        parse_iso,
+        parse_times,
+    )
+
+    out: set[str] = set()
+    for p in brief.points:
+        if p.fact_status == "confirmed" or p.key in NON_FACT_KEYS:
+            continue
+        for k, v in p.params.items():
+            if k in NON_CLAIM_PARAMS:
+                continue
+            for one in v if isinstance(v, list) else [v]:
+                got = parse_iso(one)
+                if isinstance(got, datetime):
+                    out.add(local_hhmm(got))
+                elif got is None:
+                    out |= parse_times(one)
+    return out
+
+
+def _align_next_update(brief: Brief, now: datetime) -> Brief:
+    """Move the next update off a time an unconfirmed point claims.
+
+    "We will update you by 16:00" next to "the work should end around 16:00" reads as
+    stating the claimed time as true, which a blocking check refuses.
+    """
+    from app.replies.checks import local_hhmm, parse_iso, parse_times
+    from app.timeutil import combine_local, to_local
+
+    nxt = brief.next_update_at
+    if nxt is None:
+        for p in brief.points:
+            if p.key != "next_update" or not p.params.get("at"):
+                continue
+            got = parse_iso(p.params["at"])
+            if isinstance(got, datetime):
+                nxt = got
+            elif got is None and len(times := parse_times(p.params["at"])) == 1:
+                # Text such as "15:00 today": that clock time today.
+                hh, mm = (int(x) for x in next(iter(times)).split(":"))
+                nxt = combine_local(to_local(now).date(), time(hh, mm))
+            break
+    if nxt is None:
+        return brief
+    claimed = _claimed_times(brief)
+    start = nxt
+    for _ in range(4):
+        if local_hhmm(nxt) not in claimed:
+            break
+        nxt += timedelta(minutes=15)
+    if nxt == start:
+        return brief
+    at = to_local(nxt).isoformat()
+    points = [
+        p.model_copy(update={"params": {**p.params, "at": at}}) if p.key == "next_update" else p
+        for p in brief.points
+    ]
+    promises = [
+        pr.model_copy(update={"due_at": nxt}) if local_hhmm(pr.due_at) in claimed else pr
+        for pr in brief.promises
+    ]
+    return brief.model_copy(update={"next_update_at": nxt, "points": points, "promises": promises})
+
+
+async def _keep_answered_promises(tx: Tx, brief: Brief, case: Row, now: datetime) -> None:
+    """A confirmed answer keeps the promise an earlier "we are finding out" made."""
+    from app.db.models import promises, reply_drafts
+
+    answered = {
+        p.need_id
+        for p in brief.points
+        if p.key == "fact_answer" and p.fact_status == "confirmed" and p.need_id is not None
+    }
+    if not answered:
+        return
+    due: set[datetime] = set()
+    for row in await tx.all(
+        tx.select(
+            reply_drafts,
+            reply_drafts.c.case_id == case["id"],
+            reply_drafts.c.audience == "guest",
+            reply_drafts.c.status == "sent",
+        )
+    ):
+        try:
+            earlier = Brief.model_validate(row["brief"])
+        except ValueError:
+            continue
+        if not any(
+            p.key == "unknown_finding_out" and p.need_id in answered for p in earlier.points
+        ):
+            continue
+        due |= {pr.due_at for pr in earlier.promises}
+        if earlier.next_update_at:
+            due.add(earlier.next_update_at)
+    if not due:
+        return
+    for pr in await tx.all(
+        tx.select(
+            promises,
+            promises.c.case_id == case["id"],
+            promises.c.status == "open",
+            promises.c.made_by == "agent",
+        )
+    ):
+        if pr["due_at"] is not None and pr["due_at"] in due:
+            await tx.set(promises, pr["id"], status="kept", kept_at=now)
+
+
+async def send_brief(
+    ctx: ToolCtx, tx: Tx, brief: Brief, *, idem_key: str, yield_to_guest: bool = False
+) -> dict[str, Any]:
     from app.operating_lessons.guest_reply import ground_lock_update
     from app.replies.pipeline import run_pipeline
 
     case = await _case_for(ctx, tx, brief.reservation_id)
     brief = await ground_lock_update(tx, case, await _fill(tx, brief, case))
+    if brief.audience == "guest":
+        brief = await _guard_brief(ctx, tx, brief, case)
+        brief = _align_next_update(brief, ctx.now())
     result = await run_pipeline(
         tx,
         ctx.services,
@@ -79,9 +268,12 @@ async def send_brief(ctx: ToolCtx, tx: Tx, brief: Brief, *, idem_key: str) -> di
         idem_key=idem_key,
         session_id=ctx.session_id,
         event_id=ctx.event["id"] if ctx.event else None,
+        yield_to_guest=yield_to_guest,
     )
     if result.get("message_id"):
         ctx.turn_messages.append(result["message_id"])
+    if result.get("status") == "sent" and case and brief.audience == "guest":
+        await _keep_answered_promises(tx, brief, case, ctx.now())
     if result.get("status") == "sent" and brief.promises and case:
         from app.db.models import promises
 
@@ -105,6 +297,10 @@ async def send_brief(ctx: ToolCtx, tx: Tx, brief: Brief, *, idem_key: str) -> di
     }
 
 
+def _text_only(p: Point) -> bool:
+    return p.key in ("custom", "tip") and bool(p.text_en) and not p.params.get("text")
+
+
 class MessageGuest(BaseModel):
     brief: Brief
 
@@ -120,10 +316,26 @@ class MessageGuest(BaseModel):
     group="guest",
 )
 async def message_guest(ctx: ToolCtx, tx: Tx, args: MessageGuest) -> dict[str, Any]:
-    if ctx.staged_reply is not None and args.brief.audience == "guest":
-        ctx.staged_reply.add_brief(args.brief)
-        return {"status": "staged", "points": len(args.brief.points)}
-    return await send_brief(ctx, tx, args.brief, idem_key=ctx.idem_key("message_guest", args))
+    brief = args.brief
+    # A tip or custom point written only in text_en: the offline writer renders params.text.
+    if any(_text_only(p) for p in brief.points):
+        points = [
+            p.model_copy(update={"params": {**p.params, "text": p.text_en}}) if _text_only(p) else p
+            for p in brief.points
+        ]
+        brief = brief.model_copy(update={"points": points})
+    # One need: untagged points answer it.
+    if len(brief.need_ids) == 1:
+        nid = brief.need_ids[0]
+        points = [
+            p if p.need_id is not None else p.model_copy(update={"need_id": nid})
+            for p in brief.points
+        ]
+        brief = brief.model_copy(update={"points": points})
+    if ctx.staged_reply is not None and brief.audience == "guest":
+        ctx.staged_reply.add_brief(brief)
+        return {"status": "staged", "points": len(brief.points)}
+    return await send_brief(ctx, tx, brief, idem_key=ctx.idem_key("message_guest", args))
 
 
 class AskClarifying(BaseModel):
@@ -376,8 +588,6 @@ async def send_credential(ctx: ToolCtx, tx: Tx, args: SendCredential) -> dict[st
 
 
 def _arrival(rsv: Row) -> datetime:
-    from datetime import time
-
     from app.timeutil import combine_local
 
     return combine_local(

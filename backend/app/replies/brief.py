@@ -58,6 +58,7 @@ POINT_KEYS: dict[str, tuple[str, ...]] = {
     "inventory_approved_delivery": ("item",),
     "inventory_declined": ("item", "reason"),
     "inventory_unavailable": ("item", "reason"),
+    "inventory_restock": ("item", "by"),
     "tip": ("text",),
     "custom": ("text",),
 }
@@ -97,6 +98,8 @@ class Brief(BaseModel):
         out = list(self.allowed_values)
         for p in self.points:
             out += [str(v) for v in p.params.values() if v not in (None, "")]
+            if p.text_en:
+                out.append(p.text_en)  # values the brief states in its own words
         out += [p.due_at.isoformat() for p in self.promises]
         if self.next_update_at:
             out.append(self.next_update_at.isoformat())
@@ -139,8 +142,6 @@ class TurnReply:
             self.reservation_id = brief.reservation_id
         if brief.first_name and not self.first_name:
             self.first_name = brief.first_name
-        if brief.language and brief.language != "en":
-            self.language = brief.language
         priority = {"ack": 0, "update": 1, "follow_up": 2, "answer": 3, "question": 4, "consent": 5}
         if self.kind is None or priority.get(brief.kind, 0) > priority.get(self.kind, 0):
             self.kind = brief.kind

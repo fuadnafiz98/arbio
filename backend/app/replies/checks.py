@@ -574,6 +574,33 @@ def _language_check(text: str, brief: Brief) -> dict[str, Any]:
     return _check("language", ok, detail, False)
 
 
+# Words of the gate and the engine that mean nothing to a guest.
+INTERNAL_RE = re.compile(
+    r"\b(?:pending approval|approval pending|awaiting approval|owner consent|decision ticket|"
+    r"playbooks?)\b",
+    re.IGNORECASE,
+)
+_SNAKE_RE = re.compile(r"(?<![\w@.-])[a-z0-9]+(?:_[a-z0-9]+)+(?![\w@-])")
+
+
+def internal_terms(text: str, brief: Brief) -> list[str]:
+    """Gate words and snake_case keys, outside links, credential handles and fact answers."""
+    rest = HANDLE_RE.sub(" ", text or "")
+    rest = re.sub(r"https?://\S+|\S+@\S+", " ", rest)
+    for p in brief.points:
+        if p.key == "fact_answer" and p.params.get("value"):
+            rest = rest.replace(str(p.params["value"]), " ")
+    found = [m.group(0) for m in INTERNAL_RE.finditer(rest)]
+    found += _SNAKE_RE.findall(rest)
+    return list(dict.fromkeys(found))
+
+
+def _internal_check(text: str, brief: Brief) -> dict[str, Any]:
+    found = internal_terms(text, brief)
+    detail = "no internal words" if not found else f"internal words: {', '.join(found)}"
+    return _check("no_internal_terms", not found, detail, False)
+
+
 def _length_check(text: str) -> dict[str, Any]:
     n = len(text or "")
     ok = 0 < n <= MAX_CHARS and bool((text or "").strip())
@@ -599,6 +626,7 @@ def code_checks(
         _follow_up_check(text, brief, previous_texts),
         _language_check(text, brief),
         _length_check(text),
+        _internal_check(text, brief),
     ]
 
 
@@ -621,6 +649,8 @@ def sentence_ok(sentence: str, brief: Brief) -> bool:
         return False
     low = sentence.lower()
     if any(p and p.strip().lower() in low for p in brief.must_not_say):
+        return False
+    if internal_terms(sentence, brief):
         return False
     return _values_check(sentence, brief)["passed"]
 

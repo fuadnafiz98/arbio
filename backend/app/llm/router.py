@@ -15,6 +15,7 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+import httpx
 from pydantic import BaseModel
 from sqlalchemy.dialects.postgresql import insert
 
@@ -24,6 +25,8 @@ from app.llm.types import ModelOutput, ModelUnavailable, Prompt, ToolCall
 from app.tracing import output_view, prompt_view, trace_generation
 
 OfflineFn = Callable[[], Awaitable[ModelOutput]]
+# asyncio.timeout raises TimeoutError; the HTTP client has its own timeout errors.
+TIMEOUTS = (TimeoutError, httpx.TimeoutException)
 
 
 class CacheMissError(ModelUnavailable):
@@ -65,40 +68,64 @@ class Router:
         use_cache: bool = True,
         code_only: bool = False,
         capture_content: bool = True,
+        deadline: float | None = None,
+        step_down: bool = False,
     ) -> ModelOutput:
-        """``code_only`` skips the model: the caller's ``offline`` function answers (tier 0)."""
+        """``code_only`` skips the model: the caller's ``offline`` function answers (tier 0).
+
+        ``deadline`` (``time.monotonic()``) shortens each call to the time left, with a floor
+        of ``llm_min_call_seconds``. A timed-out call is not retried with the same prompt; with
+        ``step_down``, a timeout on the top tier gets one try on tier 1 before going offline.
+        """
         cache_mode = getattr(self.settings, "llm_cache_mode", "record")
         tried: list[str] = []
-        for t in [] if code_only and offline is not None else self.tiers_from(tier):
+
+        async def attempt_call(t: int, attempt: int) -> tuple[ModelOutput | None, bool]:
+            """One provider call: (output, False) or (None, whether it timed out)."""
             model = self.model_for(t)
             assert model is not None
+            try:
+                out = await self._call(
+                    t,
+                    model,
+                    prompt,
+                    tools,
+                    schema,
+                    force_tool,
+                    use_cache,
+                    cache_mode,
+                    purpose=purpose,
+                    capture_content=capture_content,
+                    metadata={
+                        "tier": t,
+                        "attempt": attempt + 1,
+                        "case_id": case_id,
+                        "session_id": session_id,
+                        "lane": lane,
+                    },
+                    max_seconds=self._seconds_left(deadline),
+                )
+            except CacheMissError:
+                raise  # in replay mode, a cache miss fails the run immediately (section 14)
+            except Exception as exc:  # provider errors vary; the harness falls back
+                tried.append(f"{model}:{type(exc).__name__}")
+                return None, isinstance(exc, TIMEOUTS)
+            self._log(out, session_id, case_id, purpose, attempt, lane=lane)
+            return out, False
+
+        plan = [] if code_only and offline is not None else self.tiers_from(tier)
+        timed_out = False
+        for t in plan:
             for attempt in range(2):  # one retry, then one tier up (section 8)
-                try:
-                    out = await self._call(
-                        t,
-                        model,
-                        prompt,
-                        tools,
-                        schema,
-                        force_tool,
-                        use_cache,
-                        cache_mode,
-                        purpose=purpose,
-                        capture_content=capture_content,
-                        metadata={
-                            "tier": t,
-                            "attempt": attempt + 1,
-                            "case_id": case_id,
-                            "session_id": session_id,
-                            "lane": lane,
-                        },
-                    )
-                except CacheMissError:
-                    raise  # in replay mode, a cache miss fails the run immediately (section 14)
-                except Exception as exc:  # provider errors vary; the harness falls back
-                    tried.append(f"{model}:{type(exc).__name__}")
-                    continue
-                self._log(out, session_id, case_id, purpose, attempt, lane=lane)
+                out, timed_out = await attempt_call(t, attempt)
+                if out is not None:
+                    return out
+                if timed_out:
+                    break  # the same prompt would only time out again: go a tier up
+        # The top tier timed out: the small, fast tier answers once before the offline policy.
+        if step_down and timed_out and 1 not in plan and self.available(1):
+            out, _ = await attempt_call(1, 0)
+            if out is not None:
                 return out
         if offline is not None:
             started = time.monotonic()
@@ -122,6 +149,7 @@ class Router:
         purpose: str,
         capture_content: bool,
         metadata: dict[str, Any],
+        max_seconds: float | None = None,
     ) -> ModelOutput:
         seed = getattr(self.settings, "llm_seed", 42)
         thinking = (getattr(self.settings, "thinking_levels", None) or {}).get(tier)
@@ -170,7 +198,7 @@ class Router:
                 force_tool=force_tool,
                 seed=seed,
                 thinking_level=thinking,
-                max_seconds=getattr(self.settings, "llm_timeout_seconds", None),
+                max_seconds=max_seconds or getattr(self.settings, "llm_timeout_seconds", None),
             )
             if generation is not None:
                 generation.update(
@@ -186,6 +214,15 @@ class Router:
                     .on_conflict_do_nothing()
                 )
         return out
+
+    def _seconds_left(self, deadline: float | None) -> float | None:
+        """A call may use the time left before the deadline, but never less than the floor."""
+        limit = getattr(self.settings, "llm_timeout_seconds", None)
+        if deadline is None:
+            return limit
+        floor = getattr(self.settings, "llm_min_call_seconds", 8.0)
+        left = max(floor, deadline - time.monotonic())
+        return min(limit, left) if limit else left
 
     def _log(
         self,

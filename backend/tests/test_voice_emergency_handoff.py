@@ -3,12 +3,14 @@ from datetime import datetime
 
 import pytest
 
-from app.agent.handover import EMERGENCY, GUEST_SUPPORT_TEAM
+from app.agent.handover import GUEST_SUPPORT_TEAM
 from app.api.guest import GuestMessageIn
 from app.api.ui.conversations import stay_for, submit
 from app.db import models as db
 from app.events.worker import drain
 from app.main import app
+from app.replies.templates import render_safety
+from app.routing.danger import danger_kind
 
 pytestmark = pytest.mark.anyio
 
@@ -37,7 +39,8 @@ async def report_danger(app_client):
     finally:
         submitted.cancel()
     assert reply.emergency_reply == reply.ai_reply
-    assert reply.emergency_reply.body == EMERGENCY["en"]
+    # The safety text is worded for the kind of danger (gas here), ISSUE.md issue 3.
+    assert reply.emergency_reply.body == render_safety("en", kind=danger_kind(REPORT))
     assert reply.escalated_to_human
 
     async with services.db.tx() as tx:

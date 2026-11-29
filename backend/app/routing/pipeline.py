@@ -416,7 +416,8 @@ async def _route_guest_message(tx: Tx, services: Any, batch: list[Row], routed: 
     }
     from app.routing.split import language_of
 
-    written = language_of(text, default="") or (language if language else "")
+    # An explicit "please answer in X" wins over the language the guest writes in.
+    written = outcome.reply_language or language_of(text, default="") or (language or "")
     if written:
         values["language"] = written  # reply in the language the guest writes in
     if "legal" in flags and case["mode"] == "agent" and "danger" not in flags:

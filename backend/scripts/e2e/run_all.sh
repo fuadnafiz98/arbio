@@ -49,6 +49,8 @@ for flow in "$here"/flows/F*.sh; do
 done
 
 banner "Collecting everything"
+# Background findings may still run after the last flow.
+( source "$here/lib.sh"; wait_idle )
 bash "$here/collect.sh"
 python3 "$here/build_report.py" "$OUT"
 

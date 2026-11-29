@@ -6,13 +6,21 @@ fact; authoritative sources confirm it when they agree and make it ``conflicting
 when they do not.
 """
 
+import re
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
 import sqlalchemy as sa
 
-from app.db.models import fact_sources, facts
+from app.db.models import fact_sources, facts, reservations, units
 from app.db.session import Row, Tx
+
+# Facts that only a guest who paid the extra may hear (extra -> attributes).
+PAID_ACCESS: dict[str, tuple[str, ...]] = {"garage": ("garage_entry", "garage_remote_location")}
+# Names of a booked extra that pays for each access.
+PAID_EXTRA_NAMES: dict[str, str] = {"garage": r"garage|parking|stellplatz"}
 
 CLAIM_SOURCES = {"guest", "web", "job_status", "vendor_claim", "staff_claim", "dispute"}
 STATUSES = ("confirmed", "conflicting", "claimed", "unknown")
@@ -193,3 +201,117 @@ async def facts_for(tx: Tx, subjects: list[str]) -> list[dict[str, Any]]:
 
 def _norm(value: str | None) -> str:
     return (value or "").strip().lower()
+
+
+def paid_extras(rsv: Row | Mapping[str, Any] | None) -> set[str]:
+    """The PAID_ACCESS keys this stay paid for: a matching extra on a paid booking."""
+    if rsv is None or rsv.get("payment_state") != "paid":
+        return set()
+    extras = ((rsv.get("raw") or {}).get("pricing") or {}).get("extras") or []
+    names = [str(e.get("name") or "") for e in extras if isinstance(e, dict)]
+    return {
+        key
+        for key, pattern in PAID_EXTRA_NAMES.items()
+        if any(re.search(pattern, n, re.IGNORECASE) for n in names)
+    }
+
+
+def scope_chain(unit: Row | Mapping[str, Any] | None) -> list[str]:
+    """Unit, building, property and city ids of a flat, most specific first."""
+    if not unit:
+        return []
+    keys = ("resource_id", "building_id", "property_id", "city_id")
+    return [unit[k] for k in keys if unit.get(k)]
+
+
+@dataclass
+class AgentView:
+    """Facts as the agent may read them, and what was hidden from it."""
+
+    facts: list[dict[str, Any]] = field(default_factory=list)
+    # Raw values of facts held back until an extra is paid; they must not be said.
+    withheld: list[str] = field(default_factory=list)
+    # fact id -> {predicate, why} for facts whose predicate is disputed.
+    disputed: dict[int, dict[str, Any]] = field(default_factory=dict)
+    # Evidence source_ref of a disputed predicate -> {predicate, why}.
+    evidence: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    def knowledge(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Knowledge items with disputed sources tagged and withheld lines removed."""
+        out = []
+        for item in items:
+            item = dict(item)
+            if item.get("source_ref") in self.evidence:
+                item["disputed"] = self.evidence[item["source_ref"]]
+            if self.withheld and item.get("text"):
+                lines = [
+                    line
+                    for line in str(item["text"]).split("\n")
+                    if not any(w.lower() in line.lower() for w in self.withheld)
+                ]
+                item["text"] = "\n".join(lines).strip()
+                if not item["text"]:
+                    continue
+            out.append(item)
+        return out
+
+
+async def agent_view(
+    tx: Tx,
+    rows: Iterable[Mapping[str, Any]],
+    scope_ids: list[str] | set[str],
+    *,
+    paid: set[str] | None = None,
+) -> AgentView:
+    """Hide what the agent must not treat as settled or may not share yet.
+
+    A fact under a disputed ontology predicate reads ``conflicting`` with no value. A
+    paid-access fact (PAID_ACCESS) reads ``withheld`` with no value unless the stay
+    paid for it; its raw values come back in ``withheld``. Credentials are untouched.
+    """
+    from app.ontology.ground import disputed_fact_attrs
+
+    disputed = await disputed_fact_attrs(tx, scope_ids)
+    locked = {a for key, attrs in PAID_ACCESS.items() if key not in (paid or set()) for a in attrs}
+    view = AgentView()
+    for pred in disputed.values():
+        why = (pred.get("resolver_spec") or {}).get("conflict_summary") or "sources disagree"
+        info = {"predicate": pred["slug"], "why": why}
+        for ev in pred.get("evidence") or []:
+            if isinstance(ev, dict) and ev.get("source_ref"):
+                view.evidence[ev["source_ref"]] = info
+    for row in rows:
+        f = dict(row)
+        attr = f.get("attribute")
+        if not f.get("is_credential") and attr in disputed:
+            pred = disputed[attr]
+            why = (pred.get("resolver_spec") or {}).get("conflict_summary") or "sources disagree"
+            f.update(status="conflicting", value=None)
+            f["disputed"] = {"predicate": pred["slug"], "why": why}
+            if f.get("id") is not None:
+                view.disputed[int(f["id"])] = f["disputed"]
+            _hide_source_values(f)
+        elif not f.get("is_credential") and attr in locked:
+            values = [f.get("value")] + [s.get("value") for s in f.get("sources") or []]
+            view.withheld += [str(v) for v in values if v and str(v) not in view.withheld]
+            f.update(status="withheld", value=None)
+            _hide_source_values(f)
+        view.facts.append(f)
+    return view
+
+
+def _hide_source_values(f: dict[str, Any]) -> None:
+    if f.get("sources"):
+        f["sources"] = [{**s, "value": None} for s in f["sources"]]
+
+
+async def view_for_stay(
+    tx: Tx, *, unit_id: str | None, reservation_id: str | None
+) -> tuple[AgentView, list[str]]:
+    """The agent view of a stay's facts (flat layers and booking) and the flat's scope chain."""
+    unit = await tx.get(units, unit_id) if unit_id else None
+    scope = scope_chain(unit) or ([unit_id] if unit_id else [])
+    rsv = await tx.get(reservations, reservation_id) if reservation_id else None
+    subjects = scope + ([reservation_id] if reservation_id else [])
+    view = await agent_view(tx, await facts_for(tx, subjects), scope, paid=paid_extras(rsv))
+    return view, scope

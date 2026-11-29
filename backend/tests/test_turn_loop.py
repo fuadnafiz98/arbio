@@ -188,8 +188,17 @@ def test_a_records_question_uses_the_fast_tier():
     assert pick_tier(msg, case, question, lane=Lane.OPEN) == 2  # the playbook did not fit
     assert pick_tier(msg, {"flags": [], "rank_band": 1}, question, lane=Lane.CONSTRAINED) == 2
     assert pick_tier(msg, {"flags": ["money"], "rank_band": 3}, question) == 3
+    # Danger turns run on tier 2: the 112 template already went out (ISSUE.md, issue 2).
+    assert pick_tier(msg, {"flags": ["danger", "health"], "rank_band": 1}, question) == 2
     broken = {"situation_type": "something_broken", "flags": []}
     assert pick_tier(msg, case, broken, lane=Lane.CONSTRAINED) == 2
+    # A person leads: the assist turn only drafts suggestions, so it never goes past tier 2.
+    health = {"flags": ["health", "needs_person"], "rank_band": 1}
+    assert pick_tier(msg, health, broken, lane=Lane.CONSTRAINED) == 3
+    assert pick_tier(msg, health, broken, lane=Lane.CONSTRAINED, assist=True) == 2
+    assert pick_tier(msg, case, question, lane=Lane.CONSTRAINED, assist=True) == 1
+    band1 = {"flags": [], "rank_band": 1}
+    assert pick_tier(msg, band1, broken, lane=Lane.OPEN, assist=True) == 2
 
 
 def test_tools_by_lane_and_step():
@@ -353,3 +362,203 @@ async def test_a_guest_who_asks_for_a_person_gets_one_after_the_reply(app_client
     assert case["mode"] == "person" and "needs_person" in case["flags"]
     assert [h["title"] for h in handovers] == ["Take over: The guest asks for a person"]
     assert any("at the latest" in (m["text"] or "") for m in out)  # told before the hand-over
+
+
+async def test_one_need_tags_untagged_points_and_the_reply_is_sent(app_client):
+    from app.gate import gate
+    from app.playbooks import store
+
+    _, services = app_client
+    ctx = await ctx_for(services, SARAH)
+    async with services.db.tx() as tx:
+        version, playbook = await store.active(tx, "guest_question")
+        need = await tx.insert(
+            needs,
+            {
+                "case_id": ctx.case_id,
+                "summary": "Who looks after the heating?",
+                "situation_type": playbook.id,
+                "playbook_id": playbook.id,
+                "playbook_version_id": version["id"],
+                "proof": playbook.proof.model_dump(exclude_none=True),
+            },
+        )
+    args = registry.validate(
+        "message_guest", {"brief": {**ANSWER["brief"], "need_ids": [need["id"]]}}
+    )
+    verdict = await gate.submit(ctx, registry.get("message_guest"), args)
+    assert verdict.result["status"] == "sent", verdict.result
+
+
+def test_band_one_goes_up_to_tier_two_and_money_still_to_three():
+    from app.rules.lanes import Lane
+
+    msg = [{"kind": "guest_message"}]
+    locked_out = {"situation_type": "something_broken", "flags": ["no_access"]}
+    band1 = {"flags": ["no_access"], "rank_band": 1}
+    assert pick_tier(msg, band1, locked_out, lane=Lane.CONSTRAINED) == 2
+    money = {"flags": ["no_access", "money"], "rank_band": 1}
+    assert pick_tier(msg, money, locked_out, lane=Lane.CONSTRAINED) == 3
+
+
+async def test_a_finding_turn_yields_while_the_guest_message_is_in_flight(app_client):
+    from app.agent.session import SessionBusy
+    from app.agent.turn import run_turn
+    from app.events.envelope import EventIn, internal
+    from app.events.queue import enqueue
+
+    _, services = app_client
+    ctx = await ctx_for(services, SARAH)
+    now = services.now()
+    async with services.db.tx() as tx:
+        await enqueue(
+            tx,
+            services,
+            EventIn(
+                kind="guest_message",
+                at=now,
+                source="guest",
+                refs={"reservationResourceId": SARAH},
+                text="I'm locked out, the door code does not work",
+                dedupe_key="t:locked-out",
+            ),
+        )
+        fid, _ = await enqueue(
+            tx,
+            services,
+            internal(
+                "finding",
+                now,
+                {"reservation_id": SARAH, "case_id": ctx.case_id},
+                "The guest asked about the extension",
+                queue="background",
+                dedupe="t:finding",
+            ),
+        )
+        finding = await tx.get(events, fid)
+        sent_before = await tx.count(
+            messages, messages.c.case_id == ctx.case_id, messages.c.direction == "out"
+        )
+    with pytest.raises(SessionBusy):
+        await run_turn(services, ctx.session_id, [finding])
+    async with services.db.tx() as tx:
+        sent_after = await tx.count(
+            messages, messages.c.case_id == ctx.case_id, messages.c.direction == "out"
+        )
+        notes = await tx.all(
+            tx.select(session_messages, session_messages.c.session_id == ctx.session_id)
+        )
+    assert sent_after == sent_before
+    assert any(n["text"] == "yielded: guest wrote" for n in notes)
+
+
+async def _guest_and_finding(services, ctx, tag: str):
+    from app.events.envelope import EventIn, internal
+    from app.events.queue import enqueue
+
+    now = services.now()
+    async with services.db.tx() as tx:
+        await enqueue(
+            tx,
+            services,
+            EventIn(
+                kind="guest_message",
+                at=now,
+                source="guest",
+                refs={"reservationResourceId": SARAH},
+                text="I'm locked out, the door code does not work",
+                dedupe_key=f"{tag}:guest",
+            ),
+        )
+        fid, _ = await enqueue(
+            tx,
+            services,
+            internal(
+                "finding",
+                now,
+                {"reservation_id": SARAH, "case_id": ctx.case_id},
+                "The guest asked about the extension",
+                queue="background",
+                dedupe=f"{tag}:finding",
+            ),
+        )
+        return await tx.get(events, fid)
+
+
+async def test_a_staged_reply_is_not_sent_when_the_guest_wrote_meanwhile(app_client):
+    from app.agent.session import SessionBusy
+    from app.agent.turn import _flush_staged_reply
+    from app.replies.brief import Brief, TurnReply
+
+    _, services = app_client
+    ctx = await ctx_for(services, SARAH)
+    ctx.event = await _guest_and_finding(services, ctx, "t:flush")
+    reply = TurnReply(reservation_id=SARAH)
+    reply.add_brief(Brief(reservation_id=SARAH, kind="answer", **ANSWER["brief"]))
+    async with services.db.tx() as tx:
+        sent_before = await tx.count(
+            messages, messages.c.case_id == ctx.case_id, messages.c.direction == "out"
+        )
+    with pytest.raises(SessionBusy):
+        await _flush_staged_reply(ctx, reply, yield_to_guest=True)
+    async with services.db.tx() as tx:
+        sent_after = await tx.count(
+            messages, messages.c.case_id == ctx.case_id, messages.c.direction == "out"
+        )
+        notes = await tx.all(
+            tx.select(session_messages, session_messages.c.session_id == ctx.session_id)
+        )
+    assert sent_after == sent_before
+    assert any(n["text"] == "yielded: guest wrote; staged reply not sent" for n in notes)
+
+
+async def test_a_staged_reply_is_staged_again_when_the_turn_is_retried(app_client):
+    from app.gate import gate
+    from app.replies.brief import TurnReply
+
+    _, services = app_client
+    ctx = await ctx_for(services, SARAH)
+    args = registry.validate("message_guest", ANSWER)
+    ctx.staged_reply = TurnReply(reservation_id=SARAH)
+    first = await gate.submit(ctx, registry.get("message_guest"), args)
+    assert first.result["status"] == "staged" and ctx.staged_reply.has_content
+    ctx.staged_reply = TurnReply(reservation_id=SARAH)  # the retried turn starts empty
+    again = await gate.submit(ctx, registry.get("message_guest"), args)
+    assert again.result["status"] == "staged"
+    assert ctx.staged_reply.has_content  # the call ran again rather than replaying
+
+
+async def test_a_custom_point_with_only_text_en_is_sent(app_client, monkeypatch):
+    client, services = app_client
+    only_text = {"brief": {"points": [{"key": "custom", "text_en": "Check-in is from 15:00."}]}}
+    use_model(
+        services, monkeypatch, lambda prompt, tools, n: [ToolCall("message_guest", only_text)]
+    )
+    _, out, _ = await guest_says(client, services, HANNAH, "What time is check-in?")
+    assert any("15:00" in (m["text"] or "") for m in out)
+
+
+async def test_an_item_request_left_pending_still_tells_the_guest(app_client, monkeypatch):
+    import re
+
+    from app.db.models import reservations
+    from app.inventory import service as inv_service
+
+    client, services = app_client
+    async with services.db.tx() as tx:
+        rsv = await tx.get(reservations, HANNAH)
+        found = await inv_service.check_inventory(tx, unit_id=rsv["unit_id"], query="baby cot")
+    assert found["match_status"] == "extra_available"
+    cot = found["matched_item"]["id"]
+    seen = use_model(
+        services,
+        monkeypatch,
+        lambda prompt, tools, n: [ToolCall("request_extra_inventory", {"item_id": cot})],
+        situation="inventory_request",
+    )
+    case, out, handovers = await guest_says(
+        client, services, HANNAH, "Could we have a baby cot in the flat?"
+    )
+    assert len(seen) == 1, "a pending approval ends the turn"
+    texts = [m["text"] or "" for m in out]
+    assert any("property owner" in t and re.search(r"\b\d{2}:\d{2}\b", t) for t in texts), texts

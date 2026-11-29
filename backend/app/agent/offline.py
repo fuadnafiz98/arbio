@@ -315,14 +315,29 @@ class OfflinePolicy:
         """The guest is waiting on something that resolves within hours."""
         self.expect_update = min(self.expect_update or at, at)
 
-    async def fact(self, subject: str | None, attribute: str) -> Row | None:
+    async def fact(self, subject: str | None, attribute: str) -> Row | dict[str, Any] | None:
+        """One fact as the agent may read it: disputed reads conflicting, unpaid access withheld."""
         if not subject:
             return None
-        return await self.db(
-            lambda tx: tx.first(
+        from app.facts.store import agent_view, paid_extras, scope_chain
+
+        async def read(tx: Any) -> dict[str, Any] | None:
+            row = await tx.first(
                 tx.select(facts, facts.c.subject == subject, facts.c.attribute == attribute)
             )
-        )
+            if row is None:
+                return None
+            case = self.ctx.case
+            unit = await tx.get(units, case["unit_id"]) if case and case["unit_id"] else None
+            rsv = (
+                await tx.get(reservations, case["reservation_id"])
+                if case and case["reservation_id"]
+                else None
+            )
+            view = await agent_view(tx, [row], scope_chain(unit), paid=paid_extras(rsv))
+            return view.facts[0]
+
+        return await self.db(read)
 
     async def unit(self) -> Row | None:
         uid = (
@@ -2425,12 +2440,28 @@ class OfflinePolicy:
             self.news = True
             return
 
-        if status == "extra_available":
+        if status in ("extra_available", "missing_restock"):
             name = matched.get("name") or "item"
             label = _extra_label(name)
             req = yield [call("request_extra_inventory", item_id=matched["id"], quantity=qty)]
             r0 = req[0] if req and isinstance(req[0], dict) else {}
-            if r0.get("status") == "pending_approval":
+            if r0.get("status") == "done" and r0.get("restock"):
+                # A standard item that was missing: restocked now, no owner approval.
+                what = name[6:] if name.lower().startswith("extra ") else name
+                by_raw = r0.get("deliver_by")
+                by = datetime.fromisoformat(by_raw) if by_raw else None
+                self.say(
+                    "inventory_restock",
+                    f"We are sorry, the {what.lower()} should have been in the apartment. "
+                    "We are bringing a fresh set to you"
+                    + (f" by {local(by):%H:%M}." if by else "."),
+                    need["id"],
+                    item=what.lower(),
+                    by=iso(by),
+                )
+                if by:
+                    self.promise(f"Bring {what.lower()}", by)
+            elif r0.get("status") == "pending_approval":
                 by_raw = r0.get("decide_by")
                 by = datetime.fromisoformat(by_raw) if by_raw else (self.now + timedelta(hours=2))
                 self.say(
