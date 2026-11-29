@@ -510,3 +510,21 @@ flowchart LR
 On the pack at the snapshot (Sat 10:00), the check finds four arrivals. Kanalblick Loft's slow floor heating is scheduled from the 11:00 check-out. Stadtbahn Studio's storage heaters start at Sunday's 10:00 check-out, and the guest hears the flat is fully warm by about 16:15. Hofgarten Family 7 has building heating and no thermostat, so the Vienna team gets a warm-up check. Lindenhof Studio 11 sits in a building with an open heating fault, so the agent leaves it to that fault's owner.
 
 See [weather tests](../tests/test_weather_watch.py).
+
+## 17. Private operator work and assignment lessons
+
+The support inbox shows a guest thread alongside a private operator conversation. Each operator chat belongs to one staff identity and carries its case or reservation scope. A turn looks up guest commitments, the next arrival for that unit, or selected tickets. Its progress events, answer and record references appear in the private panel. The guest receives messages through the existing guest conversation flow.
+
+The planner checks selected tickets against the same calendar used by the Day Planner. A proposal lists a worker and time for feasible jobs and a reason for every unresolved job. Applying a proposal checks the current tickets, calendar and permissions. A saved offer still requires the worker's acceptance. The UI also supports an explicit assignment request for the selected tickets.
+
+Day Planner → Work exposes assignment review for lock handovers. A lead can record a one-ticket correction or identify a practice for that property. The learning review considers property-scoped corrections with a matching acceptance and completion observation. The scheduler and the manual review button call the same review service. A lead reviews the evidence before activating a lesson. A subsequent matching ticket reads the approved lesson, verifies current coverage and cites the source ticket. Jobs outside the lesson's property and work type retain their own routing.
+
+The reproducible demo inputs are in `backend/tests/fixtures/six-milestones.json`. The comparison uses the same guest wording at two properties, plus a different kind of lock at the original property. Browser tests must observe the stored assignment, its source and the guest's actual message.
+
+### Run the two demo cases
+
+Open `/demo?mode=six-milestones`. The guest and field worker each have a phone. The center Safari pane has the inbox, owner portal and planner.
+
+- For the mixed repair, select Sarah Whitfield at Lindenhof Balcony 21. The report opens a plumbing estimate and a separate lock ticket. It also updates the existing departure clean. The technician enters the quote and the owner approves it in the portal. The lead can then select all three tickets in the private inbox. The scheduler checks the approved vendor and the actual next arrival. A clean can receive a slot after the repair. Its worker still needs the repair completion before starting it.
+- For learning, open the lock ticket in the planner and choose whether the correction applies once or to the property. Have the receiving team accept it and record the completed work. Run the review and inspect the evidence. After approval, use Camille Moreau for a new report at the same property and Henrik Lund for the other-property control. The [operating lesson guide](operating-lessons.md) describes the checks and their limits.
+- For a back-to-back turnover, open `/demo?mode=peak-season` and select Kanalblick Loft. The 28 November pack has Tobias checking out at 11:00 and Carlos arriving at 15:00 Berlin time. The planner reserves time for both a clean and a dependent arrival check.

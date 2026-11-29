@@ -303,7 +303,11 @@ async def vendor_job_updates(tx: Tx, job_ids: list[int]) -> dict[int, list[Row]]
 
 
 async def field_job(tx: Tx, services: Services, job: Row, updates: list[Row]) -> schema.FieldJob:
+    from app.planning.demand import cleanup_blocker
+
     view = mappers.job(job, updates)
+    if blocker := await cleanup_blocker(tx, job["brief"] or {}):
+        view.blocker = " ".join(filter(None, (view.blocker, blocker)))
     view.worker_id = job["worker_id"]
     if work := await tx.get(db.planning_work, job["id"]):
         view.planner_managed = True

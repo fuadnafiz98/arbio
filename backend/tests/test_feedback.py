@@ -1,4 +1,4 @@
-"""Feedback and its four effects (plan sections 23 and 24.12)."""
+"""Feedback intake and effects (plan sections 23 and 24.12)."""
 
 import pytest
 
@@ -8,6 +8,7 @@ from app.db.models import (
     events,
     feedback,
     needs,
+    playbook_rules,
     playbook_versions,
     precedents,
 )
@@ -178,10 +179,16 @@ async def test_feedback_validation_and_listing(app_client):
         headers=ADMIN_GC,
     )
     assert r.status_code == 201
-    assert kinds(r.json()["effects"]) == ["case_event", "precedent"]
+    effects = r.json()["effects"]
+    assert kinds(effects) == ["case_event", "precedent", "rule_draft"]
+    draft = effects[-1]
+    assert draft["playbook_id"] == "late_checkout_early_checkin"
     listed = await client.get("/api/v1/feedback", params={"decision_id": did}, headers=ADMIN_GC)
     items = listed.json()["items"]
     assert [i["reason"] for i in items] == ["wrong_team"]
     assert items[0]["from_type"] == "admin" and items[0]["from_sub"]
+    assert items[0]["effects"] == effects
     async with services.db.tx() as tx:
         assert await tx.count(feedback, feedback.c.decision_id == did) == 1
+        rule = await tx.get(playbook_rules, draft["rule_id"])
+    assert rule["status"] == "draft" and rule["evidence"] == [did]

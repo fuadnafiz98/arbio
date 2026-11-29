@@ -112,6 +112,13 @@ class PermissionStub:
         self, actor: dict[str, Any], action: str, resource: dict[str, Any], context: dict[str, Any]
     ) -> PermissionAnswer:
         ctx = {**resource, **context, "actor_team": actor.get("team")}
+        if action == "assignment:coverage":
+            city = str(ctx.get("city") or "").strip().casefold()
+            city = "wien" if city == "vienna" else city
+            local_team = {
+                name.casefold(): team for name, team in self.policy["pm_team_by_city"].items()
+            }.get(city)
+            ctx["local_property_team"] = local_team is not None and local_team == ctx.get("team")
         spec = self.policy["actions"].get(action, self.policy["default"])
         chosen: dict[str, Any] = spec
         for rule in spec.get("rules", []):

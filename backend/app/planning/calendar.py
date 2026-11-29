@@ -490,11 +490,18 @@ def _preference(candidate: Candidate, profile: str) -> tuple[Any, ...]:
     return (slot.start, candidate.travel_minutes, candidate.booked_minutes, not candidate.internal)
 
 
-def schedule(calendar: Calendar, unit_ids: list[str], profile: str) -> dict[int, Choice]:
+def schedule(
+    calendar: Calendar,
+    unit_ids: list[str],
+    profile: str,
+    *,
+    ticket_ids: set[int] | None = None,
+) -> dict[int, Choice]:
     target = {
         tid: work
         for tid, work in calendar.work.items()
         if work["unit_id"] in unit_ids
+        and (ticket_ids is None or tid in ticket_ids)
         and tid in calendar.tickets
         and calendar.tickets[tid]["status"] not in demand.TERMINAL
     }
@@ -542,11 +549,13 @@ def schedule(calendar: Calendar, unit_ids: list[str], profile: str) -> dict[int,
     return selected
 
 
-def viable_plans(calendar: Calendar, unit_ids: list[str]) -> list[dict[int, Choice]]:
+def viable_plans(
+    calendar: Calendar, unit_ids: list[str], *, ticket_ids: set[int] | None = None
+) -> list[dict[int, Choice]]:
     plans = []
     signatures = set()
     for profile in ("earliest", "balanced", "travel", "alternate"):
-        plan = schedule(calendar, unit_ids, profile)
+        plan = schedule(calendar, unit_ids, profile, ticket_ids=ticket_ids)
         signature = tuple(
             (ticket_id, choice.assignment, choice.reason_code) for ticket_id, choice in plan.items()
         )

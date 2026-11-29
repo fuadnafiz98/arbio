@@ -64,6 +64,7 @@ class Router:
         lane: str = "",
         use_cache: bool = True,
         code_only: bool = False,
+        capture_content: bool = True,
     ) -> ModelOutput:
         """``code_only`` skips the model: the caller's ``offline`` function answers (tier 0)."""
         cache_mode = getattr(self.settings, "llm_cache_mode", "record")
@@ -83,6 +84,7 @@ class Router:
                         use_cache,
                         cache_mode,
                         purpose=purpose,
+                        capture_content=capture_content,
                         metadata={
                             "tier": t,
                             "attempt": attempt + 1,
@@ -118,6 +120,7 @@ class Router:
         cache_mode: str,
         *,
         purpose: str,
+        capture_content: bool,
         metadata: dict[str, Any],
     ) -> ModelOutput:
         seed = getattr(self.settings, "llm_seed", 42)
@@ -148,7 +151,7 @@ class Router:
                 raise CacheMissError(f"LLM cache miss in replay mode for {model} ({key[:12]})")
         api_key = self.settings.gemini_api_key.get_secret_value()
         tracer = getattr(self.services, "langfuse", None)
-        capture = getattr(self.settings, "langfuse_capture_content", True)
+        capture = capture_content and getattr(self.settings, "langfuse_capture_content", True)
         with trace_generation(
             tracer,
             f"llm.{purpose}",

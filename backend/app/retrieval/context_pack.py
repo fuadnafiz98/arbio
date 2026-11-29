@@ -42,6 +42,7 @@ async def case_state(tx: Tx, case: Row | None, fault: Row | None = None) -> dict
                 "id": n["id"],
                 "summary": n["summary"],
                 "situation_type": n["situation_type"],
+                "hypothesis": n["hypothesis"],
                 "status": n["status"],
                 "step": n["step"],
                 "waiting_on": n["waiting_on"],

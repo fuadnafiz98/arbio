@@ -6,6 +6,7 @@ from datetime import date, datetime
 
 from app.api.ui import schema
 from app.db.session import Row
+from app.planning.demand import work_notes
 from app.timeutil import DEFAULT_ZONE as BERLIN
 
 
@@ -300,7 +301,7 @@ def job(row: Row, updates: Iterable[Row] = ()) -> schema.FieldJob:
         finished_at=result.get("finished_at")
         or (iso(row["updated_at"] if status == "finished" else None) or None),
         assignees=pack.get("assignees") or ([row["accepted_by"]] if row["accepted_by"] else []),
-        notes=brief.get("notes") or None,
+        notes=work_notes(brief),
         checklist=[
             item if isinstance(item, dict) else {"label": item, "done": status == "finished"}
             for item in brief.get("checklist") or []

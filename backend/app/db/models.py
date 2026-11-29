@@ -1432,6 +1432,134 @@ planning_runs = sa.Table(
     sa.UniqueConstraint("organisation_id", "request_key", name="uq_planning_run_request"),
 )
 
+copilot_chats = sa.Table(
+    "copilot_chats",
+    metadata,
+    _id(),
+    _org(),
+    sa.Column("operator_sub", sa.Text, nullable=False),
+    sa.Column("case_id", sa.BigInteger),
+    sa.Column("reservation_id", sa.Text),
+    sa.Column("title", sa.Text, nullable=False),
+    _created(),
+    sa.Column("updated_at", TS, nullable=False),
+)
+sa.Index("ix_copilot_chat_owner", copilot_chats.c.organisation_id, copilot_chats.c.operator_sub)
+
+copilot_turns = sa.Table(
+    "copilot_turns",
+    metadata,
+    _id(),
+    _org(),
+    sa.Column("chat_id", sa.BigInteger, sa.ForeignKey("copilot_chats.id"), nullable=False),
+    sa.Column("request_id", sa.Text, nullable=False),
+    sa.Column("request_hash", sa.Text, nullable=False),
+    sa.Column("question", sa.Text, nullable=False),
+    sa.Column("ticket_ids", ARRAY(sa.BigInteger), nullable=False),
+    sa.Column("apply_requested", sa.Boolean, nullable=False, server_default=sa.false()),
+    sa.Column("answer", sa.Text),
+    sa.Column("progress", JSONB, nullable=False, server_default="[]"),
+    sa.Column("sources", JSONB, nullable=False, server_default="[]"),
+    sa.Column("started_at", TS, nullable=False),
+    sa.Column("answered_at", TS),
+    _created(),
+    sa.UniqueConstraint("chat_id", "request_id"),
+)
+
+copilot_proposals = sa.Table(
+    "copilot_proposals",
+    metadata,
+    _id(),
+    _org(),
+    sa.Column(
+        "turn_id", sa.BigInteger, sa.ForeignKey("copilot_turns.id"), nullable=False, index=True
+    ),
+    sa.Column("status", sa.Text, nullable=False),
+    sa.Column("tickets", JSONB, nullable=False),
+    sa.Column("evidence", JSONB, nullable=False),
+    sa.Column("applied_at", TS),
+    _created(),
+)
+
+assignment_corrections = sa.Table(
+    "assignment_corrections",
+    metadata,
+    _id(),
+    _org(),
+    sa.Column("ticket_id", sa.BigInteger, sa.ForeignKey("tickets.id"), nullable=False),
+    sa.Column("case_id", sa.BigInteger),
+    sa.Column("property_id", sa.Text, nullable=False),
+    sa.Column("work_type", sa.Text, nullable=False),
+    sa.Column("scope", sa.Text, nullable=False),
+    sa.Column("owner_ref", sa.Text, nullable=False),
+    sa.Column("reason", sa.Text, nullable=False),
+    sa.Column("actor_sub", sa.Text, nullable=False),
+    sa.Column("actor_name", sa.Text, nullable=False),
+    sa.Column("before", JSONB, nullable=False),
+    sa.Column("assigned_at", TS, nullable=False),
+    sa.CheckConstraint("scope IN ('once', 'property')", name="ck_assignment_correction_scope"),
+)
+sa.Index(
+    "ix_assignment_correction_ticket",
+    assignment_corrections.c.organisation_id,
+    assignment_corrections.c.ticket_id,
+    assignment_corrections.c.id,
+)
+
+operating_lesson_runs = sa.Table(
+    "operating_lesson_runs",
+    metadata,
+    _id(),
+    _org(),
+    sa.Column("trigger", sa.Text, nullable=False),
+    sa.Column("actor_sub", sa.Text, nullable=False),
+    sa.Column("created_at", TS, nullable=False),
+    sa.Column("candidates", sa.Integer, nullable=False, server_default="0"),
+)
+
+operating_lessons = sa.Table(
+    "operating_lessons",
+    metadata,
+    _id(),
+    _org(),
+    sa.Column(
+        "correction_id", sa.BigInteger, sa.ForeignKey("assignment_corrections.id"), nullable=False
+    ),
+    sa.Column("source_ticket_id", sa.BigInteger, sa.ForeignKey("tickets.id"), nullable=False),
+    sa.Column("source_case_id", sa.BigInteger),
+    sa.Column("source_event_id", sa.BigInteger),
+    sa.Column(
+        "review_run_id", sa.BigInteger, sa.ForeignKey("operating_lesson_runs.id"), nullable=False
+    ),
+    sa.Column("property_id", sa.Text, nullable=False),
+    sa.Column("work_type", sa.Text, nullable=False),
+    sa.Column("owner_ref", sa.Text, nullable=False),
+    sa.Column("reason", sa.Text, nullable=False),
+    sa.Column("evidence", JSONB, nullable=False),
+    sa.Column("replay", JSONB, nullable=False, server_default="{}"),
+    sa.Column("status", sa.Text, nullable=False, server_default="pending"),
+    sa.Column("created_at", TS, nullable=False),
+    sa.Column("approved_at", TS),
+    sa.Column("approved_by", sa.Text),
+    sa.Column("rejected_at", TS),
+    sa.Column("rejected_by", sa.Text),
+    sa.Column("rejection_reason", sa.Text),
+    sa.CheckConstraint(
+        "status IN ('pending', 'approved', 'superseded', 'rejected')",
+        name="ck_operating_lesson_status",
+    ),
+    sa.UniqueConstraint("correction_id", name="uq_operating_lesson_correction"),
+)
+sa.Index(
+    "uq_operating_lesson_active_scope",
+    operating_lessons.c.organisation_id,
+    operating_lessons.c.property_id,
+    operating_lessons.c.work_type,
+    unique=True,
+    postgresql_where=operating_lessons.c.status == "approved",
+)
+
+
 ENGINE_TABLES = (
     events,
     cases,
@@ -1480,6 +1608,12 @@ ENGINE_TABLES = (
     task_runs,
     knowledge_chunks,
     credentials,
+    copilot_chats,
+    copilot_turns,
+    copilot_proposals,
+    assignment_corrections,
+    operating_lesson_runs,
+    operating_lessons,
 )
 PACK_TABLES = (
     properties,

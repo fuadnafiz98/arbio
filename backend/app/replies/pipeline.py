@@ -16,14 +16,23 @@ from typing import Any
 from sqlalchemy.dialects.postgresql import insert
 
 from app.cases.service import note_reply, response_times
-from app.db.models import assist_items, cases, messages, needs, reply_drafts, tickets, vendors
+from app.db.models import (
+    OPEN_TICKET_STATUSES,
+    assist_items,
+    cases,
+    messages,
+    needs,
+    reply_drafts,
+    tickets,
+    vendors,
+)
 from app.db.session import Row, Tx
 from app.events.stream import Audience
 from app.ingest.credentials import known_values
 from app.messages.store import conversation_for, send_outbound
 from app.replies import critic as critic_mod
 from app.replies import draft as draft_mod
-from app.replies.brief import Brief
+from app.replies.brief import Brief, Point
 from app.replies.checks import blocking_failed, code_checks, failed
 from app.tickets.proof import jobs_for_need, repair_work_proven
 from app.timeutil import DEFAULT_TZ, combine_local, to_local, tz_for_unit
@@ -106,6 +115,25 @@ async def _situation(tx: Tx, brief: Brief, case: Row | None) -> str | None:
     return row["situation_type"] if row else None
 
 
+async def _estimate_requested(tx: Tx, case_id: int | None, point: Point) -> bool:
+    if case_id is None:
+        return False
+    vendor = await tx.first(tx.select(vendors, vendors.c.name == point.params.get("who")))
+    if vendor is None:
+        return False
+    query = tx.select(
+        tickets,
+        tickets.c.case_id == case_id,
+        tickets.c.owner_type == "vendor",
+        tickets.c.owner_ref == str(vendor["id"]),
+        tickets.c.kind == "quote_request",
+        tickets.c.status.in_(OPEN_TICKET_STATUSES),
+    )
+    if point.need_id is not None:
+        query = query.where(tickets.c.need_id == point.need_id)
+    return await tx.first(query.limit(1)) is not None
+
+
 async def _repair_proof_checks(tx: Tx, case_id: int | None, brief: Brief) -> list[dict]:
     """Check the repair records independently of the drafter's claim or cited source."""
     checks = []
@@ -125,6 +153,15 @@ async def _repair_proof_checks(tx: Tx, case_id: int | None, brief: Brief) -> lis
             }
         )
     for point in brief.points:
+        if point.key == "repair_estimate_requested":
+            checks.append(
+                {
+                    "name": "repair_estimate_requested",
+                    "passed": await _estimate_requested(tx, case_id, point),
+                    "blocking": True,
+                    "detail": "The case must have an open estimate request for this repair and vendor.",
+                }
+            )
         if point.key != "repair_authorized":
             continue
         from app.tickets.decisions import repair_authorized

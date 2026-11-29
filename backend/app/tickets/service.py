@@ -307,6 +307,23 @@ async def notify_sessions(
         dedupe=f"ticket:{ticket['id']}:{what}:{now.isoformat()}:{by}",
     )
     await enqueue(tx, services, ev)
+    plan_settings = (ticket["brief"] or {}).get("planning") or {}
+    if (
+        ticket["unit_id"]
+        and isinstance(plan_settings, dict)
+        and plan_settings.get("repair_before_departure_clean")
+        and what in ("quote_approved", "quote_declined")
+    ):
+        from app.planning.service import request_replan
+
+        quote_update_id = (ticket["brief"]["quote"] or {}).get("update_id")
+        await request_replan(
+            tx,
+            services,
+            [ticket["unit_id"]],
+            what,
+            key=f"{what}:{ticket['id']}:{quote_update_id}",
+        )
     return len(case_ids) + len(fault_ids)
 
 

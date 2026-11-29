@@ -470,6 +470,8 @@ async def _write_plan(
     calendar: Calendar,
     plan: dict[int, Choice],
     model: str,
+    *,
+    by: str = "operations planner",
 ) -> None:
     changing = {tid for tid, choice in plan.items() if _changed(calendar, tid, choice)}
     for tid in sorted(changing):
@@ -521,15 +523,13 @@ async def _write_plan(
                 "seen_by_owner_at": None,
             }
             if job["status"] == "accepted":
-                job = await ticket_service.transition(
-                    tx, services, job, "open", by="operations planner"
-                )
+                job = await ticket_service.transition(tx, services, job, "open", by=by)
             row = await ticket_service.transition(
                 tx,
                 services,
                 job,
                 "offered",
-                by="operations planner",
+                by=by,
                 accepted_at=None,
                 accepted_by=None,
                 **updates,
@@ -552,7 +552,7 @@ async def _write_plan(
                 services,
                 job,
                 "open",
-                by="operations planner",
+                by=by,
                 owner_type="team",
                 owner_ref="central_ops",
                 worker_id=None,
@@ -573,7 +573,7 @@ async def _write_plan(
         await ticket_service.add_update(
             tx,
             tid,
-            by="operations planner",
+            by=by,
             kind="change",
             body={
                 "outcome": action,
@@ -600,6 +600,13 @@ async def _write_plan(
                     )
                 )
             )
+
+
+async def write_confirmed_assignments(
+    tx: Tx, services: Any, calendar: Calendar, plan: dict[int, Choice], *, actor_sub: str
+) -> None:
+    """Save a reviewed subset of offers under the caller's calendar lock."""
+    await _write_plan(tx, services, calendar, plan, "operator copilot", by=actor_sub)
 
 
 async def _existing_run(tx: Tx, key: str | None) -> Row | None:

@@ -12,9 +12,10 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from app.db.models import reservations, scheduled_tasks, tickets, units, vendors
+from app.db.models import needs, reservations, scheduled_tasks, tickets, units, vendors
 from app.db.session import Tx
 from app.ingest.goal_keys import action_of, slugify, thing_of, trade_for, unit_goal
+from app.operating_lessons import routing as assignment_routing
 from app.tickets import service as ticket_service
 from app.tools.registry import ToolCtx, ToolError, registry
 
@@ -269,6 +270,50 @@ async def _open_decision(ctx: ToolCtx, tx: Tx, args: OpenTickets, answer: Any) -
     }
 
 
+async def _open_lock_review(ctx: ToolCtx, tx: Tx, need: Any) -> tuple[Any, bool]:
+    goal_key = f"lock-review:need:{need['id']}"
+    existing = await tx.first(
+        tx.select(tickets, tickets.c.goal_key == goal_key, tickets.c.status != "cancelled")
+        .order_by(tickets.c.id.desc())
+        .limit(1)
+    )
+    if existing is not None:
+        return existing, False
+    unit_id = ctx.case["unit_id"]
+    work_type = need["hypothesis"]
+    route = await assignment_routing.new_route(tx, ctx.services, unit_id, work_type, ctx.case_id)
+    decision = route["initial"]
+    name = {
+        assignment_routing.INTERIOR_LOCK: "interior lock",
+        assignment_routing.EXTERIOR_LOCK: "exterior lock",
+        assignment_routing.UNKNOWN_LOCK: "lock location",
+    }[work_type]
+    return await ticket_service.create(
+        tx,
+        ctx.services,
+        type="handover",
+        kind=assignment_routing.LOCK_REVIEW,
+        title=f"Review {name} work",
+        owner_type="team",
+        owner_ref=decision["team"],
+        case_id=ctx.case_id,
+        need_id=need["id"],
+        unit_id=unit_id,
+        reservation_id=ctx.case["reservation_id"],
+        brief={
+            "body": (
+                "Confirm safe access and the work required. This handover does not authorize "
+                "entry, a vendor visit or a repair."
+            ),
+            "assignment_route": route,
+        },
+        goal_key=goal_key,
+        due_at=ctx.now(),
+        proof_type="staff_note",
+        status=decision["status"],
+    )
+
+
 @registry.register(
     "open_tickets",
     OpenTickets,
@@ -280,6 +325,7 @@ async def _open_decision(ctx: ToolCtx, tx: Tx, args: OpenTickets, answer: Any) -
         "the trade and repair proof type. Leave prices and planned_at unset. For other quoted repairs, propose the job itself "
         "with owner_type=vendor, vendor_id, trade, budget_ceiling_eur and proof_type. "
         "The gate requests any required owner consent and resumes that exact job when approved. "
+        "For an interior_lock, exterior_lock or unknown_lock need use a team handover. "
         "A handover only asks a person to take work and cannot authorize or dispatch a vendor. "
         "A ticket whose goal is already open links instead."
     ),
@@ -293,6 +339,31 @@ async def open_tickets(ctx: ToolCtx, tx: Tx, args: OpenTickets) -> dict[str, Any
     created: list[dict[str, Any]] = []
     ids: list[int] = []
     for i, spec in enumerate(args.tickets):
+        need = await tx.get(needs, spec.need_id) if spec.need_id else ctx.need
+        if (
+            need
+            and ctx.case
+            and need["case_id"] == ctx.case_id
+            and need["hypothesis"] in assignment_routing.LOCK_WORK
+        ):
+            row, was_created = await _open_lock_review(ctx, tx, need)
+            ids.append(row["id"])
+            created.append(
+                {
+                    "ticket_id": row["id"],
+                    "title": row["title"],
+                    "status": row["status"],
+                    "owner": row["owner_ref"],
+                    "quote_required": False,
+                    "created": was_created,
+                    "linked_to_existing": not was_created,
+                    "goal_key": row["goal_key"],
+                    "assignment": row["brief"]["assignment_route"]["initial"],
+                    "type": "handover",
+                    "guest_update": "The team is reviewing the lock report. No vendor estimate was requested.",
+                }
+            )
+            continue
         unit_id = spec.unit_id or (ctx.case["unit_id"] if ctx.case else None)
         if not unit_id and ctx.fault and ctx.fault["scope"] == "unit":
             unit_id = ctx.fault["scope_id"]
@@ -379,6 +450,21 @@ async def open_tickets(ctx: ToolCtx, tx: Tx, args: OpenTickets) -> dict[str, Any
                 "quote_required": True,
                 "repair_outside_flat": spec.outside_flat,
             }
+        overflow_repair = bool(
+            need
+            and ctx.case
+            and need["case_id"] == ctx.case_id
+            and need["hypothesis"] == "toilet_overflow"
+            and spec.type == "job"
+            and owner_type == "vendor"
+            and spec.trade == "plumbing"
+            and unit_id == ctx.case["unit_id"]
+            and rsv_for_scrub == ctx.reservation_id
+        )
+        if overflow_repair:
+            brief["planning"] = {"repair_before_departure_clean": True}
+            if spec.quote_required:
+                brief["repair_outside_flat"] = False
         if ceiling is None and spec.amount_eur is not None:
             ceiling = spec.cost_ceiling
         if (
@@ -433,13 +519,19 @@ async def open_tickets(ctx: ToolCtx, tx: Tx, args: OpenTickets) -> dict[str, Any
                 "ticket_id": row["id"],
                 "title": row["title"],
                 "status": row["status"],
-                "owner": owner_ref,
+                "owner": row["owner_ref"],
                 "quote_required": bool((row["brief"] or {}).get("quote_required")),
                 "created": was_created,
                 "linked_to_existing": not was_created,
                 "goal_key": row["goal_key"],
             }
         )
+        if was_created and overflow_repair:
+            from app.planning.service import request_replan
+
+            await request_replan(
+                tx, services, [unit_id], "repair_reported", key=f"repair-before-clean:{row['id']}"
+            )
         if was_created and answer_by:
             await _schedule_wake(
                 tx,

@@ -27,6 +27,7 @@ SEEDED = {
     "queue_wait",
     "vendor_coverage",
     "fault_impacts",
+    "operating_lesson_review",
     "operations_plan",
     "weather_watch",
 }

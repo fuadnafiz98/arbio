@@ -6,6 +6,7 @@ from datetime import datetime, time, timedelta
 from typing import Any
 
 from app.db.models import (
+    needs,
     planning_checkouts,
     planning_work,
     properties,
@@ -24,6 +25,7 @@ DEPARTED = {"post_checkout", "completed", "checked_out"}
 TERMINAL = {"cancelled", "expired", "proven", "decided"}
 HORIZON = timedelta(days=2)
 ARRIVAL_BUFFER = timedelta(minutes=30)
+UNBOUND_TURNOVER_WINDOW = timedelta(hours=8)
 NEGLECT_AGE = timedelta(days=2)
 WAITING_FOR_PARTS = re.compile(
     r"wait(?:ing)? (?:for|on) (?:the |a )?part|when the part arrives", re.I
@@ -62,6 +64,30 @@ def duration(job: Row, unit: Row | None = None) -> int:
         beds = max(0, unit["bedrooms"] or 0) if unit else 1
         return min(120, 45 + 15 * beds)
     return 45
+
+
+def work_notes(brief: dict) -> str | None:
+    cleanup = brief.get("departure_cleanup") or {}
+    return (
+        "\n\n".join(text for text in (brief.get("notes"), cleanup.get("instructions")) if text)
+        or None
+    )
+
+
+async def cleanup_blocker(tx: Tx, brief: dict) -> str | None:
+    repair_ids = (brief.get("departure_cleanup") or {}).get("repair_ticket_ids", [])
+    if not repair_ids:
+        return None
+    completed = await tx.scalars(
+        tx.select_cols(tickets, tickets.c.id).where(
+            tickets.c.id.in_(repair_ids), tickets.c.status == "proven"
+        )
+    )
+    waiting = [f"#{ticket_id}" for ticket_id in repair_ids if ticket_id not in completed]
+    if not waiting:
+        return None
+    label = "ticket" if len(waiting) == 1 else "tickets"
+    return f"Wait for plumbing {label} {', '.join(waiting)} to have completion proof."
 
 
 def prerequisites(job: Row) -> bool:
@@ -129,6 +155,7 @@ async def _job(
     clean: bool,
     deadline: datetime,
     previous: list[int],
+    cleanup_repairs: list[int] | None = None,
 ) -> Row:
     stay_id = stay["resource_id"]
     key = f"reservation:{stay_id}:{'departure_clean' if clean else 'prearrival_check'}"
@@ -152,6 +179,18 @@ async def _job(
             ),
             None,
         )
+    cleanup = (
+        {
+            "repair_ticket_ids": sorted(set(cleanup_repairs)),
+            "instructions": (
+                "The guest reported a toilet overflow. After plumbing completion is confirmed, "
+                "remove any standing water, clean and dry the affected bathroom floor and tiles, "
+                "and report any remaining issue before finishing the departure clean."
+            ),
+        }
+        if cleanup_repairs
+        else None
+    )
     if present:
         if present["status"] == "proven":
             return present
@@ -159,13 +198,20 @@ async def _job(
         old_derived = set(brief.get("operations_dependencies", []))
         explicit = set(present["depends_on"]) - old_derived
         dependencies = sorted(explicit | set(previous))
+        updated_brief = dict(brief)
         if dependencies != present["depends_on"]:
+            updated_brief["operations_dependencies"] = previous
+        if cleanup:
+            updated_brief["departure_cleanup"] = cleanup
+        elif clean:
+            updated_brief.pop("departure_cleanup", None)
+        if dependencies != present["depends_on"] or updated_brief != brief:
             return (
                 await tx.set(
                     tickets,
                     present["id"],
                     depends_on=dependencies,
-                    brief={**brief, "operations_dependencies": previous},
+                    brief=updated_brief,
                 )
                 or present
             )
@@ -179,6 +225,9 @@ async def _job(
             "Record what you checked and any open problems",
         ]
     )
+    brief = {"body": title, "checklist": checklist, "operations_dependencies": previous}
+    if cleanup:
+        brief["departure_cleanup"] = cleanup
     row, _ = await service.create(
         tx,
         services,
@@ -191,7 +240,7 @@ async def _job(
         owner_ref="central_ops",
         trade="cleaning" if clean else "handyman",
         skills=["departure_clean"] if clean else ["on_site_check"],
-        brief={"body": title, "checklist": checklist, "operations_dependencies": previous},
+        brief=brief,
         due_at=deadline,
         depends_on=previous,
         proof_type="photo" if clean else "staff_note",
@@ -202,7 +251,7 @@ async def _job(
     return row
 
 
-def _previous(arrival: Row, stays: list[Row], timezone: str) -> Row | None:
+def previous_stay(arrival: Row, stays: list[Row], timezone: str) -> Row | None:
     inbound = at(arrival, "arrival", timezone)
     earlier = [
         stay
@@ -212,6 +261,30 @@ def _previous(arrival: Row, stays: list[Row], timezone: str) -> Row | None:
         and stay["lifecycle_state"] in OCCUPIED | DEPARTED
     ]
     return max(earlier, key=lambda stay: at(stay, "arrival", timezone), default=None)
+
+
+def _turnover_arrival(
+    departure: Row,
+    work: Row | None,
+    near: dict[str, Row],
+    future: list[Row],
+    stays: list[Row],
+    timezone: str,
+) -> Row | None:
+    departure_id = departure["resource_id"]
+    if arrival := near.get(departure_id):
+        return arrival
+    if work and work["arrival_reservation_id"] and work["departure_reservation_id"] == departure_id:
+        return next(
+            (
+                arrival
+                for arrival in future
+                if (previous := previous_stay(arrival, stays, timezone)) is not None
+                and previous["resource_id"] == departure_id
+            ),
+            None,
+        )
+    return None
 
 
 async def _unit_work(
@@ -225,24 +298,61 @@ async def _unit_work(
     checks: dict[str, Row],
     now: datetime,
 ) -> None:
-    upcoming = [
-        stay
-        for stay in stays
-        if stay["lifecycle_state"] in ARRIVING
-        and now <= at(stay, "arrival", timezone) <= now + HORIZON
-    ]
+    future = sorted(
+        (
+            stay
+            for stay in stays
+            if stay["lifecycle_state"] in ARRIVING and now <= at(stay, "arrival", timezone)
+        ),
+        key=lambda stay: (at(stay, "arrival", timezone), stay["resource_id"]),
+    )
+    upcoming = [stay for stay in future if at(stay, "arrival", timezone) <= now + HORIZON]
     previous = {
-        _arrival["resource_id"]: _previous(_arrival, stays, timezone) for _arrival in upcoming
+        _arrival["resource_id"]: previous_stay(_arrival, stays, timezone) for _arrival in upcoming
     }
     next_in = {
         dep["resource_id"]: arrival
         for arrival in reversed(upcoming)
         if (dep := previous[arrival["resource_id"]]) is not None
     }
+    # Keep the latest repair for each reported issue as a turnover dependency. An
+    # estimate or a declined quote still represents an unresolved repair.
+    repair_by_need = {
+        job["need_id"]: job
+        for job in jobs
+        if job["need_id"]
+        and job["reservation_id"]
+        and settings(job).get("repair_before_departure_clean")
+    }
+    departure_repairs: dict[str, list[int]] = defaultdict(list)
+    cleanup_repairs: dict[str, list[int]] = defaultdict(list)
+    overflow_need_ids = (
+        set(
+            await tx.scalars(
+                tx.select_cols(needs, needs.c.id).where(
+                    needs.c.id.in_(repair_by_need), needs.c.hypothesis == "toilet_overflow"
+                )
+            )
+        )
+        if repair_by_need
+        else set()
+    )
+    for job in repair_by_need.values():
+        departure_repairs[job["reservation_id"]].append(job["id"])
+        if job["need_id"] in overflow_need_ids:
+            cleanup_repairs[job["reservation_id"]].append(job["id"])
+    stays_by_id = {stay["resource_id"]: stay for stay in stays}
+
     # Discover old jobs and explicitly required repairs before deriving dependencies.
     repairs: list[Row] = []
     for job in jobs:
         previous_work = current.get(job["id"])
+        departure_repair = repair_by_need.get(job["need_id"])
+        linked_departure = (
+            stays_by_id.get(job["reservation_id"])
+            if departure_repair and departure_repair["id"] == job["id"]
+            else None
+        )
         if (
             job["status"] == "proven"
             and previous_work
@@ -253,7 +363,10 @@ async def _unit_work(
             repairs.append(job)
         if job["status"] in TERMINAL or job["kind"] in {"turnover_clean", "prearrival_check"}:
             continue
-        if job["kind"] == "quote_request" and not settings(job).get("required_before_arrival"):
+        if job["kind"] == "quote_request" and (
+            (linked_departure is None and not settings(job).get("required_before_arrival"))
+            or (linked_departure is not None and not decisions.repair_authorized(job))
+        ):
             continue
         if (job["goal_key"] or "").endswith(":departure_clean") or "departure clean" in job[
             "title"
@@ -261,10 +374,16 @@ async def _unit_work(
             continue
         old = job["created_at"] <= now - NEGLECT_AGE or bool(job["due_at"] and job["due_at"] < now)
         required = prerequisites(job)
-        if not (old or required or job["id"] in current):
+        if not (old or required or linked_departure or job["id"] in current):
             continue
-        arrival = upcoming[0] if upcoming and required else None
-        departure = previous[arrival["resource_id"]] if arrival else None
+        arrival = (
+            _turnover_arrival(linked_departure, previous_work, next_in, future, stays, timezone)
+            if linked_departure
+            else upcoming[0]
+            if upcoming and required
+            else None
+        )
+        departure = linked_departure or (previous[arrival["resource_id"]] if arrival else None)
         checkout = checks.get(departure["resource_id"]) if departure else None
         start = (
             checkout["confirmed_at"]
@@ -272,7 +391,9 @@ async def _unit_work(
             else (at(departure, "departure", timezone) if departure else now)
         )
         deadline = at(arrival, "arrival", timezone) - ARRIVAL_BUFFER if arrival else now + HORIZON
-        if not arrival:
+        if linked_departure and not arrival:
+            deadline = start + UNBOUND_TURNOVER_WINDOW
+        elif not arrival:
             start = current[job["id"]]["window_start"] if job["id"] in current else now
             # Keep the original search window until it expires. A continuing backlog job gets a new one.
             if job["id"] in current and current[job["id"]]["window_end"] > now:
@@ -282,7 +403,7 @@ async def _unit_work(
             current,
             job,
             now,
-            "repair" if arrival else "neglected_work",
+            "repair" if arrival or linked_departure else "neglected_work",
             start,
             deadline,
             unit,
@@ -293,27 +414,40 @@ async def _unit_work(
             repairs.append(job)
 
     cleans: dict[str, Row] = {}
+    current_cleans = {
+        work["departure_reservation_id"]: work
+        for work in current.values()
+        if work["kind"] == "turnover" and work["unit_id"] == unit["resource_id"]
+    }
     for departure in stays:
         stay_id = departure["resource_id"]
         if departure["lifecycle_state"] not in OCCUPIED | DEPARTED:
             continue
         checkout = checks.get(stay_id)
         start = checkout["confirmed_at"] if checkout else at(departure, "departure", timezone)
-        arrival = next_in.get(stay_id)
+        arrival = _turnover_arrival(
+            departure, current_cleans.get(stay_id), next_in, future, stays, timezone
+        )
         if not arrival and not now - timedelta(days=1) <= start <= now + HORIZON:
             continue
         deadline = (
             at(arrival, "arrival", timezone) - ARRIVAL_BUFFER
             if arrival
-            else start + timedelta(hours=8)
+            else start + UNBOUND_TURNOVER_WINDOW
         )
-        dependencies = [
-            job["id"]
-            for job in repairs
-            if arrival
-            and upcoming[0]["resource_id"] == arrival["resource_id"]
-            and job["trade"] != "cleaning"
-        ]
+        dependencies = sorted(
+            {
+                *departure_repairs[stay_id],
+                *(
+                    job["id"]
+                    for job in repairs
+                    if upcoming
+                    and arrival
+                    and upcoming[0]["resource_id"] == arrival["resource_id"]
+                    and job["trade"] != "cleaning"
+                ),
+            }
+        )
         clean = await _job(
             tx,
             services,
@@ -323,6 +457,7 @@ async def _unit_work(
             clean=True,
             deadline=deadline,
             previous=dependencies,
+            cleanup_repairs=cleanup_repairs[stay_id],
         )
         cleans[stay_id] = clean
         await _record(

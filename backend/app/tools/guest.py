@@ -65,10 +65,11 @@ async def _fill(tx: Tx, brief: Brief, case: Row | None) -> Brief:
 
 
 async def send_brief(ctx: ToolCtx, tx: Tx, brief: Brief, *, idem_key: str) -> dict[str, Any]:
+    from app.operating_lessons.guest_reply import ground_lock_update
     from app.replies.pipeline import run_pipeline
 
     case = await _case_for(ctx, tx, brief.reservation_id)
-    brief = await _fill(tx, brief, case)
+    brief = await ground_lock_update(tx, case, await _fill(tx, brief, case))
     result = await run_pipeline(
         tx,
         ctx.services,

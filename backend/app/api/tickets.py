@@ -15,7 +15,9 @@ from app.db.models import (
     units,
     vendors,
 )
+from app.db.session import Row
 from app.identity.claims import ADMIN, Claims
+from app.operating_lessons.routing import LOCK_REVIEW
 from app.planning.service import lock_calendar
 from app.services import Services
 from app.tickets import decisions as decision_tickets
@@ -219,6 +221,10 @@ def _require_completion_authority(ticket: Any, claims: Claims) -> None:
     ):
         raise ApiError(403, "wrong_team", "Only the owning team can complete this handover")
     _require_repair_authorization(ticket)
+    if ticket["kind"] == LOCK_REVIEW and ticket["status"] not in ("accepted", "done_claimed"):
+        raise ApiError(
+            409, "assignment_not_accepted", "Accept the lock handover before recording proof"
+        )
 
 
 class AcceptBody(BaseModel):
@@ -261,7 +267,14 @@ async def decline(ticket_id: int, body: ReasonBody, services: Svc, claims: Admin
         t = await _unmanaged_ticket(tx, ticket_id)
         if t["status"] not in ("open", "offered", "accepted"):
             raise ApiError(409, "bad_state", f"Ticket is {t['status']}")
-        t = await ticket_service.transition(tx, services, t, "open", by=claims.sub)
+        fields: dict[str, Any] = {}
+        status = "open"
+        if t["kind"] == LOCK_REVIEW:
+            if t["owner_ref"] != claims.team:
+                raise ApiError(403, "wrong_team", "Only the owning team may decline this handover")
+            status = "on_hold"
+            fields.update(accepted_by=None, accepted_at=None, planned_at=None)
+        t = await ticket_service.transition(tx, services, t, status, by=claims.sub, **fields)
         await ticket_service.add_update(
             tx,
             ticket_id,
@@ -276,6 +289,14 @@ async def decline(ticket_id: int, body: ReasonBody, services: Svc, claims: Admin
     return {"id": ticket_id, "status": t["status"]}
 
 
+def _completion_note(ticket: Row, services: Services, note: str | None) -> str | None:
+    if ticket["kind"] != LOCK_REVIEW:
+        return note
+    if not (note or "").strip():
+        raise ApiError(422, "proof_required", "Describe the completed lock work")
+    return services.redactor.scrub(note)[0]
+
+
 class DoneBody(BaseModel):
     note: str
     eta: AwareDatetime | None = None
@@ -286,17 +307,18 @@ async def done(ticket_id: int, body: DoneBody, services: Svc, claims: Admin) -> 
     async with services.db.tx() as tx:
         t = await _unmanaged_ticket(tx, ticket_id)
         _require_completion_authority(t, claims)
+        note = _completion_note(t, services, body.note)
         if t["status"] not in ("open", "accepted", "blocked", "offered"):
             raise ApiError(409, "bad_state", f"Ticket is {t['status']}")
         t = await ticket_service.transition(
-            tx, services, t, "done_claimed", by=claims.sub, result={"note": body.note}
+            tx, services, t, "done_claimed", by=claims.sub, result={"note": note}
         )
-        proof = {"kind": "staff_note", "note": body.note, "by_role": "admin"}
+        proof = {"kind": "staff_note", "note": note, "by_role": "admin"}
         t = await tx.set(tickets, ticket_id, proof=list(t["proof"] or []) + [proof])
         if satisfies(t["proof_type"] or "staff_note", proof) and t["type"] != "job":
             t = await ticket_service.transition(tx, services, t, "proven", by=claims.sub)
         await ticket_service.notify_sessions(
-            tx, services, t, t["status"], by=claims.sub, extra={"note": body.note[:300]}
+            tx, services, t, t["status"], by=claims.sub, extra={"note": note[:300]}
         )
     return {"id": ticket_id, "status": t["status"]}
 
@@ -319,7 +341,7 @@ async def proof(ticket_id: int, body: ProofBody, services: Svc, claims: Admin) -
         if body.kind == "photo":
             item["url"] = body.url
         elif body.kind == "staff_note":
-            item["note"] = body.note
+            item["note"] = _completion_note(t, services, body.note)
         else:
             handle = (t["brief"] or {}).get("handle")
             code = (body.reading or {}).get("code")
@@ -358,6 +380,10 @@ async def reassign(
     await require_permission(services, claims, "ticket:reassign")
     async with services.db.tx() as tx:
         t = await _unmanaged_ticket(tx, ticket_id)
+        if t["kind"] == LOCK_REVIEW:
+            raise ApiError(
+                409, "assignment_correction_required", "Use the lock assignment correction"
+            )
         reason = (
             "wrong_vendor"
             if t["owner_type"] == "vendor" and body.owner_type == "vendor"

@@ -28,6 +28,7 @@ from app.db.models import (
 from app.db.session import Row
 from app.ingest.goal_keys import thing_of, trade_for
 from app.llm.types import ModelOutput, ToolCall
+from app.operating_lessons.routing import LOCK_REVIEW, LOCK_WORK, TRIAGE_TEAM
 from app.replies.brief import Brief, BriefPromise, Point
 from app.timeutil import DEFAULT_ZONE as BERLIN
 from app.tools.registry import ToolCtx
@@ -56,6 +57,7 @@ ITEM_NAMES = {
     "internet": "internet",
     "smoke_detector": "smoke detector",
     "door": "door lock",
+    "toilet_overflow": "overflowing toilet",
 }
 
 
@@ -1169,6 +1171,43 @@ class OfflinePolicy:
             and datetime.fromisoformat(self.stay["departure"]).date() < local(self.now).date()
         ):
             return  # the stay is over: only the compensation is left for this guest
+        if need["hypothesis"] in LOCK_WORK:
+            handover = await self.db(
+                lambda tx: tx.first(
+                    tx.select(
+                        tickets,
+                        tickets.c.need_id == need["id"],
+                        tickets.c.kind == LOCK_REVIEW,
+                        tickets.c.status != "cancelled",
+                    ).order_by(tickets.c.id.desc())
+                )
+            )
+            if handover is None:
+                yield [
+                    call(
+                        "open_tickets",
+                        tickets=[
+                            {
+                                "type": "handover",
+                                "owner_type": "team",
+                                "owner_ref": TRIAGE_TEAM,
+                                "title": "Review the reported lock problem",
+                                "need_id": need["id"],
+                            }
+                        ],
+                    )
+                ]
+            if handover is None or (
+                handover["status"] != "proven"
+                and any(event["kind"] in GUEST_EVENTS for event in self.batch)
+            ):
+                self.say(
+                    "lock_review_pending",
+                    "We sent the lock report to our team for review.",
+                    need["id"],
+                )
+                self.news = True
+            return
         from app.db.models import pending_calls
 
         waiting = await self.db(
@@ -1323,7 +1362,9 @@ class OfflinePolicy:
                     "need_id": need["id"],
                     "hold_until_consent": bool(self.stay),
                 }
-                if avail.get("mode") == "emergency":
+                if thing == "toilet_overflow":
+                    spec.update(quote_required=True, planned_at=None, hold_until_consent=False)
+                elif avail.get("mode") == "emergency":
                     spec.update(
                         surcharge_eur=avail.get("callout_eur"),
                         alternative_planned_at=avail.get("next_regular"),
@@ -1341,11 +1382,10 @@ class OfflinePolicy:
                     t = (r0.get("tickets") or [{}])[0]
                     if spec.get("quote_required"):
                         self.say(
-                            "vendor_requested",
-                            f"We’ve asked {top['name']} for a written estimate.",
+                            "repair_estimate_requested",
+                            f"We asked {top['name']} for a written repair estimate.",
                             need["id"],
                             who=top["name"],
-                            what=f"provide a written estimate to repair the {item}",
                         )
                     elif t.get("status") == "on_hold":
                         when = avail.get("earliest")

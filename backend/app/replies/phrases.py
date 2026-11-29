@@ -74,6 +74,18 @@ PHRASES: dict[str, dict[str, list[str]]] = {
         "en": ["We have asked {who} to take care of {what}."],
         "de": ["Wir haben {who} beauftragt (Auftrag: {what})."],
     },
+    "lock_report_received": {
+        "en": ["We have received your report about the lock."],
+        "de": ["Wir haben Ihre Meldung zum Türschloss erhalten."],
+    },
+    "lock_review_pending": {
+        "en": ["We sent the lock report to our team for review."],
+        "de": ["Wir haben die Meldung zum Türschloss zur Prüfung an unser Team weitergeleitet."],
+    },
+    "repair_estimate_requested": {
+        "en": ["We asked {who} for a written repair estimate."],
+        "de": ["Wir haben {who} um einen schriftlichen Kostenvoranschlag gebeten."],
+    },
     "vendor_completed": {
         "en": ["The technician has completed the work."],
         "de": ["Der Techniker hat die Arbeiten erledigt."],

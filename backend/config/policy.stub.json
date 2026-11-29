@@ -325,6 +325,46 @@
     "ticket:decide": {
       "decision": "allow"
     },
+    "assignment:correct": {
+      "decision": "deny",
+      "rules": [
+        {
+          "when": {"eq": {"actor_team": "central_ops"}},
+          "decision": "allow"
+        }
+      ]
+    },
+    "assignment:coverage": {
+      "decision": "deny",
+      "rules": [
+        {
+          "when": {
+            "eq": {"local_property_team": true},
+            "present": ["property_id"],
+            "in": {"work_type": ["interior_lock", "exterior_lock", "unknown_lock"]}
+          },
+          "decision": "allow"
+        }
+      ]
+    },
+    "operating_lesson:review": {
+      "decision": "deny",
+      "rules": [
+        {
+          "when": {"eq": {"actor_team": "central_ops"}},
+          "decision": "allow"
+        }
+      ]
+    },
+    "operating_lesson:approve": {
+      "decision": "deny",
+      "rules": [
+        {
+          "when": {"eq": {"actor_team": "central_ops"}},
+          "decision": "allow"
+        }
+      ]
+    },
     "ticket:reassign": {
       "decision": "allow"
     },

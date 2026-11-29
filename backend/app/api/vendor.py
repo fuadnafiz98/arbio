@@ -554,6 +554,8 @@ async def vendor_ticket_list(
 
 @router.get("/vendor/tickets/{ticket_id}")
 async def vendor_ticket(ticket_id: int, claims: Who, services: Svc) -> dict[str, Any]:
+    from app.planning.demand import cleanup_blocker, work_notes
+
     _vendor_id(claims)
     now = services.now()
     async with services.db.tx() as tx:
@@ -564,7 +566,8 @@ async def vendor_ticket(ticket_id: int, claims: Who, services: Svc) -> dict[str,
         how, why = await _how_to_get_in(tx, services, t, info, now)
         await tx.execute(tx.update(tickets, tickets.c.id == t["id"]).values(seen_by_owner_at=now))
         names = await _guest_names(tx, [t])
-    brief = t["brief"] or {}
+        brief = t["brief"] or {}
+        blocker = await cleanup_blocker(tx, brief)
     out = _scrub(
         {
             "id": t["id"],
@@ -572,7 +575,8 @@ async def vendor_ticket(ticket_id: int, claims: Who, services: Svc) -> dict[str,
             "trade": t["trade"],
             "body": brief.get("body"),
             "checklist": brief.get("checklist") or [],
-            "notes": brief.get("notes"),
+            "notes": work_notes(brief),
+            "blocker": blocker,
             "language": t["brief_language"],
             "unit_name": info.get("name"),
             "address": info.get("address"),

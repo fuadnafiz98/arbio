@@ -27,6 +27,8 @@ from app.api import (
 )
 from app.api.ui.router import router as ui_router
 from app.api.ui.voice import socket_router
+from app.operating_lessons.api import router as operating_lessons_router
+from app.operator_copilot.router import router as operator_copilot_router
 
 api_router = APIRouter()
 for module in (
@@ -56,3 +58,5 @@ for module in (
 
 api_router.include_router(ui_router)
 api_router.include_router(socket_router)
+api_router.include_router(operating_lessons_router)
+api_router.include_router(operator_copilot_router)

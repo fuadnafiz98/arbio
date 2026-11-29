@@ -36,6 +36,7 @@ from app.events.stream import Audience
 from app.faults import service as fault_service
 from app.ingest.goal_keys import thing_of
 from app.messages.store import add_inbound, conversation_for
+from app.operating_lessons.routing import LOCK_WORK
 from app.playbooks import store as playbook_store
 from app.routing.places import PlaceIndex
 from app.routing.safety import apply_guest_safety
@@ -195,14 +196,15 @@ async def attach_needs(
                 thing="boiler",
                 matched=d.matched,
             )
-        existing = await tx.first(
-            tx.select(
-                needs,
-                needs.c.case_id == case["id"],
-                needs.c.status == "open",
-                needs.c.situation_type == d.situation_type,
-            )
+        query = tx.select(
+            needs,
+            needs.c.case_id == case["id"],
+            needs.c.status == "open",
+            needs.c.situation_type == d.situation_type,
         )
+        if d.situation_type == "something_broken" and d.thing:
+            query = query.where(needs.c.hypothesis == d.thing)
+        existing = await tx.first(query)
         if existing:
             merged = sorted(set(existing["flags"] or []) | set(d.flags))
             existing = await tx.set(needs, existing["id"], flags=merged)
@@ -379,6 +381,17 @@ async def _route_guest_message(tx: Tx, services: Any, batch: list[Row], routed: 
         drafts = []  # "Any news?" joins the open needs; it does not open a new one
     attached = await attach_needs(tx, services, case, drafts, ev, language=language)
     if observations.get("guest.says_fixed") is False:
+        reported_locks = {draft.thing for draft in drafts if draft.thing in LOCK_WORK}
+        if reported_locks:
+            lock_needs = await tx.all(
+                tx.select(
+                    needs, needs.c.case_id == case["id"], needs.c.hypothesis.in_(reported_locks)
+                )
+                .order_by(needs.c.id)
+                .with_for_update()
+            )
+            for need in lock_needs:
+                await _reopen_after_feedback(tx, services, case, need, ev)
         reported_item = thing_of(text)
         matched = await tx.all(
             tx.select(
@@ -525,7 +538,14 @@ async def _route_feedback(tx: Tx, services: Any, batch: list[Row], routed: Route
 async def _reopen_after_feedback(tx: Tx, services: Any, case: Row, need: Row, ev: Row) -> None:
     repair = need["situation_type"] == "something_broken"
     evidence = need["proof_seen"] or []
-    if need["status"] == "open" and not (repair and "vendor_done_proven" in evidence):
+    lock_reopened = False
+    if need["hypothesis"] in LOCK_WORK:
+        from app.operating_lessons.review import reopen_source
+
+        lock_reopened = await reopen_source(tx, services, need, ev)
+    if need["status"] == "open" and not (
+        lock_reopened or (repair and "vendor_done_proven" in evidence)
+    ):
         return
     if repair:
         for job in await jobs_for_need(tx, need):

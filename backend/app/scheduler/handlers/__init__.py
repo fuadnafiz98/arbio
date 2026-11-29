@@ -10,6 +10,7 @@ from typing import Any
 
 from app.db.models import scheduled_tasks
 from app.db.session import Tx
+from app.operating_lessons.review import run_scheduled as run_operating_lesson_review
 from app.scheduler.handlers import (
     agent_check,
     booking_overlap,
@@ -40,6 +41,7 @@ HANDLERS: dict[str, Handler] = {
     "fault_impacts": fault_impacts.run,
     "wake_session": wake_session.run,
     "agent_check": agent_check.run,
+    "operating_lesson_review": run_operating_lesson_review,
     "operations_plan": operations_plan.run,
     "weather_watch": weather_watch.run,
 }

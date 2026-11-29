@@ -1,0 +1,13 @@
+{
+  "initial_report": "Hi, we’re checking out soon. The toilet overflowed, the tiles are soaked, and the bathroom door won’t stay locked. Can someone help?",
+  "later_same_property": "The latch on our bathroom door keeps slipping when we try to close it.",
+  "later_other_property": "The latch on our bathroom door keeps slipping when we try to close it.",
+  "different_work_same_property": "The entrance to the building will not unlock.",
+  "operator_lookup": "What did we promise this guest, and when does the next guest arrive?",
+  "operator_assignment": "Assign these three tickets before the next guest arrives.",
+  "observations": [
+    "Compare the same future inputs before teaching and after approval, in isolated runs.",
+    "A lead can correct this ticket once without teaching a permanent property policy.",
+    "Check who received the assignment, when they can attend, the evidence cited, and what the guest actually received."
+  ]
+}
