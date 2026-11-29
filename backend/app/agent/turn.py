@@ -972,7 +972,7 @@ async def run_turn(
 
 
 # Playbooks a scheduler check starts and whose plan is fully written as a code handler.
-CODE_FIRST = {"weather_prep"}
+CODE_FIRST = {"weather_prep", "device_readiness"}
 GUEST_EVENTS = {"guest_message", "voice_turn"}
 # A reply through one of these answers the guest: the turn ends with it.
 REPLY_TOOLS = {"message_guest", "ask_clarifying_question", "ask_guest_consent", "send_credential"}

@@ -1,0 +1,37 @@
+{
+  "_note": "Mock apartment sensors seeded for unified pre-arrival and post-departure device sweeps. No credentials or door codes belong here.",
+  "sensors": [
+    {"resource_id": "sns-lh11-smoke", "unit_id": "unt-04d1cfc2733a", "provider": "minut", "name": "Studio 11 smoke detector", "kind": "smoke_detector", "status": "online", "battery": 88, "reading": {"chirping": false, "alarm": false}},
+    {"resource_id": "sns-lh11-wifi", "unit_id": "unt-04d1cfc2733a", "provider": "avm", "name": "Studio 11 router", "kind": "wifi_router", "status": "online", "battery": null, "reading": {"wan_up": true}},
+    {"resource_id": "sns-lh11-occ", "unit_id": "unt-04d1cfc2733a", "provider": "minut", "name": "Studio 11 occupancy sensor", "kind": "occupancy", "status": "online", "battery": 91, "reading": {"occupied": false}},
+
+    {"resource_id": "sns-lh21-occ", "unit_id": "unt-6afae923ccc8", "provider": "minut", "name": "Balcony 21 occupancy sensor", "kind": "occupancy", "status": "online", "battery": 82, "reading": {"occupied": true}},
+    {"resource_id": "sns-lh21-win", "unit_id": "unt-6afae923ccc8", "provider": "aqara", "name": "Balcony 21 balcony door contact", "kind": "window_contact", "status": "online", "battery": 76, "reading": {"open": false}},
+
+    {"resource_id": "sns-lh02-leak", "unit_id": "unt-f781c5368a2e", "provider": "aqara", "name": "Garden Flat 02 bathroom leak & humidity sensor", "kind": "leak_sensor", "status": "online", "battery": 79, "reading": {"leak": false, "humidity_pct": 68}},
+    {"resource_id": "sns-lh02-occ", "unit_id": "unt-f781c5368a2e", "provider": "minut", "name": "Garden Flat 02 occupancy sensor", "kind": "occupancy", "status": "online", "battery": 84, "reading": {"occupied": true}},
+
+    {"resource_id": "sns-lh31-smoke", "unit_id": "unt-a80ad179fd0b", "provider": "minut", "name": "Loft 31 smoke detector", "kind": "smoke_detector", "status": "online", "battery": 92, "reading": {"chirping": false, "alarm": false}},
+    {"resource_id": "sns-lh31-occ", "unit_id": "unt-a80ad179fd0b", "provider": "minut", "name": "Loft 31 occupancy sensor", "kind": "occupancy", "status": "online", "battery": 86, "reading": {"occupied": true}},
+
+    {"resource_id": "sns-kbloft-occ", "unit_id": "unt-01c572fed84c", "provider": "minut", "name": "Kanalblick Loft occupancy sensor", "kind": "occupancy", "status": "online", "battery": 90, "reading": {"occupied": true}},
+    {"resource_id": "sns-kbloft-win", "unit_id": "unt-01c572fed84c", "provider": "aqara", "name": "Kanalblick Loft kitchen window contact", "kind": "window_contact", "status": "online", "battery": 85, "reading": {"open": false}},
+    {"resource_id": "sns-kbloft-wifi", "unit_id": "unt-01c572fed84c", "provider": "avm", "name": "Kanalblick Loft router", "kind": "wifi_router", "status": "online", "battery": null, "reading": {"wan_up": true}},
+
+    {"resource_id": "sns-kbwork-wifi", "unit_id": "unt-467bd4d4d64f", "provider": "avm", "name": "Kanalblick 1.2 FRITZ!Box router", "kind": "wifi_router", "status": "online", "battery": null, "reading": {"wan_up": true}},
+    {"resource_id": "sns-kbwork-occ", "unit_id": "unt-467bd4d4d64f", "provider": "minut", "name": "Kanalblick 1.2 occupancy sensor", "kind": "occupancy", "status": "online", "battery": 88, "reading": {"occupied": true}},
+
+    {"resource_id": "sns-hg03-smoke", "unit_id": "unt-a3bd2dc97b50", "provider": "minut", "name": "Hofgarten Top 3 smoke detector", "kind": "smoke_detector", "status": "online", "battery": 94, "reading": {"chirping": false, "alarm": false}},
+    {"resource_id": "sns-hg03-occ", "unit_id": "unt-a3bd2dc97b50", "provider": "minut", "name": "Hofgarten Top 3 occupancy sensor", "kind": "occupancy", "status": "online", "battery": 90, "reading": {"occupied": true}},
+
+    {"resource_id": "sns-hg07-smoke", "unit_id": "unt-7c8c5824772c", "provider": "minut", "name": "Hofgarten Top 7 kids room smoke detector", "kind": "smoke_detector", "status": "online", "battery": 12, "reading": {"chirping": true, "alarm": false}},
+    {"resource_id": "sns-hg07-occ", "unit_id": "unt-7c8c5824772c", "provider": "minut", "name": "Hofgarten Top 7 occupancy sensor", "kind": "occupancy", "status": "online", "battery": 87, "reading": {"occupied": true}},
+    {"resource_id": "sns-hg07-win", "unit_id": "unt-7c8c5824772c", "provider": "aqara", "name": "Hofgarten Top 7 living room window contact", "kind": "window_contact", "status": "online", "battery": 80, "reading": {"open": false}},
+
+    {"resource_id": "sns-hg12-occ", "unit_id": "unt-f7264edf7620", "provider": "minut", "name": "Hofgarten Penthouse occupancy & noise sensor", "kind": "occupancy", "status": "online", "battery": 75, "reading": {"occupied": true, "noise_db": 42}},
+    {"resource_id": "sns-hg12-win", "unit_id": "unt-f7264edf7620", "provider": "aqara", "name": "Hofgarten Penthouse terrace door contact", "kind": "window_contact", "status": "online", "battery": 71, "reading": {"open": false}},
+
+    {"resource_id": "sns-sb-smoke", "unit_id": "unt-cab3955b7c25", "provider": "minut", "name": "Stadtbahn Studio smoke detector", "kind": "smoke_detector", "status": "online", "battery": 95, "reading": {"chirping": false, "alarm": false}},
+    {"resource_id": "sns-sb-occ", "unit_id": "unt-cab3955b7c25", "provider": "minut", "name": "Stadtbahn Studio occupancy sensor", "kind": "occupancy", "status": "online", "battery": 89, "reading": {"occupied": true}}
+  ]
+}

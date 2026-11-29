@@ -528,3 +528,29 @@ Open `/demo?mode=six-milestones`. The guest and field worker each have a phone. 
 - For the mixed repair, select Sarah Whitfield at Lindenhof Balcony 21. The report opens a plumbing estimate and a separate lock ticket. It also updates the existing departure clean. The technician enters the quote and the owner approves it in the portal. The lead can then select all three tickets in the private inbox. The scheduler checks the approved vendor and the actual next arrival. A clean can receive a slot after the repair. Its worker still needs the repair completion before starting it.
 - For learning, open the lock ticket in the planner and choose whether the correction applies once or to the property. Have the receiving team accept it and record the completed work. Run the review and inspect the evidence. After approval, use Camille Moreau for a new report at the same property and Henrik Lund for the other-property control. The [operating lesson guide](operating-lessons.md) describes the checks and their limits.
 - For a back-to-back turnover, open `/demo?mode=peak-season` and select Kanalblick Loft. The 28 November pack has Tobias checking out at 11:00 and Carlos arriving at 15:00 Berlin time. The planner reserves time for both a clean and a dependent arrival check.
+
+## 18. Stay lifecycle & declarative device readiness
+
+Pre-arrival and post-departure device checks run through a **single generic Stay Lifecycle Watcher** (`stay_lifecycle`, every 15 minutes) paired with **declarative playbook triggers** (`PlaybookBody.triggers`) so adding future before/after workflows requires only a playbook JSON rather than new scheduler/routing plumbing.
+
+```mermaid
+flowchart LR
+  TRIG["15m tick OR stay time change\n(early check-in, late check-out,\nguest checkout, arrival)"] --> WATCH["Stay Lifecycle Watcher\neffective_checkin_at /\neffective_checkout_at"]
+  WATCH --> GUARD{"Post-departure &\nflat still occupied?"}
+  GUARD -- "≤ 30 min" --> DEF["Defer to next tick"]
+  GUARD -- "> 30 min" --> OVR["Emit live overstay finding\n→ Guest Comm"]
+  GUARD -- "no (or pre-arrival)" --> SUB["Match active playbooks\nwith matching triggers"]
+  SUB --> CHK["Run check_tool in code\n(get_unit_devices: locks +\nclimate + unit_sensors)"]
+  CHK -- "ok = true" --> NOOP["No finding (0 LLM calls)"]
+  CHK -- "issues found" --> FND["Deduped finding → live/bg queue\n→ device_readiness playbook\n→ Ontology + Gate → proper owner"]
+```
+
+| Piece | Where | Notes |
+| --- | --- | --- |
+| Sensors & timestamps | `unit_sensors`, `reservations.{approved,actual}_{checkin,checkout}_at` | Migration `0012_stay_lifecycle_and_sensors`, seeded from `config/sensors.seed.json` |
+| Unified sweep & tool | `app/devices/sweep.py`, `app/tools/devices.py` (`get_unit_devices`) | Aggregates `locks`, `climate_devices`, `unit_sensors` and resolves ownership via `ontology.ground.system_owner` |
+| Stay Lifecycle Watcher | `app/stays/lifecycle.py`, `app/scheduler/handlers/stay_lifecycle.py` | Single watcher + `record_stay_time_change()` for instant reaction on early check-in, late check-out, or actual checkout |
+| Declarative triggers | `PlaybookTrigger` in `app/playbooks/schema.py`, `app/playbooks/seed/device_readiness.json` | Subscribes to `stay.before_arrival` (4h lead) and `stay.after_departure` (15m delay / instant on checkout) |
+| API & tools | `app/api/devices.py`, `POST /api/v1/guest/checkout`, `update_stay_times` tool | Inspect devices, patch sensor telemetry, or record early check-in / late check-out / checkout live |
+
+See [stay lifecycle & device tests](../tests/test_stay_lifecycle_devices.py).

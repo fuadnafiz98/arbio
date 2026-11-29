@@ -18,6 +18,7 @@ SEED = [
     ("operating_lesson_review", "operating_lesson_review", "cron", "0 2 * * *"),
     ("operations_plan", "operations_plan", "interval", "1h"),
     ("weather_watch", "weather_watch", "interval", "3h"),
+    ("stay_lifecycle", "stay_lifecycle", "interval", "15m"),
 ]
 
 

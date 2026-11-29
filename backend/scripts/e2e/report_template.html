@@ -1,0 +1,380 @@
+<title>Arbio Decision Trees</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: summary strip on top, flow rail on the left, the selected flow's decision tree
+   in the middle with a detail drawer on the right. Overview is its own view (#overview). */
+:root {
+  --bg: #eef1f5; --panel: #fbfcfd; --panel-2: #f3f5f9; --line: #d5dbe5; --fg: #172033; --muted: #5b667a;
+  --accent: #2346c8; --accent-soft: #e2e8fb;
+  --ok: #1d7a4c; --ok-soft: #dcf1e6; --warn: #a25e00; --warn-soft: #fbecd2; --bad: #b42335; --bad-soft: #f8dde1;
+  --k-model: #6c3fc2; --k-rule: #0f7c80; --k-gap: #b06a00; --k-read: #8a94a6; --k-write: #2346c8;
+  --k-reply: #11806a; --k-staff: #8a3ab9; --k-fault: #a4522a; --k-nofit: #c2410c; --k-bg: #9aa3b5;
+  --font-ui: "Instrument Sans", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --r: 8px;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0f141d; --panel: #161d29; --panel-2: #1c2433; --line: #2b3546; --fg: #e5e9f1; --muted: #98a3b8;
+    --accent: #8aa6ff; --accent-soft: #1f2b4d;
+    --ok: #57c891; --ok-soft: #173326; --warn: #f0b35a; --warn-soft: #3a2b12; --bad: #ff7b8b; --bad-soft: #3d1a20;
+    --k-model: #b69cff; --k-rule: #4fd1c5; --k-gap: #f0b35a; --k-read: #7d889c; --k-write: #8aa6ff;
+    --k-reply: #4fd1a5; --k-staff: #d39cf5; --k-fault: #f0a37a; --k-nofit: #ff8a4c; --k-bg: #5d687c;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0f141d; --panel: #161d29; --panel-2: #1c2433; --line: #2b3546; --fg: #e5e9f1; --muted: #98a3b8;
+  --accent: #8aa6ff; --accent-soft: #1f2b4d;
+  --ok: #57c891; --ok-soft: #173326; --warn: #f0b35a; --warn-soft: #3a2b12; --bad: #ff7b8b; --bad-soft: #3d1a20;
+  --k-model: #b69cff; --k-rule: #4fd1c5; --k-gap: #f0b35a; --k-read: #7d889c; --k-write: #8aa6ff;
+  --k-reply: #4fd1a5; --k-staff: #d39cf5; --k-fault: #f0a37a; --k-nofit: #ff8a4c; --k-bg: #5d687c;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--fg); font: 14px/1.45 var(--font-ui); }
+.wrap { padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 18px 40px; max-width: 1680px; margin: 0 auto; display: grid; gap: 16px; }
+h1, h2, h3 { margin: 0; text-wrap: balance; }
+h1 { font-size: 1.45rem; font-weight: 700; letter-spacing: -0.01em; }
+h2 { font-size: 1.12rem; font-weight: 650; }
+h3 { font-size: .8rem; font-weight: 600; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); }
+.mono, code { font-family: var(--font-mono); font-size: .82em; }
+.muted { color: var(--muted); }
+button { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* header */
+.top { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px 24px; }
+.top .sub { color: var(--muted); max-width: 70ch; }
+.kpis { display: flex; flex-wrap: wrap; gap: 8px; }
+.kpi { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 6px 12px; min-width: 92px; }
+.kpi b { display: block; font: 600 1.25rem/1.2 var(--font-mono); font-variant-numeric: tabular-nums; }
+.kpi span { font-size: .72rem; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+.kpi.bad b { color: var(--bad); } .kpi.warn b { color: var(--warn); } .kpi.ok b { color: var(--ok); }
+.live { display: inline-flex; align-items: center; gap: 6px; font-size: .78rem; color: var(--warn); background: var(--warn-soft); border-radius: 99px; padding: 2px 10px; }
+.live::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.views { display: flex; gap: 6px; }
+.views a { text-decoration: none; color: var(--muted); padding: 6px 12px; border-radius: 99px; border: 1px solid transparent; font-weight: 550; }
+.views a.on { color: var(--accent); background: var(--accent-soft); }
+
+/* main grid */
+.main { display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: 16px; align-items: start; }
+.rail { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 8px; position: sticky; top: calc(env(safe-area-inset-top, 0px) + 8px); max-height: calc(100vh - 24px); overflow: auto; }
+.rail .grp { font-size: .7rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); padding: 10px 8px 4px; }
+.fl { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; gap: 8px; align-items: center; width: 100%; text-align: left; background: none; border: 0; padding: 6px 8px; border-radius: 6px; cursor: pointer; }
+.fl:hover { background: var(--panel-2); }
+.fl.on { background: var(--accent-soft); }
+.fl .id { font: 500 .78rem var(--font-mono); color: var(--muted); }
+.fl .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pill { font: 600 .68rem/1 var(--font-ui); text-transform: uppercase; letter-spacing: .06em; padding: 4px 7px; border-radius: 99px; white-space: nowrap; }
+.pill.pass { color: var(--ok); background: var(--ok-soft); }
+.pill.warn { color: var(--warn); background: var(--warn-soft); }
+.pill.fail { color: var(--bad); background: var(--bad-soft); }
+.pill.running { color: var(--muted); background: var(--panel-2); }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); min-width: 0; }
+.flowhead { padding: 16px 18px; display: grid; gap: 8px; border-bottom: 1px solid var(--line); }
+.flowhead .meta { display: flex; flex-wrap: wrap; gap: 6px 14px; color: var(--muted); font-size: .85rem; }
+.story { max-width: 95ch; }
+.tabs { display: flex; gap: 2px; padding: 0 12px; border-bottom: 1px solid var(--line); overflow-x: auto; }
+.tabs button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 10px 12px; cursor: pointer; color: var(--muted); font-weight: 550; white-space: nowrap; }
+.tabs button.on { color: var(--fg); border-bottom-color: var(--accent); }
+.tabs .n { font: 500 .72rem var(--font-mono); color: var(--muted); margin-left: 4px; }
+.tabbody { padding: 14px 16px 18px; min-width: 0; }
+
+/* tree */
+.treebar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-bottom: 10px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: .76rem; color: var(--muted); }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+.ctl { display: flex; gap: 6px; flex-wrap: wrap; }
+.ctl button, .ctl label { background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; font-size: .8rem; display: inline-flex; gap: 6px; align-items: center; }
+.treegrid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 12px; align-items: start; }
+.treebox { overflow: auto; border: 1px solid var(--line); border-radius: var(--r); background: var(--panel-2); max-height: 78vh; }
+.treebox svg { display: block; }
+.node rect { stroke-width: 1.2; }
+.node text { font: 500 12px var(--font-ui); fill: var(--fg); }
+.node text.s { font: 400 10.5px var(--font-mono); fill: var(--muted); }
+.node { cursor: pointer; }
+.node.sel rect { stroke-width: 2.6; }
+.link { fill: none; stroke: var(--line); stroke-width: 1.4; }
+.drawer { border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); padding: 12px 14px; position: sticky; top: 8px; max-height: 78vh; overflow: auto; min-width: 0; display: grid; gap: 10px; align-content: start; }
+.drawer .k { font-size: .7rem; color: var(--muted); text-transform: uppercase; letter-spacing: .07em; }
+.drawer pre { white-space: pre-wrap; word-break: break-word; background: var(--panel-2); border-radius: 6px; padding: 8px; margin: 0; font: 11.5px/1.45 var(--font-mono); max-height: 320px; overflow: auto; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { font: 500 .74rem var(--font-mono); background: var(--panel-2); border: 1px solid var(--line); border-radius: 99px; padding: 2px 8px; }
+.chip.ok { color: var(--ok); border-color: currentColor; } .chip.warn { color: var(--warn); border-color: currentColor; } .chip.bad { color: var(--bad); border-color: currentColor; }
+
+/* checks / calls / convo */
+.checks { display: grid; gap: 6px; }
+.check { display: grid; grid-template-columns: 22px 62px minmax(0, 1fr); gap: 10px; align-items: start; padding: 8px 10px; border-radius: 6px; background: var(--panel-2); }
+.check .ic { font-weight: 700; }
+.check.ok .ic { color: var(--ok); } .check.no.must .ic { color: var(--bad); } .check.no.should .ic { color: var(--warn); }
+.check .lv { font: 600 .68rem var(--font-ui); text-transform: uppercase; letter-spacing: .06em; color: var(--muted); padding-top: 2px; }
+.check .got { font: 11px var(--font-mono); color: var(--muted); word-break: break-word; }
+.calls { width: 100%; border-collapse: collapse; font-size: .82rem; }
+.calls td, .calls th { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.calls th { font-size: .7rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 600; }
+.calls td.num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; text-align: right; }
+.calls .s2 { color: var(--ok); } .calls .s4 { color: var(--warn); } .calls .s5, .calls .s0 { color: var(--bad); }
+.scroll { overflow-x: auto; }
+.convo { display: grid; gap: 8px; max-width: 900px; }
+.msg { max-width: min(78%, 640px); padding: 8px 12px; border-radius: 12px; background: var(--panel-2); border: 1px solid var(--line); }
+.msg.out { justify-self: end; background: var(--accent-soft); border-color: transparent; }
+.msg.out.agent { background: color-mix(in srgb, var(--k-reply) 14%, var(--panel)); }
+.msg.out.staff { background: color-mix(in srgb, var(--k-staff) 14%, var(--panel)); }
+.msg .h { font-size: .72rem; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; }
+.msg .b { white-space: pre-wrap; word-break: break-word; }
+.msg.old { opacity: .55; }
+.notes { margin: 0; padding-left: 18px; color: var(--muted); }
+
+/* overview */
+.ov { display: grid; gap: 16px; }
+.ovgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 14px 16px; display: grid; gap: 10px; min-width: 0; align-content: start; }
+.matrix { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; }
+.mcell { display: grid; gap: 6px; text-align: left; background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; cursor: pointer; }
+.mcell:hover { border-color: var(--accent); }
+.mcell .r1 { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+.bar { display: flex; height: 6px; border-radius: 3px; overflow: hidden; background: var(--line); }
+.bar i { display: block; }
+.bars { display: grid; gap: 6px; }
+.brow { display: grid; grid-template-columns: minmax(0, 150px) minmax(0, 1fr) 40px; gap: 8px; align-items: center; font-size: .82rem; }
+.brow .lb { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.brow .tr { height: 12px; background: var(--panel-2); border-radius: 3px; overflow: hidden; }
+.brow .tr i { display: block; height: 100%; border-radius: 3px; }
+.brow .v { font: 500 .78rem var(--font-mono); text-align: right; font-variant-numeric: tabular-nums; }
+.find { display: grid; gap: 4px; padding: 10px 12px; border-left: 3px solid var(--bad); background: var(--panel-2); border-radius: 0 6px 6px 0; }
+.find.warn { border-left-color: var(--warn); } .find.info { border-left-color: var(--accent); }
+.find p { margin: 0; }
+.empty { color: var(--muted); padding: 24px; text-align: center; }
+
+@media (max-width: 1100px) { .treegrid { grid-template-columns: minmax(0, 1fr); } .drawer { position: static; max-height: none; } }
+@media (max-width: 820px) {
+  .main { grid-template-columns: minmax(0, 1fr); }
+  .rail { position: static; max-height: 230px; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+
+<div class="wrap">
+  <header class="top">
+    <div style="display:grid;gap:6px;min-width:0">
+      <h1>Arbio decision engine · E2E run</h1>
+      <div class="sub" id="sub">Loading run data…</div>
+    </div>
+    <nav class="views" aria-label="Views">
+      <a href="#overview" id="v-ov">Overview</a>
+      <a href="#F01" id="v-fl">Flows</a>
+    </nav>
+  </header>
+  <div class="kpis" id="kpis"></div>
+  <section id="overview" class="ov" hidden></section>
+  <section id="flows" class="main" hidden>
+    <nav class="rail" id="rail" aria-label="Flows"></nav>
+    <article class="panel" id="flow"></article>
+  </section>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js" integrity="sha384-su5kReKyYlIFrI62mbQRKXHzFobMa7BHp1cK6julLPbnYcCW9NIZKJiTODjLPeDh" crossorigin="anonymous"></script>
+<script>
+const EMBED = /*__E2E_DATA__*/null;
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const hhmm = iso => { if (!iso) return "—"; const d = new Date(iso); return isNaN(d) ? String(iso).slice(11, 16) : d.toLocaleTimeString("de-DE", { timeZone: "Europe/Berlin", hour: "2-digit", minute: "2-digit" }); };
+const KIND = {
+  flow: ["--fg", "Flow"], case: ["--fg", "Case"], fault: ["--k-fault", "Fault session"],
+  turn: ["--accent", "Turn (event)"], gap: ["--k-gap", "Rule gap"], rule: ["--k-rule", "Rules fired"],
+  model: ["--k-model", "Model call"], nofit: ["--k-nofit", "Playbook does not fit → open lane"],
+  read: ["--k-read", "Read tool"], tool: ["--k-write", "Tool"], write: ["--k-write", "Changing tool"],
+  "gate-done": ["--ok", "Gate: done"], "gate-pending": ["--warn", "Gate: waits for a person"], "gate-refused": ["--bad", "Gate: refused"],
+  reply: ["--k-reply", "Reply to guest"], staffmsg: ["--k-staff", "Staff message"], note: ["--k-read", "Note"],
+};
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+let DATA = null, CUR = null, TAB = "tree", HIDE_READS = true;
+try { HIDE_READS = localStorage.getItem("e2e.hideReads") !== "0"; } catch (e) {}
+
+async function boot() {
+  DATA = EMBED;
+  if (!DATA) {
+    try { DATA = await (await fetch("data.json", { cache: "no-store" })).json(); }
+    catch (e) { $("#sub").textContent = "Could not load data.json next to this page. Run build_report.py on a run folder first."; return; }
+  }
+  header(); rail(); overview();
+  window.addEventListener("hashchange", route); route();
+}
+
+function header() {
+  const r = DATA.run, t = r.totals;
+  const running = !r.complete ? `<span class="live">run in progress · ${t.flows}/${r.flows_planned} flows</span> ` : "";
+  $("#sub").innerHTML = `${running}${t.flows} user flows replayed through the live API on a freshly seeded database. Simulated clock Sat 28 Nov 2026, 10:00 → ${esc(hhmm(r.sim_now))}. Each flow shows the engine's decision path: event → route → lane → tools → gate → reply.`;
+  const st = t.by_status || {};
+  const k = (v, l, c = "") => `<div class="kpi ${c}"><b>${v ?? 0}</b><span>${l}</span></div>`;
+  $("#kpis").innerHTML = k(st.pass, "flows pass", "ok") + k(st.warn, "flows warn", "warn") + k(st.fail, "flows fail", "bad")
+    + k(t.checks, "checks") + k(t.must_fail, "must failed", t.must_fail ? "bad" : "") + k(t.should_warn, "should missed", t.should_warn ? "warn" : "")
+    + k(r.events.total, "engine events") + k((r.events.stuck || []).length, "stuck / failed", (r.events.stuck || []).length ? "bad" : "");
+}
+
+function rail() {
+  const groups = {};
+  DATA.flows.forEach(f => (groups[f.layer.split(" · ")[0]] ??= []).push(f));
+  const names = { L1: "Layer 1 · solve without a person", L2: "Layer 2 · help the person", L3: "Layer 3 · tickets behind it" };
+  $("#rail").innerHTML = Object.keys(groups).sort().map(g =>
+    `<div class="grp">${esc(names[g] || g)}</div>` + groups[g].map(f =>
+      `<button class="fl" data-id="${f.id}" type="button"><span class="id">${f.id}</span><span class="t" title="${esc(f.title)}">${esc(f.title)}</span><span class="pill ${f.status}">${f.status}</span></button>`).join("")
+  ).join("");
+  $("#rail").addEventListener("click", e => { const b = e.target.closest(".fl"); if (b) location.hash = b.dataset.id; });
+}
+
+function route() {
+  const h = location.hash.slice(1);
+  const f = DATA.flows.find(x => x.id === h);
+  const ov = !f;
+  $("#overview").hidden = !ov; $("#flows").hidden = ov;
+  $("#v-ov").classList.toggle("on", ov); $("#v-fl").classList.toggle("on", !ov);
+  $("#v-fl").href = "#" + (CUR?.id || DATA.flows[0]?.id || "");
+  if (f) { CUR = f; document.querySelectorAll(".fl").forEach(b => b.classList.toggle("on", b.dataset.id === f.id)); showFlow(); }
+}
+
+/* ------------------------------------------------------------ overview */
+function bars(obj, colorVar, limit = 12) {
+  const rows = Object.entries(obj).sort((a, b) => b[1] - a[1]).slice(0, limit);
+  const max = Math.max(1, ...rows.map(r => r[1]));
+  return `<div class="bars">${rows.map(([k, v]) => `<div class="brow"><span class="lb" title="${esc(k)}">${esc(k)}</span><span class="tr"><i style="width:${(v / max * 100).toFixed(1)}%;background:var(${typeof colorVar === "function" ? colorVar(k) : colorVar})"></i></span><span class="v">${v}</span></div>`).join("") || '<div class="muted">nothing recorded yet</div>'}</div>`;
+}
+function pick(prefix) { const o = {}; for (const [k, v] of Object.entries(DATA.stats || {})) if (k.startsWith(prefix)) o[k.slice(prefix.length)] = v; return o; }
+function overview() {
+  const r = DATA.run;
+  const failing = DATA.flows.flatMap(f => f.checks.filter(c => !c.ok && c.level === "must").map(c => ({ f, c })));
+  const laneColor = k => ({ rule: "--k-rule", constrained: "--k-model", open: "--k-nofit" }[k] || "--k-read");
+  const verdictColor = k => ({ done: "--ok", read: "--k-read", pending_approval: "--warn", refused: "--bad" }[k] || "--k-read");
+  const notes = (r.notes || []).map(n => `<div class="find ${n.severity || "bad"}"><b>${esc(n.title)}</b><p class="muted">${esc(n.body)}</p>${n.evidence ? `<p class="mono muted">${esc(n.evidence)}</p>` : ""}</div>`).join("");
+  const stuck = (r.events.stuck || []).map(e => `<div class="find warn"><b>event #${e.id} ${esc(e.kind)} stuck in ${esc(e.status || "processing/failed")}</b><p class="muted">${esc(e.text)} · cases ${esc((e.case_ids || []).join(", "))}</p></div>`).join("");
+  $("#overview").innerHTML = `
+    <div class="card"><h3>Flows</h3><div class="matrix">${DATA.flows.map(f => {
+      const c = f.counts, tot = Math.max(1, c.total);
+      return `<button class="mcell" type="button" data-id="${f.id}"><span class="r1"><span><span class="mono muted">${f.id}</span> ${esc(f.title)}</span><span class="pill ${f.status}">${f.status}</span></span>
+        <span class="bar" title="${c.passed} passed, ${c.should_warn} should missed, ${c.must_fail} must failed"><i style="width:${c.passed / tot * 100}%;background:var(--ok)"></i><i style="width:${c.should_warn / tot * 100}%;background:var(--warn)"></i><i style="width:${c.must_fail / tot * 100}%;background:var(--bad)"></i></span>
+        <span class="muted" style="font-size:.75rem">${esc(f.layer)} · ${c.passed}/${c.total} checks · ${(f.case_summaries || []).length} case(s)</span></button>`; }).join("")}</div></div>
+    <div class="ovgrid">
+      <div class="card"><h3>Which lane decided each turn</h3>${bars(pick("turnlane:"), laneColor)}<p class="muted" style="margin:0;font-size:.8rem">Rule = code acted on a learned rule. Constrained = no rule matched, the model chose among the step's tools. Open = the model said the playbook does not fit; every change then needs a person.</p></div>
+      <div class="card"><h3>Gate verdicts on tool calls</h3>${bars(pick("verdict:"), verdictColor)}<h3 style="margin-top:6px">Permission level of changes</h3>${bars(pick("level:"), k => ({ allow: "--ok", notify: "--k-rule", ask: "--warn", deny: "--bad" }[k] || "--k-read"))}</div>
+      <div class="card"><h3>Tools the engine called</h3>${bars(pick("tool:"), "--k-write", 14)}</div>
+      <div class="card"><h3>Events that started a turn</h3>${bars(pick("event:"), "--accent")}<h3 style="margin-top:6px">Models</h3>${bars(pick("model:"), "--k-model")}<p class="muted" style="margin:0;font-size:.8rem">Rule gaps logged: ${DATA.stats["rule_gap"] || 0}. Replies sent by the agent: ${DATA.stats["reply:agent"] || 0}, by staff: ${DATA.stats["reply:staff"] || 0}.</p></div>
+    </div>
+    <div class="card"><h3>What the run found in the backend</h3>${notes || ""}${stuck}${failing.length ? failing.map(({ f, c }) => `<div class="find"><b><a href="#${f.id}">${f.id}</a> · ${esc(c.name)}</b><p class="mono muted">got ${esc(c.got || "nothing")}</p></div>`).join("") : '<div class="find info"><b>No must-level check failed.</b></div>'}</div>
+    <div class="card"><h3>World events the replay withheld</h3><p class="muted" style="margin:0">"If …" events in the pack only happen when their condition holds. A withheld lock-out or bad review means the engine prevented it.</p><div class="chips">${(r.withheld || []).map(w => `<span class="chip" title="${esc(w.reason)}">${esc(w.key)} · ${esc(w.reason)}</span>`).join("") || '<span class="muted">none yet</span>'}</div></div>`;
+  $("#overview").addEventListener("click", e => { const b = e.target.closest(".mcell"); if (b) location.hash = b.dataset.id; });
+}
+
+/* ------------------------------------------------------------ one flow */
+function showFlow() {
+  const f = CUR;
+  const cases = (f.case_summaries || []).map(c => `<span>case #${c.id} · ${esc(c.guest)} · ${esc(c.unit || "")} · <b>${esc(c.mode)}</b> mode · ${esc(c.priority)} · band ${c.band}</span>`).join("");
+  $("#flow").innerHTML = `
+    <div class="flowhead">
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span class="pill ${f.status}">${f.status}</span><h2>${f.id} · ${esc(f.title)}</h2></div>
+      <div class="meta"><span>${esc(f.layer)}</span><span>sim ${hhmm(f.sim_from)} → ${hhmm(f.sim_to)}</span><span>${f.counts.passed}/${f.counts.total} checks passed</span>${cases}</div>
+      <p class="story" style="margin:0">${esc(f.story)}</p>
+      ${f.notes.length ? `<ul class="notes">${f.notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
+    </div>
+    <div class="tabs" role="tablist">
+      ${[["tree", "Decision tree"], ["checks", "Checks", f.checks.length], ["convo", "Conversation", (f.conversation || []).filter(m => m.in_window).length], ["tickets", "Tickets", (f.case_summaries || []).reduce((a, c) => a + c.tickets.length, 0)], ["calls", "API calls", f.http.length]]
+        .map(([k, l, n]) => `<button role="tab" data-tab="${k}" class="${TAB === k ? "on" : ""}" type="button">${l}${n != null ? `<span class="n">${n}</span>` : ""}</button>`).join("")}
+    </div>
+    <div class="tabbody" id="tabbody"></div>`;
+  $(".tabs").addEventListener("click", e => { const b = e.target.closest("button[data-tab]"); if (!b) return; TAB = b.dataset.tab; document.querySelectorAll(".tabs button").forEach(x => x.classList.toggle("on", x === b)); tab(); });
+  tab();
+}
+function tab() {
+  const f = CUR, el = $("#tabbody");
+  if (TAB === "tree") return tree(el, f);
+  if (TAB === "checks") el.innerHTML = `<div class="checks">${f.checks.map(c => `<div class="check ${c.ok ? "ok" : "no"} ${c.level}"><span class="ic">${c.ok ? "✓" : c.level === "must" ? "✕" : "!"}</span><span class="lv">${c.level}</span><span><div>${esc(c.name)}</div>${c.ok ? "" : `<div class="got">got: ${esc(c.got || "nothing")}</div>`}</span></div>`).join("") || '<div class="empty">No checks yet.</div>'}</div>`;
+  if (TAB === "convo") {
+    const all = f.conversation || [];
+    const shown = all.filter(m => m.in_window);
+    const earlier = all.length - shown.length;
+    el.innerHTML = `<p class="muted" style="margin:0 0 10px">${shown.length} message(s) during this flow${earlier ? `, ${earlier} earlier one(s) from the pack hidden` : ""}. Green = agent, purple = staff, blue = automatic message.</p><div class="convo">${shown.map(m => `<div class="msg ${m.dir === "out" ? "out" : "in"} ${esc(m.who)}"><div class="h"><b>${esc(m.name || m.who)}</b><span>${esc(m.who)}</span><span>${hhmm(m.at)}</span>${m.status && m.dir === "out" ? `<span>${esc(m.status)}</span>` : ""}${(f.case_summaries || []).length > 1 ? `<span>case #${m.case}</span>` : ""}</div><div class="b">${esc(m.text)}</div></div>`).join("") || '<div class="empty">No messages in this window.</div>'}</div>`;
+  }
+  if (TAB === "tickets") el.innerHTML = (f.case_summaries || []).map(c => `<h3 style="margin:6px 0">case #${c.id} · ${esc(c.guest)}</h3><div class="scroll"><table class="calls"><thead><tr><th>#</th><th>type</th><th>title</th><th>owner</th><th>status</th><th>due / planned</th></tr></thead><tbody>${c.tickets.map(t => `<tr><td class="num">${t.id}</td><td>${esc(t.type)}${t.kind ? ` <span class="muted">${esc(t.kind)}</span>` : ""}</td><td>${esc(t.title)}</td><td>${esc(t.owner_name || t.owner_ref)} <span class="muted">${esc(t.owner_type)}</span></td><td>${esc(t.status)}</td><td class="mono">${hhmm(t.planned_at || t.due_at)}</td></tr>`).join("") || `<tr><td colspan="6" class="muted">no tickets</td></tr>`}</tbody></table></div><div class="chips" style="margin:8px 0 14px">${c.needs.map(n => `<span class="chip">${esc(n.situation_type)} · ${esc(n.status)} · ${esc(n.lane || "")} · ${esc(n.step || "")}</span>`).join("")}</div>`).join("") || '<div class="empty">No case in this flow.</div>';
+  if (TAB === "calls") el.innerHTML = `<div class="scroll"><table class="calls"><thead><tr><th>call</th><th>as</th><th>status</th><th>ms</th></tr></thead><tbody>${f.http.map(h => `<tr><td><div class="mono">${esc(h.method)} ${esc(h.path)}</div>${h.label ? `<div class="muted">${esc(h.label)}</div>` : ""}<details><summary class="muted">response</summary><pre class="mono" style="white-space:pre-wrap;word-break:break-word">${esc(h.response)}</pre></details></td><td class="mono">${esc(h.actor)}</td><td class="num s${String(h.status)[0]}">${h.status}</td><td class="num">${h.ms}</td></tr>`).join("")}</tbody></table></div>`;
+}
+
+/* ------------------------------------------------------------ decision tree */
+function prep(node) {
+  const n = { ...node, children: (node.children || []).map(prep) };
+  if (HIDE_READS && n.kind === "model") {
+    const reads = n.children.filter(c => c.kind === "read");
+    if (reads.length) { n.children = n.children.filter(c => c.kind !== "read"); n._reads = reads.map(r => r.name); n.sub = `${n.sub} · +${reads.length} read${reads.length > 1 ? "s" : ""}`; }
+  }
+  return n;
+}
+function tree(el, f) {
+  const legend = ["turn", "gap", "rule", "model", "nofit", "write", "read", "gate-done", "gate-pending", "gate-refused", "reply", "staffmsg", "fault"]
+    .map(k => `<span><i style="background:var(${KIND[k][0]})"></i>${KIND[k][1]}</span>`).join("");
+  el.innerHTML = `<div class="treebar"><div class="ctl"><button type="button" id="t-exp">Expand all</button><button type="button" id="t-col">Turns only</button><label><input type="checkbox" id="t-reads" ${HIDE_READS ? "checked" : ""}> fold read-only tools</label></div><div class="legend">${legend}</div></div>
+    <div class="treegrid"><div class="treebox" id="treebox"></div><aside class="drawer" id="drawer"><div class="muted">Select a node to see the decision record: lane, rules, gate level, verdict, arguments and what came back.</div></aside></div>`;
+  if (!f.tree || !(f.tree.children || []).length) { $("#treebox").innerHTML = `<div class="empty">No engine activity collected for this flow yet.</div>`; return; }
+  const root = d3.hierarchy(prep(f.tree));
+  root.descendants().forEach(d => { d._kids = d.children; });
+  const ours = d => d.data.kind === "turn" && !d.data.ours;
+  // Default: background turns folded when the flow has many turns.
+  const turns = root.descendants().filter(d => d.data.kind === "turn");
+  if (turns.length > 14) turns.filter(ours).forEach(d => { d.children = null; });
+  draw(root);
+  $("#t-exp").onclick = () => { root.descendants().forEach(d => { if (d._kids) d.children = d._kids; }); draw(root); };
+  $("#t-col").onclick = () => { root.descendants().forEach(d => { if (d.data.kind === "turn") d.children = null; }); draw(root); };
+  $("#t-reads").onchange = e => { HIDE_READS = e.target.checked; try { localStorage.setItem("e2e.hideReads", HIDE_READS ? "1" : "0"); } catch (x) {} tree(el, f); };
+}
+function draw(root) {
+  const box = $("#treebox"), dx = 34, dy = 250, W = 220, H = 28;
+  d3.tree().nodeSize([dx, dy])(root);
+  let x0 = Infinity, x1 = -Infinity, y1 = 0;
+  root.each(d => { x0 = Math.min(x0, d.x); x1 = Math.max(x1, d.x); y1 = Math.max(y1, d.y); });
+  const width = y1 + W + 40, height = x1 - x0 + dx * 2;
+  box.innerHTML = "";
+  const svg = d3.select(box).append("svg").attr("width", width).attr("height", height).attr("viewBox", [-16, x0 - dx, width, height]);
+  svg.append("g").selectAll("path").data(root.links()).join("path").attr("class", "link")
+    .attr("d", d3.linkHorizontal().source(l => [l.source.y + W, l.source.x]).target(l => [l.target.y, l.target.x]));
+  const g = svg.append("g").selectAll("g").data(root.descendants()).join("g")
+    .attr("class", "node").attr("transform", d => `translate(${d.y},${d.x})`).attr("tabindex", 0);
+  const col = d => css((KIND[d.data.kind] || KIND.note)[0]);
+  g.append("rect").attr("x", 0).attr("y", -H / 2).attr("width", W).attr("height", H).attr("rx", 6)
+    .attr("fill", d => d.data.kind === "turn" && !d.data.ours ? css("--panel") : `color-mix(in srgb, ${col(d)} 13%, ${css("--panel")})`)
+    .attr("stroke", d => d.data.kind === "turn" && !d.data.ours ? css("--k-bg") : col(d))
+    .attr("stroke-dasharray", d => d.data.kind === "turn" && !d.data.ours ? "4 3" : null);
+  g.append("rect").attr("x", 0).attr("y", -H / 2).attr("width", 4).attr("height", H).attr("rx", 2).attr("fill", col);
+  const clip = (s, n) => { s = String(s ?? ""); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
+  g.append("text").attr("x", 10).attr("y", -2).text(d => (d.data.kind === "turn" ? hhmm(d.data.at) + " · " : "") + clip(d.data.name, d.data.kind === "turn" ? 26 : 32));
+  g.append("text").attr("class", "s").attr("x", 10).attr("y", 10).text(d => clip(d.data.kind === "turn" ? `${d.data.sub} · ${(d.data.lanes || []).join("+")} lane${d.data.ours ? " · this flow" : ""}` : d.data.sub, 38));
+  g.filter(d => d._kids && d._kids.length).append("text").attr("class", "s tg").attr("x", W - 22).attr("y", 4).text(d => d.children ? "−" : "+" + d._kids.length);
+  // Click selects (and opens a folded node); the ± glyph, double-click or Enter toggles.
+  const pickNode = (ev, d) => {
+    svg.selectAll(".node").classed("sel", x => x === d);
+    detail(d.data);
+    const toggle = ev.type === "dblclick" || ev.key === "Enter" || ev.target?.classList?.contains("tg") || (d._kids && !d.children);
+    if (toggle && d._kids) { d.children = d.children ? null : d._kids; draw(root); }
+  };
+  g.on("click", pickNode).on("dblclick", pickNode).on("keydown", (ev, d) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); pickNode({ ...ev, key: "Enter" }, d); } });
+}
+function kv(obj) { return `<pre>${esc(JSON.stringify(obj, null, 2))}</pre>`; }
+function detail(n) {
+  const d = n.detail || {}, dec = d.decision;
+  let h = `<div><div class="k">${esc((KIND[n.kind] || KIND.note)[1])}</div><b>${esc(n.name)}</b>${n.sub ? `<div class="muted mono" style="font-size:.75rem;word-break:break-word">${esc(n.sub)}</div>` : ""}</div>`;
+  if (n.kind === "turn") h += `<div class="chips"><span class="chip">${esc(n.event_kind)}</span>${(n.lanes || []).map(l => `<span class="chip ${l === "rule" ? "ok" : l === "open" ? "bad" : "warn"}">${l} lane</span>`).join("")}${n.ours ? '<span class="chip ok">sent by this flow</span>' : '<span class="chip">pack / engine event</span>'}</div><div class="k">Event</div><pre>${esc(d.text)}</pre>`;
+  if (dec) h += `<div class="k">Decision record #${esc(dec.id)}</div><div class="chips">${dec.lane ? `<span class="chip">${esc(dec.lane)} lane</span>` : ""}${dec.level ? `<span class="chip ${dec.level === "allow" ? "ok" : dec.level === "deny" ? "bad" : "warn"}">level ${esc(dec.level)}</span>` : ""}${dec.verdict ? `<span class="chip ${dec.verdict === "done" ? "ok" : dec.verdict === "refused" ? "bad" : "warn"}">${esc(dec.verdict)}</span>` : ""}${(dec.rule_ids || []).length ? `<span class="chip">rules ${esc(dec.rule_ids.join(", "))}</span>` : ""}${dec.situation_type ? `<span class="chip">${esc(dec.situation_type)}</span>` : ""}${dec.snapshot_hash ? `<span class="chip">snapshot ${esc(dec.snapshot_hash)}</span>` : ""}${dec.policy_version ? `<span class="chip">policy ${esc(dec.policy_version)}</span>` : ""}</div>${dec.args ? `<div class="k">Arguments</div>${kv(dec.args)}` : ""}${dec.permission && Object.keys(dec.permission).length ? `<div class="k">Permission port</div>${kv(dec.permission)}` : ""}${(dec.rejected || []).length ? `<div class="k">Rejected</div>${kv(dec.rejected)}` : ""}${dec.result ? `<div class="k">Result</div>${kv(dec.result)}` : ""}`;
+  else if (d.args) h += `<div class="k">Arguments</div>${kv(d.args)}`;
+  if (n._reads) h += `<div class="k">Read-only tools folded</div><div class="chips">${n._reads.map(r => `<span class="chip">${esc(r)}</span>`).join("")}</div>`;
+  if (d.result && !dec) h += `<div class="k">What came back</div>${kv(d.result)}`;
+  if (d.text && n.kind !== "turn") h += `<div class="k">Text</div><pre>${esc(d.text)}</pre>`;
+  if (d.tool_calls) h += `<div class="k">Tool calls chosen</div>${kv(d.tool_calls)}`;
+  if (d.needs) h += `<div class="k">Needs</div>${kv(d.needs)}`;
+  if (d.rank_reasons) h += `<div class="k">Rank reasons</div><div class="chips">${d.rank_reasons.map(r => `<span class="chip">${esc(r)}</span>`).join("")}</div>`;
+  if (d.story) h += `<p style="margin:0">${esc(d.story)}</p>`;
+  if (d.meaning) h += `<p class="muted" style="margin:0">${esc(d.meaning)}</p>`;
+  if (d.impacts) h += `<div class="k">Impacted stays</div>${kv(d.impacts)}`;
+  $("#drawer").innerHTML = h;
+}
+boot();
+</script>

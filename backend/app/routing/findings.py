@@ -242,6 +242,57 @@ async def route_finding(tx: Tx, services: Any, ev: Row, routed: Any) -> None:
         await _case_target(tx, routed, case, need_ids=[n["id"] for n in attached])
         return
 
+    if check == "stay_lifecycle":
+        rid = refs.get("reservation_id")
+        if not rid:
+            routed.unlinked = True
+            return
+        case, _ = await case_service.ensure_case(tx, services, reservation_id=rid)
+        kind = refs.get("kind") or "playbook_trigger"
+        if kind == "overstay":
+            summary = (
+                ev["text"]
+                or f"Possible overstay past check-out ({refs.get('overdue_minutes', 0)} min overdue)"
+            )
+            await attach_needs(
+                tx,
+                services,
+                case,
+                [
+                    NeedDraft(
+                        summary=summary[:200],
+                        situation_type="late_checkout_early_checkin",
+                        flags=["overstay"],
+                    )
+                ],
+                ev,
+            )
+            await _case_target(tx, routed, case, note=summary)
+            return
+        pb_id = refs.get("playbook_id") or refs.get("situation_type") or "device_readiness"
+        phase = refs.get("phase") or "inspect"
+        summary = refs.get("summary") or ev["text"] or f"Stay lifecycle check ({phase})"
+        flags = (
+            ["safety_device"]
+            if any(i.get("severity") == "urgent" for i in (refs.get("issues") or []))
+            else []
+        )
+        await attach_needs(
+            tx,
+            services,
+            case,
+            [
+                NeedDraft(
+                    summary=f"[{phase}] {summary}"[:200],
+                    situation_type=pb_id,
+                    flags=flags,
+                )
+            ],
+            ev,
+        )
+        await _case_target(tx, routed, case, note=summary)
+        return
+
     if check == "promises_due":
         cid = refs.get("case_id")
         case = await tx.get(cases, cid) if cid else None

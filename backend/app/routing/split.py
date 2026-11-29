@@ -102,7 +102,7 @@ LANG_WORDS = {
 
 
 # Found by the scheduler, never started from a guest's words.
-FAULT_ONLY = {"lock_battery_low", "double_booking_move", "weather_prep"}
+FAULT_ONLY = {"lock_battery_low", "double_booking_move", "weather_prep", "device_readiness"}
 
 
 def language_of(text: str, default: str = "en") -> str:
