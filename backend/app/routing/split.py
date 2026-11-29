@@ -173,7 +173,9 @@ def extract_observations(text: str, flags: list[str] | None = None) -> dict[str,
     ):
         obs["guest.says_fixed"] = True
     if re.search(
-        r"speak to (a |someone )?(human|person|agent|manager)|real person|mit einem menschen|mitarbeiter sprechen",
+        r"(speak|talk) (to|with) (a |an |someone |somebody )?(real )?(human|person|agent|manager)|"
+        r"real (person|human)|(talk|speak|chat) (to|with) a (ro)?bot|"
+        r"mit einem menschen|mitarbeiter sprechen",
         low,
     ):
         obs["guest.asks_for_person"] = True
@@ -393,19 +395,23 @@ async def read_message(
         )
 
     situation_map: dict[str, str] = {}
+    titles: dict[str, str] = {}
     for pb in playbooks:
         if pb.id in FAULT_ONLY:
             continue  # found by the scheduler, never started from a guest's words
         for st in pb.effective_situation_types():
             situation_map[st] = pb.id
+            titles[st] = pb.title
 
     images = load_attachment_images(services, attachments)
     prompt = Prompt(
         system=(
             "Read the guest's message once. Return JSON with: language (ISO code), flags from ["
             + ", ".join(FLAGS)
-            + "], needs (each: summary, situation_type from ["
-            + ", ".join(sorted(situation_map))
+            + "], needs (each: summary, situation_type as one of these ids, each given with "
+            "what it covers ["
+            # A bare id invites a forced fit: "planned_change" reads like any change to a booking.
+            + "; ".join(f"{st} = {titles[st]}" for st in sorted(situation_map))
             + "], confidence 0..1, optional thing), and observations (a dict using only these "
             "keys and allowed values: "
             + ", ".join(f"{k}={v}" for k, v in sorted(obs_spec.items()))

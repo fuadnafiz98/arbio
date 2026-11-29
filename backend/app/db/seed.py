@@ -592,6 +592,9 @@ async def seed_operational_data(
     return counts
 
 
+KEPT_ON_RESET = {"llm_cache"}
+
+
 async def reset_database_identities(db: Database) -> tuple[int, list[str]]:
     """Empty the demo tables under the engine's maintenance lock."""
     async with db.activity(exclusive=True), db.tx() as tx:
@@ -600,7 +603,9 @@ async def reset_database_identities(db: Database) -> tuple[int, list[str]]:
                 sa.text("SELECT tablename FROM pg_tables WHERE schemaname = current_schema()")
             )
         )
-        tables = metadata.sorted_tables
+        # Recorded model replies are keyed by their whole prompt, so they stay valid
+        # across a reset and make a repeated run cheap; a pack reload keeps them too.
+        tables = [table for table in metadata.sorted_tables if table.name not in KEPT_ON_RESET]
         targets = [table for table in tables if table.name in existing]
         missing = sorted(table.name for table in tables if table.name not in existing)
         if targets:

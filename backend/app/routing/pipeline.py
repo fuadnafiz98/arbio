@@ -54,6 +54,8 @@ class Target:
     note: str | None = None
     observations: dict[str, Any] = field(default_factory=dict)
     confidence: float = 1.0
+    # The needs this event opened or joined: the turn works on these first.
+    need_ids: list[int] = field(default_factory=list)
 
 
 @dataclass
@@ -69,10 +71,18 @@ class Routed:
         *,
         observations: dict[str, Any] | None = None,
         confidence: float = 1.0,
+        need_ids: list[int] | None = None,
     ) -> None:
         if not any(t.session_id == session_id for t in self.targets):
             self.targets.append(
-                Target(session_id, mode, note, dict(observations or {}), confidence)
+                Target(
+                    session_id,
+                    mode,
+                    note,
+                    dict(observations or {}),
+                    confidence,
+                    list(need_ids or []),
+                )
             )
 
 
@@ -92,6 +102,7 @@ async def _case_target(
     *,
     observations: dict[str, Any] | None = None,
     confidence: float = 1.0,
+    need_ids: list[int] | None = None,
 ) -> None:
     s = await ensure_session(tx, "case", case["id"])
     routed.add(
@@ -100,6 +111,7 @@ async def _case_target(
         note,
         observations=observations,
         confidence=confidence,
+        need_ids=need_ids,
     )
 
 
@@ -365,7 +377,7 @@ async def _route_guest_message(tx: Tx, services: Any, batch: list[Row], routed: 
         and all(d.situation_type == "default_unknown" for d in drafts)
     ):
         drafts = []  # "Any news?" joins the open needs; it does not open a new one
-    await attach_needs(tx, services, case, drafts, ev, language=language)
+    attached = await attach_needs(tx, services, case, drafts, ev, language=language)
     if observations.get("guest.says_fixed") is False:
         reported_item = thing_of(text)
         matched = await tx.all(
@@ -406,7 +418,12 @@ async def _route_guest_message(tx: Tx, services: Any, batch: list[Row], routed: 
         case = await tx.get(cases, case["id"]) or case
     services.bus.publish("case.updated", case["id"], "guest wrote", now, Audience())
     await _case_target(
-        tx, routed, case, observations=observations, confidence=outcome.min_confidence
+        tx,
+        routed,
+        case,
+        observations=observations,
+        confidence=outcome.min_confidence,
+        need_ids=[n["id"] for n in attached],
     )
 
 

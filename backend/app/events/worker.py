@@ -51,6 +51,7 @@ async def _run_batch(services: Any, batch: list[Any]) -> None:
     ev = batch[0]
     status, error = "done", None
     session_ids = []
+    failures: list[str] = []
     try:
         routed = await route(services, batch)
         session_ids = [target.session_id for target in routed.targets]
@@ -64,9 +65,19 @@ async def _run_batch(services: Any, batch: list[Any]) -> None:
                     note=target.note,
                     observations=target.observations,
                     confidence=target.confidence,
+                    need_ids=target.need_ids,
                 )
             except SessionBusy:
                 status = "queued"  # another worker holds the session; try again later
+            except Exception as exc:
+                # One session's failure must not cost the other sessions their turn.
+                log.exception("Event %s failed for session %s", ev["id"], target.session_id)
+                failures.append(
+                    f"session {target.session_id}: {type(exc).__name__}: {exc}\n"
+                    f"{traceback.format_exc()[-1500:]}"
+                )
+        if failures and status != "queued":
+            status, error = "failed", "\n".join(failures)
         if not routed.targets and routed.unlinked:
             status = "unlinked"
     except Exception as exc:  # one bad event must not stop the queue

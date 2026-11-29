@@ -1,8 +1,9 @@
 """Write a reply from its brief (plan section 19, stage "Draft").
 
-Tier 2 or better writes directly in the guest's language, using the style guide and the
-closest ``style_examples``. With no model configured, the phrase table renders the
-brief (``phrases.render``); a rewrite then drops the sentences a check objected to.
+A model writes directly in the guest's language, using the style guide and the closest
+``style_examples``: the first draft on ``LLM_REPLY_DRAFT_TIER`` (tier 1 by default), a
+rewrite on tier 2. With no model configured, the phrase table renders the brief
+(``phrases.render``); a rewrite then drops the sentences a check objected to.
 """
 
 import json
@@ -140,8 +141,11 @@ async def write(
             text=data.model_dump_json(), tool_calls=[], model="offline-phrases", tier=0, data=data
         )
 
+    # The first draft comes from the small, fast tier: the brief already holds every
+    # fact and the code checks guard the result. A rewrite after failed checks uses tier 2.
+    tier = 2 if previous is not None else int(getattr(services.settings, "llm_reply_draft_tier", 2))
     examples = (
-        await closest(tx, brief.language, situation_type) if services.llm.available(2) else []
+        await closest(tx, brief.language, situation_type) if services.llm.tiers_from(tier) else []
     )
     turn: dict[str, Any] = {"brief": brief_for_model(brief, now, tz_name=tz_name)}
     if examples:
@@ -156,7 +160,7 @@ async def write(
         turns=[Turn(role="user", text=json.dumps(turn, ensure_ascii=False, default=str))],
     )
     out = await services.llm.ask(
-        2,
+        tier,
         prompt,
         schema=DraftOut,
         offline=offline,

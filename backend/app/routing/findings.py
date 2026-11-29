@@ -227,7 +227,7 @@ async def route_finding(tx: Tx, services: Any, ev: Row, routed: Any) -> None:
         case, _ = await case_service.ensure_case(tx, services, reservation_id=rid)
         signals = ", ".join(refs.get("signals") or [])
         forecast = (refs.get("forecast") or {}).get("summary") or ""
-        await attach_needs(
+        attached = await attach_needs(
             tx,
             services,
             case,
@@ -239,7 +239,7 @@ async def route_finding(tx: Tx, services: Any, ev: Row, routed: Any) -> None:
             ],
             ev,
         )
-        await _case_target(tx, routed, case)
+        await _case_target(tx, routed, case, need_ids=[n["id"] for n in attached])
         return
 
     if check == "promises_due":

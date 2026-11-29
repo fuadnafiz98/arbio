@@ -7,6 +7,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL, make_url
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
+ThinkingLevel = Literal["default", "minimal", "low", "medium", "high", "xhigh"]
 
 
 class Settings(BaseSettings):
@@ -57,6 +58,18 @@ class Settings(BaseSettings):
     llm_enabled: bool = True
     llm_cache_mode: Literal["off", "record", "replay"] = "record"
     llm_seed: int = 42
+    # How hard each tier thinks before it answers. Hidden thinking tokens are most of a
+    # call's latency, so routine tiers think little; "default" leaves it to the model.
+    llm_tier1_thinking: ThinkingLevel = "low"
+    llm_tier2_thinking: ThinkingLevel = "low"
+    llm_tier3_thinking: ThinkingLevel = "medium"
+    # A provider call that takes longer than this is abandoned and retried.
+    llm_timeout_seconds: float = Field(default=60.0, gt=0)
+    # The first draft of a guest reply; a rewrite after failed checks uses tier 2.
+    llm_reply_draft_tier: int = Field(default=1, ge=1, le=3)
+    # One agent turn: model calls, and wall-clock seconds for the tool loop (not the reply).
+    turn_model_calls: int = Field(default=5, ge=1, le=20)
+    turn_seconds: float = Field(default=90.0, gt=0)
     classify_min_confidence: float = Field(default=0.6, ge=0.0, le=1.0)
     # The deterministic policy that answers when no model is configured. Off means
     # "the model is switched off": nothing is drafted and deadlines are left to the checks.
@@ -92,6 +105,15 @@ class Settings(BaseSettings):
     @property
     def model_ids(self) -> dict[int, str | None]:
         return {1: self.llm_tier1_model, 2: self.llm_tier2_model, 3: self.llm_tier3_model}
+
+    @property
+    def thinking_levels(self) -> dict[int, str | None]:
+        levels = {
+            1: self.llm_tier1_thinking,
+            2: self.llm_tier2_thinking,
+            3: self.llm_tier3_thinking,
+        }
+        return {tier: None if level == "default" else level for tier, level in levels.items()}
 
     @property
     def async_database_url(self) -> URL:

@@ -131,8 +131,8 @@ sequenceDiagram
       L->>E: evaluate the step's rules
       E-->>W: next action
     else constrained or open lane
-      L->>M: this step's tools, or all tools
-      M-->>W: one tool call
+      L->>M: this step's tools with reads and reply tools, or all tools
+      M-->>W: tool calls
     end
     W->>G: submit the action
     G-->>W: done, pending or refused
@@ -160,7 +160,7 @@ flowchart TD
   KNOWN -- yes --> STEP["Playbook and current step, found by code"]
   STEP --> MATCH{"Does a rule in this step match the snapshot?"}
   MATCH -- yes --> RULE["Rule lane: code acts, model only fills text"]
-  MATCH -- no --> CONS["Constrained lane: model picks among this step's tools"]
+  MATCH -- no --> CONS["Constrained lane: model picks among this step's tools, the safe reads and the reply tools"]
   RULE --> STALL{"Action refused, no progress, or step not done after three turns?"}
   STALL -- yes --> CONS
   CONS --> GAP["Turn logged as a rule gap"]
@@ -175,6 +175,33 @@ flowchart TD
 | Common, with learned rules | Rule |
 | Less common, playbook with few rules | Constrained |
 | New, no playbook | Open |
+
+### What the model is offered, and when a turn ends
+
+The constrained lane never leaves the model without a way to look or to answer:
+
+- It offers the step's tools, the safe reads (`get_stay`, `get_unit`, `get_facts`, `search_knowledge`, `get_jobs`, `find_availability`) and, in a case, `message_guest`, `make_promise` and `ask_clarifying_question`.
+- Only a `done` rule moves a need to its next step. A step that no rule can move also offers the tools of the steps after it, so the playbook is the boundary, not the step.
+- `playbook_does_not_fit` holds for the need: later turns start in the open lane without asking again.
+
+The context pack already holds the stay (dates, times, payment, verification), the unit, its facts and the open faults, so most turns need no read at all.
+
+A turn's tool loop has these limits (`app/agent/turn.py`, `Budget`):
+
+| Limit | Default | Setting |
+|---|---|---|
+| Model calls | 5 | `TURN_MODEL_CALLS` |
+| Wall-clock time of the loop | 90 s | `TURN_SECONDS` |
+| Changing calls | 12 (4 on a voice turn) | fixed |
+
+- The limits decide whether the model is asked again. Calls it already returned always run; only the cap on changing calls can skip one, and a skipped call is written to the transcript.
+- The last allowed call offers no reads and tells the model to reply now.
+- A reply to the guest ends the turn, and so does `finish_turn`, after the calls that came with it have run.
+- Writing the reply is not loop time.
+- If a limit ends the loop while the guest waits, the guest first gets a holding reply with a clock time, then the case goes to a person. A turn started only by a scheduler check does not hand the case over.
+- A check whose whole plan is a code handler (`weather_prep`) runs without the model.
+
+Each tier has a thinking level (`LLM_TIER1_THINKING`, `LLM_TIER2_THINKING`, `LLM_TIER3_THINKING`; default `low`, `low`, `medium`). Thinking tokens are most of a call's latency and are counted in `tokens_out`. The first draft of a reply is written on `LLM_REPLY_DRAFT_TIER` (default 1), a rewrite on tier 2; the after-send critic runs after the message is committed.
 
 ## 4. How a rule is learned
 

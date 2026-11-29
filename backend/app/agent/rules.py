@@ -430,6 +430,9 @@ async def apply_without_model(
                 "email",
                 "phone_call",
                 "technician_note",
+                # A fault opened from outside news has no guest of its own: each
+                # affected stay hears the estimate through its own case.
+                "outside_world",
             }:
                 await _tell_affected(tx, ctx, batch)
                 if f["family"] == "heating" and kinds & {"ticket_update"}:
@@ -829,9 +832,16 @@ async def _ask_after_repair(tx: Tx, ctx: ToolCtx, need: Row) -> None:
     )
 
 
-async def end_of_turn(ctx: ToolCtx, budget: Any, *, changed: bool) -> None:
+async def end_of_turn(
+    ctx: ToolCtx, budget: Any, *, changed: bool, handover: str | None = None
+) -> None:
+    """Close what is proven, reply if a reply is owed, and hand over when the turn must.
+
+    ``handover`` names a reason the turn already knows (the guest asked for a person).
+    """
     services = ctx.services
     now = ctx.now()
+    handover_reason: str | None = None
     async with services.db.tx() as tx:
         if ctx.case:
             case = await tx.get(cases, ctx.case["id"])
@@ -908,15 +918,17 @@ async def end_of_turn(ctx: ToolCtx, budget: Any, *, changed: bool) -> None:
                 else:
                     stuck = s["stuck_count"]
                 await tx.set(agent_sessions, ctx.session_id, stuck_count=stuck)
-                if case["mode"] == "agent" and (stuck >= 3 or budget.exceeded):
-                    case = await hand_over(
-                        tx,
-                        services,
-                        case,
-                        "stuck: three turns without progress"
-                        if stuck >= 3
-                        else "turn budget spent",
+                # A scheduler check that ran long leaves the case with the agent unless
+                # the guest is waiting: nobody asked for it, so nobody is let down.
+                over_budget = budget.exceeded and (
+                    waited or not getattr(budget, "background", False)
+                )
+                if case["mode"] == "agent" and (stuck >= 3 or over_budget):
+                    handover_reason = (
+                        "stuck: three turns without progress" if stuck >= 3 else "turn budget spent"
                     )
+                if handover and case["mode"] == "agent" and handover_reason is None:
+                    handover_reason = handover
                 await _schedule_update(tx, ctx, case)
         if ctx.fault:
             await _close_fault_on_proof(tx, ctx)
@@ -941,12 +953,19 @@ async def end_of_turn(ctx: ToolCtx, budget: Any, *, changed: bool) -> None:
             },
         )
     # A guest who is owed a reply gets one, through the pipeline (section 8, step 7).
+    # It goes out before the case changes hands: once a person leads, the agent only
+    # suggests, and the guest would hear nothing until that person writes.
     if (
         ctx.case
         and ctx.mode == "agent"
         and (services.settings.offline_policy or services.llm.tiers_from(1))
     ):
-        await _owed_reply(ctx)
+        await _owed_reply(ctx, handing_over=handover_reason is not None)
+    if handover_reason and ctx.case:
+        async with services.db.tx() as tx:
+            case = await tx.get(cases, ctx.case["id"])
+            if case and case["mode"] == "agent":
+                await hand_over(tx, services, case, handover_reason)
 
 
 async def _maybe_end_unmet(tx: Tx, ctx: ToolCtx, case: Row, need: Row) -> None:
@@ -1049,7 +1068,7 @@ async def _close_fault_on_proof(tx: Tx, ctx: ToolCtx) -> None:
         await fault_service.close(tx, ctx.services, f["id"], by="agent", proof="staff_note")
 
 
-async def _owed_reply(ctx: ToolCtx) -> None:
+async def _owed_reply(ctx: ToolCtx, *, handing_over: bool = False) -> None:
     from app.replies.brief import Brief, Point
     from app.tools.guest import send_brief
 
@@ -1061,7 +1080,11 @@ async def _owed_reply(ctx: ToolCtx) -> None:
         owed = case["last_guest_message_at"] and (
             case["last_reply_at"] is None or case["last_reply_at"] < case["last_guest_message_at"]
         )
-        if not owed or ctx.turn_messages or ctx.intake_acknowledged:
+        if not owed or ctx.turn_messages:
+            return
+        # A receipt already went out for this message; it only needs a follow-up when
+        # the case now goes to a person, so the guest knows who has it and until when.
+        if ctx.intake_acknowledged and not handing_over:
             return
         sent_since = await tx.count(
             messages,
@@ -1076,22 +1099,23 @@ async def _owed_reply(ctx: ToolCtx) -> None:
         nxt = ctx.now() + timedelta(
             minutes=case_service.update_every(services, case["priority"]) or 60
         )
+        points = [
+            Point(key="ack", text_en="Thank you for your message."),
+            Point(
+                key="handover",
+                params={"team": "guest team"},
+                text_en="A colleague from our guest team is looking at it.",
+            ),
+            Point(
+                key="next_update",
+                params={"at": nxt.isoformat()},
+                text_en=f"We will update you by {nxt.astimezone(BERLIN):%H:%M} at the latest.",
+            ),
+        ]
         brief = Brief(
             kind="ack",
             reservation_id=case["reservation_id"],
-            points=[
-                Point(key="ack", text_en="Thank you for your message."),
-                Point(
-                    key="handover",
-                    params={"team": "guest team"},
-                    text_en="A colleague from our guest team is looking at it.",
-                ),
-                Point(
-                    key="next_update",
-                    params={"at": nxt.isoformat()},
-                    text_en=f"We will update you by {nxt.astimezone(BERLIN):%H:%M} at the latest.",
-                ),
-            ],
+            points=points[1:] if ctx.intake_acknowledged else points,
             next_update_at=nxt,
         )
         await send_brief(

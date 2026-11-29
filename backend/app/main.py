@@ -79,6 +79,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                             background.cancel()
                             with contextlib.suppress(asyncio.CancelledError):
                                 await background
+                        from app.replies.pipeline import settle_scoring
+
+                        await settle_scoring()  # after-send critic marks still being written
                         await services.analytics.flush()
             finally:
                 await services.db.close_activity()
