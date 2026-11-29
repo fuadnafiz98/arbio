@@ -2,12 +2,12 @@
 
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends
-from pydantic import BaseModel, StringConstraints
+from fastapi import APIRouter, Depends, Path
+from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import func, select
 
 from app.api.deps import ApiError, get_services, jsonable
-from app.db.models import assignment_corrections, operating_lesson_runs, operating_lessons
+from app.db.models import assignment_corrections, operating_lesson_runs, operating_lessons, tickets
 from app.db.session import Row, Tx
 from app.identity.claims import ADMIN, Claims
 from app.operating_lessons import corrections, review, routing
@@ -17,6 +17,8 @@ router = APIRouter(tags=["operating lessons"])
 
 Svc = Annotated[Services, Depends(get_services)]
 Admin = Annotated[Claims, Depends(ADMIN)]
+PathID = Annotated[int, Path(gt=0, lt=2**63)]
+RecordID = Annotated[int, Field(strict=True, gt=0, lt=2**63)]
 
 
 class CorrectionIn(BaseModel):
@@ -35,7 +37,7 @@ class RejectIn(BaseModel):
 
 
 class ReplayIn(BaseModel):
-    ticket_id: int | None = None
+    ticket_id: RecordID | None = None
 
 
 def _assignment(ticket: Row, correction: Row | None, coverage: list[dict]) -> dict:
@@ -56,7 +58,7 @@ def _assignment(ticket: Row, correction: Row | None, coverage: list[dict]) -> di
 
 
 @router.get("/tickets/{ticket_id}/assignment-correction")
-async def get_assignment(ticket_id: int, services: Svc, _: Admin):
+async def get_assignment(ticket_id: PathID, services: Svc, _: Admin):
     async with services.db.tx() as tx:
         ticket, unit = await corrections.lock_ticket(tx, ticket_id)
         current = await corrections.latest(tx, ticket_id)
@@ -67,7 +69,7 @@ async def get_assignment(ticket_id: int, services: Svc, _: Admin):
 
 
 @router.post("/tickets/{ticket_id}/assignment-correction")
-async def correct_assignment(ticket_id: int, body: CorrectionIn, services: Svc, claims: Admin):
+async def correct_assignment(ticket_id: PathID, body: CorrectionIn, services: Svc, claims: Admin):
     async with services.db.activity(), services.db.tx() as tx:
         ticket, unit = await corrections.lock_ticket(tx, ticket_id, for_update=True)
         updated, correction = await corrections.correct(
@@ -119,7 +121,7 @@ async def _lesson(tx: Tx, lesson_id: int) -> Row:
 
 
 @router.post("/operations/lessons/{lesson_id}/approve")
-async def approve_lesson(lesson_id: int, services: Svc, claims: Admin):
+async def approve_lesson(lesson_id: PathID, services: Svc, claims: Admin):
     async with services.db.activity(), services.db.tx() as tx:
         lesson = await _lesson(tx, lesson_id)
         await corrections.authorize(
@@ -161,7 +163,9 @@ async def approve_lesson(lesson_id: int, services: Svc, claims: Admin):
 
 
 @router.post("/operations/lessons/{lesson_id}/reject")
-async def reject_lesson(lesson_id: int, services: Svc, claims: Admin, body: RejectIn | None = None):
+async def reject_lesson(
+    lesson_id: PathID, services: Svc, claims: Admin, body: RejectIn | None = None
+):
     async with services.db.activity(), services.db.tx() as tx:
         lesson = await _lesson(tx, lesson_id)
         await corrections.authorize(
@@ -180,7 +184,10 @@ async def reject_lesson(lesson_id: int, services: Svc, claims: Admin, body: Reje
             return jsonable(lesson)
         if lesson["status"] != "pending":
             raise ApiError(409, "lesson_not_rejectable", "Only a pending lesson can be rejected")
-        reason, _ = services.redactor.scrub(body.reason if body else None)
+        source = await tx.get(tickets, lesson["source_ticket_id"])
+        reason, _ = services.redactor.scrub(
+            body.reason if body else None, corrections.ticket_scope(source, lesson["property_id"])
+        )
         rejected = await tx.set(
             operating_lessons,
             lesson_id,
@@ -193,10 +200,12 @@ async def reject_lesson(lesson_id: int, services: Svc, claims: Admin, body: Reje
 
 
 @router.post("/operations/lessons/{lesson_id}/replay")
-async def replay_lesson(lesson_id: int, services: Svc, _: Admin, body: ReplayIn | None = None):
+async def replay_lesson(lesson_id: PathID, services: Svc, _: Admin, body: ReplayIn | None = None):
     async with services.db.tx() as tx:
         lesson = await _lesson(tx, lesson_id)
-        ticket_id = (body.ticket_id if body else None) or lesson["source_ticket_id"]
+        ticket_id = (
+            body.ticket_id if body and body.ticket_id is not None else lesson["source_ticket_id"]
+        )
         ticket, unit = await corrections.lock_ticket(tx, ticket_id)
         correction = await tx.get(assignment_corrections, lesson["correction_id"])
         before = (

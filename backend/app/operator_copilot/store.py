@@ -41,6 +41,14 @@ def summary(chat: Row) -> dict:
     )
 
 
+def _proposal_status(proposal: Row) -> str:
+    if proposal["status"] == "pending" and not any(
+        ticket["status"] == "proposed" for ticket in proposal["tickets"]
+    ):
+        return "blocked"
+    return proposal["status"]
+
+
 async def detail(tx: Tx, services: Services, chat: Row) -> dict:
     turns = await tx.all(
         tx.select(copilot_turns, copilot_turns.c.chat_id == chat["id"])
@@ -85,7 +93,10 @@ async def detail(tx: Tx, services: Services, chat: Row) -> dict:
             **summary(chat),
             "messages": messages,
             "proposals": [
-                {key: row[key] for key in ("id", "status", "tickets", "created_at", "applied_at")}
+                {
+                    **{key: row[key] for key in ("id", "tickets", "created_at", "applied_at")},
+                    "status": _proposal_status(row),
+                }
                 for row in proposals
             ],
             "available_tickets": [
@@ -205,6 +216,7 @@ async def finish(
     turn: Row,
     result: TurnResult,
     progress: list[dict],
+    checked: list[assignments.PermissionCheck] | ApiError | None,
 ) -> dict:
     chat = await owned(tx, chat_id, claims, lock=True)
     current = await tx.get(copilot_turns, turn["id"])
@@ -223,16 +235,14 @@ async def finish(
         answered_at=now,
     )
     if proposal and result.proposal.changes and turn["apply_requested"]:
-        try:
-            await _apply_pending(tx, services, claims, chat, proposal, current)
-        except ApiError as exc:
-            if exc.status_code not in {403, 503}:
-                raise
+        if isinstance(checked, ApiError):
             await tx.set(
                 copilot_turns,
                 turn["id"],
-                answer=f"Assignment offers were not saved. {exc.detail['message']}",
+                answer=f"Assignment offers were not saved. {checked.detail['message']}",
             )
+        else:
+            await _apply_pending(tx, services, claims, chat, proposal, current, checked)
     chat = await tx.set(copilot_chats, chat["id"], updated_at=now)
     return await detail(tx, services, chat)
 
@@ -253,7 +263,7 @@ async def save_proposal(tx: Tx, turn_id: int, proposal: assignments.Preview, now
         copilot_proposals,
         {
             "turn_id": turn_id,
-            "status": "pending",
+            "status": "pending" if proposal.changes else "blocked",
             "tickets": proposal.tickets,
             "evidence": proposal.evidence,
             "created_at": now,
@@ -262,35 +272,55 @@ async def save_proposal(tx: Tx, turn_id: int, proposal: assignments.Preview, now
 
 
 async def apply(
-    tx: Tx, services: Services, claims: Claims, chat_id: int, proposal_id: int
+    tx: Tx,
+    services: Services,
+    claims: Claims,
+    chat_id: int,
+    proposal_id: int,
+    checked: list[assignments.PermissionCheck] | None,
 ) -> tuple[dict, bool]:
     chat = await owned(tx, chat_id, claims, lock=True)
-    proposal = await tx.get(copilot_proposals, proposal_id)
-    parent = await tx.get(copilot_turns, proposal["turn_id"]) if proposal else None
-    if parent is None or parent["chat_id"] != chat_id:
-        raise ApiError(404, "not_found", "No such assignment proposal")
+    proposal, parent = await _proposal_to_confirm(tx, chat_id, proposal_id)
     if proposal["status"] != "pending":
         return await detail(tx, services, chat), proposal["status"] == "stale"
 
-    stale = await _apply_pending(tx, services, claims, chat, proposal, parent)
+    stale = await _apply_pending(tx, services, claims, chat, proposal, parent, checked)
     chat = await tx.set(copilot_chats, chat["id"], updated_at=services.now())
     return await detail(tx, services, chat), stale
 
 
-async def _apply_pending(
-    tx: Tx, services: Services, claims: Claims, chat: Row, proposal: Row, parent: Row
-) -> bool:
-    await lock_calendar(tx)
-    await tx.all(
-        tx.select(tickets, tickets.c.id.in_(parent["ticket_ids"]))
-        .order_by(tickets.c.id)
-        .with_for_update()
-    )
+async def _proposal_to_confirm(tx: Tx, chat_id: int, proposal_id: int) -> tuple[Row, Row]:
+    proposal = await tx.get(copilot_proposals, proposal_id)
+    parent = await tx.get(copilot_turns, proposal["turn_id"]) if proposal else None
+    if parent is None or parent["chat_id"] != chat_id:
+        raise ApiError(404, "not_found", "No such assignment proposal")
+    if _proposal_status(proposal) == "blocked":
+        raise ApiError(
+            409, "no_feasible_assignments", "None of these tickets has a new feasible slot"
+        )
+    return proposal, parent
+
+
+async def prepare_confirmation(
+    tx: Tx, services: Services, claims: Claims, chat_id: int, proposal_id: int
+) -> list[assignments.PermissionCheck] | None:
+    chat = await owned(tx, chat_id, claims)
+    proposal, parent = await _proposal_to_confirm(tx, chat_id, proposal_id)
+    if proposal["status"] != "pending":
+        return None
+    current, _, _ = await _proposal_preview(tx, services, chat, proposal, parent)
+    if _matches_preview(proposal, current):
+        return await assignments.permission_checks(tx, services, claims, current)
+    return None
+
+
+async def _proposal_preview(
+    tx: Tx, services: Services, chat: Row, proposal: Row, parent: Row
+) -> tuple[assignments.Preview, list[Row], str | None]:
     case, stay, unit_id = await case_scope(tx, chat["case_id"], chat["reservation_id"])
     rows = await work_in_scope(
         tx, case=case, stay=stay, unit_id=unit_id, ticket_ids=parent["ticket_ids"]
     )
-    complete_scope = {row["id"] for row in rows} == set(parent["ticket_ids"])
     reservation_id = stay["resource_id"] if stay else None
     current = await assignments.preview(
         tx,
@@ -299,11 +329,35 @@ async def _apply_pending(
         reservation_id=reservation_id,
         planned_at=datetime.fromisoformat(proposal["evidence"]["planned_at"]),
     )
+    return current, rows, reservation_id
+
+
+def _matches_preview(proposal: Row, preview: assignments.Preview) -> bool:
+    return proposal["evidence"] == preview.evidence and proposal["tickets"] == preview.tickets
+
+
+async def _apply_pending(
+    tx: Tx,
+    services: Services,
+    claims: Claims,
+    chat: Row,
+    proposal: Row,
+    parent: Row,
+    checked: list[assignments.PermissionCheck] | None,
+) -> bool:
+    await lock_calendar(tx)
+    await tx.all(
+        tx.select(tickets, tickets.c.id.in_(parent["ticket_ids"]))
+        .order_by(tickets.c.id)
+        .with_for_update()
+    )
+    current, rows, reservation_id = await _proposal_preview(tx, services, chat, proposal, parent)
+    complete_scope = {row["id"] for row in rows} == set(parent["ticket_ids"])
     now = services.now()
     stale = (
         not complete_scope
-        or proposal["evidence"] != current.evidence
-        or proposal["tickets"] != current.tickets
+        or not _matches_preview(proposal, current)
+        or checked != await assignments.permission_checks(tx, services, claims, current)
     )
     if stale:
         await tx.set(copilot_proposals, proposal["id"], status="stale")

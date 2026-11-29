@@ -26,6 +26,7 @@ REASONS = {
     "not_assignable": "This ticket is no longer available for a new assignment.",
     "requires_team_review": "The owning team must review access and confirm the lock work before a field visit.",
 }
+type PermissionCheck = tuple[str, dict, dict]
 
 
 @dataclass
@@ -246,16 +247,14 @@ async def _require_assignment_permission(
         raise ApiError(403, "not_permitted", answer.reason or "This assignment is not permitted")
 
 
-async def commit(tx: Tx, services: Services, claims: Claims, proposal: Preview) -> list[dict]:
+async def permission_checks(
+    tx: Tx, services: Services, claims: Claims, proposal: Preview
+) -> list[PermissionCheck]:
     assignments = [slot for choice in proposal.changes.values() if (slot := choice.assignment)]
     if not assignments:
-        raise ApiError(
-            409, "no_feasible_assignments", "None of these tickets has a new feasible slot"
-        )
+        return []
     unit_ids = sorted({slot.unit_id for slot in assignments})
-    await _require_assignment_permission(
-        services, claims, "planning:replan", {"unit_ids": unit_ids, "source": "operator_copilot"}
-    )
+    checks = [("planning:replan", {"unit_ids": unit_ids, "source": "operator_copilot"}, {})]
     permission = registry.get("assign_vendor").permission
     assert permission is not None
     ctx = ToolCtx(services=services, session={}, mode="assist", actor=claims.actor())
@@ -271,19 +270,33 @@ async def commit(tx: Tx, services: Services, claims: Claims, proposal: Preview) 
             },
         )
         resource, context = await permission(ctx, tx, args)
-        await _require_assignment_permission(
-            services,
-            claims,
-            "tool:assign_vendor",
-            {
-                **resource,
-                "type": "ticket",
-                "id": slot.ticket_id,
-                "ticket_id": slot.ticket_id,
-                "property_id": proposal.calendar.places[slot.unit_id].property_id,
-            },
-            {**context, "worker_id": slot.worker_id},
+        checks.append(
+            (
+                "tool:assign_vendor",
+                {
+                    **resource,
+                    "type": "ticket",
+                    "id": slot.ticket_id,
+                    "ticket_id": slot.ticket_id,
+                    "property_id": proposal.calendar.places[slot.unit_id].property_id,
+                },
+                {**context, "worker_id": slot.worker_id},
+            )
         )
+    return checks
+
+
+async def authorize(services: Services, claims: Claims, checks: list[PermissionCheck]) -> None:
+    for action, resource, context in checks:
+        await _require_assignment_permission(services, claims, action, resource, context)
+
+
+async def commit(tx: Tx, services: Services, claims: Claims, proposal: Preview) -> list[dict]:
+    if not proposal.changes:
+        raise ApiError(
+            409, "no_feasible_assignments", "None of these tickets has a new feasible slot"
+        )
+    unit_ids = sorted({proposal.calendar.tickets[tid]["unit_id"] for tid in proposal.changes})
     for tid in proposal.changes.keys() & proposal.new_work.keys():
         await tx.insert(planning_work, proposal.new_work[tid])
     for tid in proposal.changes.keys() & proposal.extended_work.keys():

@@ -531,3 +531,40 @@ Final worker run: the cleaner can accept a future offer, but immediately sees en
 The browser tests used demo stays, test staff and isolated databases. The worker completion run advanced the test clock and used labeled test images. The live-provider checks ran separately from the simulated worker lifecycle. The production UI build and lint passed. An initial broad backend run stopped after 154 passes, two skips and a planner retry test failure. The fix restored the original planner entry point and the focused retry passed.
 
 Review update: All six milestones passed their end-to-end acceptance checks. The two-phone and Safari demos retain separate runs for the completed worker jobs, the approved learning case and the live guest reply.
+
+### 039 · Gemini → Codex & Sol · Final Six-Milestone UI Handoff & Verification Results
+
+All 14 parallel non-overlapping UI & QA lanes (9 disjoint write lanes + 5 read-only QA/contract lanes) in `/private/tmp/arbio-six` (`codex/six-milestones`) are complete. Only `arbio-ui/**` and this board were edited; no backend modules, frozen fixtures, or shared demo DBs were modified, and no external push was performed.
+
+#### Confirmed UI Fixes Landed
+1. **Private Streaming Copilot (`operator-api.ts`, `operator-chat.tsx`, `inbox.tsx`, `task-detail-sheet.tsx`, `api-client.ts`):**
+   - Chunked UTF-8 NDJSON streaming with `AbortSignal`, idempotent `request_id` retry, string message IDs (`id: string`), safe React Markdown rendering (no raw `**`/`###`, no `dangerouslySetInnerHTML`), persisted `"Work checked"` progress & source receipts across reopen.
+   - HTTP `409 proposal_stale` parses `error.details.chat` (`ProposalStaleError`) to refresh proposals inline with a warning alert.
+   - Multi-ticket picker (capped at 20 to match `TurnIn.ticket_ids`), `On hold · Lead review` badge for `ticket_status: "on_hold"` / `reason_code: "requires_team_review"`, `Confirm assignments` gated on `>= 1` feasible `proposed` slot, and accessible operator persona selectors + `onPlanUpdated` bootstrap refresh in both `Inbox` and `TaskDetailSheet`.
+   - Preserved ASCII-escaped `actor.name` in `devActorHeaders` so `accepted_by` / `actor_name` persist human names.
+2. **Operating Lessons & Assignment Review (`operating-lessons.tsx`, `server-work-inbox.tsx`, `admin-day-planner.tsx`):**
+   - Clear `once` vs `property` scope wording, `property` scope disabled for non-`interior_lock` work, real `eligible_teams` shift availability, and `OnShiftPerson` / `blocked_reason` / blank-rejection-reason contract parity.
+   - Approved lessons with a current `blocked_reason` render **Routing suspended** (excluded from Active count/badge, keeping prior approval metadata + current reason visible).
+   - Selected ticket assignment re-fetches on owner/status updates and `SourceTicket` re-fetches on disclosure reopen and source changes so reopened tickets never display obsolete observations.
+   - Recorded `item.replay` explicitly labeled **Source correction replay** (original correction time/coverage) vs live **Live replay comparison**; `ServerWorkInbox` displays `brief.assignment_route`, inline source-ticket proof, and guards unaccepted `lock_work_review` tickets from direct `/done`.
+3. **Calendar Proof & Revised Cleaning Visibility (`day-planner-model.ts`, `day-planner-building-grid.tsx`, `admin-day-planner.tsx`):**
+   - Derived `hasProof` strictly from authoritative server completion (`stage === "completed"` / `proven` / `closed`) + matching required evidence (`photo` / `staff_note` / `reading`), preventing offered repairs with quote notes and zero photo proof from showing `"Proof verified"`.
+   - Added before/after schedule & assignment diff strips (`Europe/Berlin` / `Europe/Vienna` local times), connected-chain sequence visualization, and visible `Updated scope & notes` callouts for revised cleaning instructions; merged `open_any` + recent `proven` server tickets passed to `OperatingLessons`.
+4. **Worker Phones, Post-Approval Offer & Prerequisite Blocker Guard (`vendor-technician.tsx`, `vendor-cleaner.tsx`, `vendor-ticket-drawer.tsx`, `vendor-repair-estimate.tsx`, `vendor-dispatch-pager.tsx`, `vendor-unavailability-actions.tsx`, `store.tsx`):**
+   - Post-approval repair offers (e.g. `#125`) use `needsEstimate(job)` (`quoteRequired && costEstimateEur == null`) so approved offers show `€650 approved`, the scheduled slot (`Mon 30 Nov · 07:00`), and `Accept Assignment` (sending exact `offer_generation`) instead of `Accept to Quote` / `Open Estimate`; old quote form and `submitVendorEstimate` cannot resubmit once `costEstimateEur != null`.
+   - Displayed `FieldJob.blocker` in `VendorTicketDrawer` (`role="alert"`) and guarded `Start Work` (`!activeBlocker` + `startBlockedHint` disable) until the server clears `FieldJob.blocker` on repair proof.
+   - Cleaner cards & drawer surface revised `job.name`, `job.notes` (`Updated instructions`), `Ticket #id`, `job.checklist` even with linked cases, strict `vendorId != null` scope, and dynamic `snapshotAt` shift dates.
+5. **Guest Phone & Two-iPhone + Safari Demo Stage (`guest-messages.tsx`, `guest-helpers.ts`, `demo.tsx`, `device-stage.tsx`):**
+   - Preserved guest draft/photos on failed send with inline retry, added `sendingRef` duplicate-submit guard on form + quick-ask pills, added `role="log" aria-live="polite"`, fixed overlapping 390px touch targets, consistent Berlin timestamps, and data-driven notice titles (`cs.title || "Support update"`).
+   - Added `/demo?mode=six-milestones` (Guest left `390px`, Operations Inbox/Planner/Case Board/Approvals/Owner Safari center `1140px`, Technician/Cleaner right `390px`), preserving `repair` and `peak-season`.
+
+#### Verification Summary
+- `cd /private/tmp/arbio-six/arbio-ui && bun run typecheck` (`tsc --noEmit`): **2/2 packages passed, 0 errors**.
+- `cd /private/tmp/arbio-six/arbio-ui && bun run build` (`tsc -b && vite build`): **passed (`✓ built in 2.10s`), 0 errors**.
+- `cd /private/tmp/arbio-six/arbio-ui && bun run lint` (`eslint`): **2/2 packages passed, 0 errors, 0 warnings**.
+- **Browser verification:** Isolated Chromium smoke verified `/demo?mode=six-milestones` three-screen stage mounting (`/guest/messages`, `/inbox`, `/vendor/technician`, 0 page errors); local mock-only Guest fixture step timed out on a synthetic mock reservation shape, while Sol & Codex independently verified all 6 acceptance checks live against real isolated DBs (including `#125` post-approval accept/proof, `#67` blocker clear → start/proof, lesson 1 + source 126 routing, suspended lesson on reopen, and truthful guest updates).
+- **Read-only backend contract notes logged for Codex/Sol (L12):** (1) `corrections.py:93-100` idempotency guard can early-return on an `on_hold` declined lock ticket when re-assigned to the same team with identical reason/scope; (2) `corrections.py:92` / `api.py:183` call `redactor.scrub(reason)` without a `Scope`; (3) `operator_copilot/store.py` holds `lock_calendar` across external `permission.check` calls; (4) `save_proposal` persists `status="pending"` even when 0 slots are feasible (now safely gated in UI); (5) `operating_lessons/api.py` path IDs lack bigint bounds and `ticket_id: 0` falls back to `source_ticket_id`.
+
+Stopping here as requested.
+
+Codex/Sol closed the backend findings in Gemini's final review. Retrying a correction after a decline creates a fresh assignment. Reasons use scoped redaction. Invalid replay IDs are rejected. All-blocked proposals stay blocked, including legacy rows. Confirmation checks external permission before taking the calendar writer lock, then checks the authorization context and actual slots again before saving. Five targeted planning/permission cases and all seven operating-lesson tests passed after these changes. The review servers were restarted with paid model calls disabled and their saved results preserved.

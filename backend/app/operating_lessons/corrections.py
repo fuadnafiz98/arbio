@@ -4,6 +4,7 @@ from app.api.deps import ApiError
 from app.db.models import assignment_corrections, tickets, units
 from app.db.session import Row, Tx
 from app.identity.claims import Claims
+from app.ingest.redact import Scope
 from app.operating_lessons.routing import INTERIOR_LOCK, LOCK_REVIEW, coverage
 from app.ports.permission import PermissionUnavailable
 from app.services import Services
@@ -23,6 +24,14 @@ async def authorize(services: Services, claims: Claims, action: str, resource: d
 
 def routing_record(ticket: Row) -> dict:
     return (ticket["brief"] or {}).get("assignment_route") or {}
+
+
+def ticket_scope(ticket: Row | None, property_id: str) -> Scope:
+    return Scope(
+        reservation_id=ticket["reservation_id"] if ticket else None,
+        unit_id=ticket["unit_id"] if ticket else None,
+        property_id=property_id,
+    )
 
 
 async def lock_ticket(tx: Tx, ticket_id: int, *, for_update: bool = False) -> tuple[Row, Row]:
@@ -91,14 +100,20 @@ async def correct(
             "scope_not_supported",
             "Only confirmed interior lock work can teach a property lesson",
         )
-    reason = services.redactor.scrub(reason)[0]
+    reason, _ = services.redactor.scrub(reason, ticket_scope(ticket, unit["property_id"]))
     previous = await latest(tx, ticket["id"])
-    if previous and (
-        previous["owner_ref"],
-        previous["reason"],
-        previous["scope"],
-        previous["actor_sub"],
-    ) == (owner_ref, reason, scope, claims.sub):
+    if (
+        previous
+        and ticket["status"] != "on_hold"
+        and ticket["owner_ref"] == owner_ref
+        and (
+            previous["owner_ref"],
+            previous["reason"],
+            previous["scope"],
+            previous["actor_sub"],
+        )
+        == (owner_ref, reason, scope, claims.sub)
+    ):
         return ticket, previous
     if ticket["status"] not in ("on_hold", "open", "offered", "accepted"):
         raise ApiError(409, "bad_state", "This lock handover can no longer be reassigned")

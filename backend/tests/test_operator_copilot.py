@@ -9,11 +9,12 @@ import pytest
 from conftest import ADMIN_GC, ADMIN_OPS, ADMIN_PM, SERVICE, actor
 
 from app.cases.service import ensure_case
-from app.db.models import planning_work, promises, ticket_updates, tickets
+from app.db.models import copilot_proposals, planning_work, promises, ticket_updates, tickets, units
 from app.events.worker import drain
 from app.llm.types import ModelOutput, ToolCall
 from app.messages.store import add_inbound, conversation_for, guest_thread
 from app.operating_lessons.routing import LOCK_REVIEW
+from app.planning.service import lock_calendar
 from app.ports.permission import PermissionAnswer
 from app.replay.pack_loader import load_pack
 from app.tickets.service import create
@@ -391,6 +392,99 @@ async def test_confirmation_refreshes_stale_plan_and_checks_permission(
     assert first.status_code == replay.status_code == 200, (first.text, replay.text)
     assert first.json() == replay.json()
     assert first.json()["proposals"][-1]["status"] == "applied"
+
+
+async def test_plan_without_feasible_slots_cannot_be_confirmed(app_client, tmp_path, monkeypatch):
+    client, services = app_client
+    chat, job_ids, _ = await _open_jobs(app_client, tmp_path)
+    result, _ = await _turn(client, chat["id"], "blocked-plan", ASSIGN, ticket_ids=[job_ids[2]])
+    proposal = result["proposals"][-1]
+    assert proposal["status"] == "blocked"
+    assert proposal["tickets"][0]["reason_code"] == "qualified_coverage_missing"
+
+    async def permission_check(*args):
+        raise AssertionError("A blocked proposal requires no permission checks")
+
+    monkeypatch.setattr(services.permission, "check", permission_check)
+    url = f"{CHATS}/{chat['id']}/proposals/{proposal['id']}/apply"
+    blocked = await client.post(url, headers=ADMIN_OPS)
+    assert blocked.status_code == 409
+    assert blocked.json()["error"]["code"] == "no_feasible_assignments"
+
+    async with services.db.tx() as tx:
+        saved = await tx.get(copilot_proposals, proposal["id"])
+        assert saved["status"] == "blocked"
+        await tx.set(copilot_proposals, proposal["id"], status="pending")
+    legacy = await client.get(f"{CHATS}/{chat['id']}", headers=ADMIN_OPS)
+    assert legacy.json()["proposals"][-1]["status"] == "blocked"
+    rejected = await client.post(url, headers=ADMIN_OPS)
+    assert rejected.status_code == 409
+    assert rejected.json() == blocked.json()
+
+
+@pytest.mark.parametrize("mode", ["manual", "direct"])
+async def test_permission_wait_leaves_calendar_unlocked_and_rechecks_context(
+    app_client, tmp_path, monkeypatch, mode
+):
+    client, services = app_client
+    chat, job_ids, _ = await _open_jobs(app_client, tmp_path)
+    if mode == "manual":
+        result, _ = await _turn(
+            client, chat["id"], "wait-for-confirmation", ASSIGN, ticket_ids=job_ids
+        )
+        proposal_id = result["proposals"][-1]["id"]
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+    original = services.permission.check
+
+    async def delayed_permission(actor, action, resource, context):
+        if action == "planning:replan":
+            started.set()
+            await release.wait()
+        return await original(actor, action, resource, context)
+
+    monkeypatch.setattr(services.permission, "check", delayed_permission)
+    headers = ADMIN_OPS
+    if mode == "manual":
+        request = client.post(
+            f"{CHATS}/{chat['id']}/proposals/{proposal_id}/apply", headers=headers
+        )
+    else:
+        request = client.post(
+            f"{CHATS}/{chat['id']}/turns",
+            headers=headers,
+            json={
+                "request_id": "direct-permission-wait",
+                "text": ASSIGN,
+                "ticket_ids": job_ids,
+                "assignment_mode": "apply",
+            },
+        )
+    pending = asyncio.create_task(request)
+    try:
+        async with asyncio.timeout(8):
+            await started.wait()
+        async with asyncio.timeout(5), services.db.tx() as tx:
+            await lock_calendar(tx)
+            flat = await tx.get(units, LOFT)
+            # Calendar coverage treats Berlin and BERLIN equally. Permission receives the literal city.
+            await tx.set(units, LOFT, city=flat["city"].upper())
+    finally:
+        release.set()
+        response = await pending
+
+    if mode == "manual":
+        assert response.status_code == 409, response.text
+        out = response.json()["error"]["details"]["chat"]
+    else:
+        event = json.loads(response.text.splitlines()[-1])
+        assert response.status_code == 200 and event["type"] == "complete", response.text
+        out = event["chat"]
+    assert [item["status"] for item in out["proposals"]] == ["stale", "pending"]
+    assert out["proposals"][0]["tickets"] == out["proposals"][1]["tickets"]
+    async with services.db.tx() as tx:
+        assert (await tx.get(tickets, job_ids[0]))["status"] == "open"
 
 
 async def test_approved_repair_and_dependent_clean_use_the_recorded_next_booking(app_client):

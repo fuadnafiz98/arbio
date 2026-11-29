@@ -74,11 +74,20 @@ def _ticket_url(ticket, action):
     return f"/api/v1/tickets/{ticket['id']}/{action}"
 
 
-async def _correct(client, ticket, scope, *, status=200, headers=ADMIN_OPS, owner_ref=PM_TEAM):
+async def _correct(
+    client,
+    ticket,
+    scope,
+    *,
+    status=200,
+    headers=ADMIN_OPS,
+    owner_ref=PM_TEAM,
+    reason="Confirm local lock coverage",
+):
     return await _post(
         client,
         _ticket_url(ticket, "assignment-correction"),
-        body={"scope": scope, "reason": "Confirm local lock coverage", "owner_ref": owner_ref},
+        body={"scope": scope, "reason": reason, "owner_ref": owner_ref},
         status=status,
         headers=headers,
     )
@@ -227,12 +236,27 @@ async def test_property_lesson_replays_and_only_changes_later_in_scope_assignmen
 async def test_once_correction_cannot_teach_and_nightly_rejection_is_durable(app_client):
     client, services = app_client
     once, _ = await _report(app_client, FRESH, FIXTURE["later_same_property"])
-    await _correct(client, once, "once")
+    first = await _correct(client, once, "once")
+    await _post(client, _ticket_url(once, "accept"), headers=ADMIN_PM)
+    declined = await _post(
+        client, _ticket_url(once, "decline"), headers=ADMIN_PM, body={"reason": "Coverage ended"}
+    )
+    assert declined["status"] == "on_hold"
+    reassigned = await _correct(client, once, "once")
+    assert reassigned["status"] == "open"
+    assert reassigned["correction"]["id"] != first["correction"]["id"]
+    repeat = await _correct(client, once, "once")
+    assert repeat["correction"]["id"] == reassigned["correction"]["id"]
     await _accept_and_complete(client, once)
     assert (await _post(client, f"{LESSONS}/review"))["items"] == []
 
     source, _ = await _report(app_client, SOURCE, "The bedroom door latch is jammed.")
-    await _correct(client, source, "property")
+    corrected = await _correct(
+        client, source, "property", reason="The door code is 8730142. Ask the local team to review."
+    )
+    handle = f"{{{{cred:{SOURCE}:door_code}}}}"
+    assert "8730142" not in corrected["correction"]["reason"]
+    assert handle in corrected["correction"]["reason"]
     await _accept_and_complete(client, source)
     async with services.db.tx() as tx:
         task = await tx.first(
@@ -246,11 +270,32 @@ async def test_once_correction_cannot_teach_and_nightly_rejection_is_durable(app
     assert overview["latest_run"]["trigger"] == "nightly"
     [lesson] = overview["items"]
     assert lesson["source_ticket_id"] == source["id"] and lesson["replay"]["matched"]
+    assert handle in lesson["reason"] and "8730142" not in lesson["reason"]
+
+    replay_url = f"{LESSONS}/{lesson['id']}/replay"
+    assert (await _post(client, replay_url))["ticket_id"] == source["id"]
+    assert (await _post(client, replay_url, body={"ticket_id": source["id"]}))[
+        "ticket_id"
+    ] == source["id"]
+    for invalid_id in (0, -1, 2**63, True):
+        response = await _post(client, replay_url, body={"ticket_id": invalid_id}, status=422)
+        assert response["error"]["code"] == "invalid_body"
+    for invalid_id in (0, -1, 2**63):
+        for action in ("approve", "reject", "replay"):
+            await _post(client, f"{LESSONS}/{invalid_id}/{action}", status=422)
+        bad_ticket_path = f"/api/v1/tickets/{invalid_id}/assignment-correction"
+        assert (await client.get(bad_ticket_path, headers=ADMIN_OPS)).status_code == 422
+        await _post(
+            client, bad_ticket_path, body={"owner_ref": PM_TEAM, "reason": "Test guard"}, status=422
+        )
+
     declined = await _post(
-        client, f"{LESSONS}/{lesson['id']}/reject", body={"reason": "No general route change here"}
+        client,
+        f"{LESSONS}/{lesson['id']}/reject",
+        body={"reason": "Keep this local. The door code is 9810654."},
     )
     assert declined["status"] == "rejected"
-    assert declined["rejection_reason"] == "No general route change here"
+    assert handle in declined["rejection_reason"] and "9810654" not in declined["rejection_reason"]
     await _post(client, f"{LESSONS}/{lesson['id']}/approve", status=409)
     assert (await _post(client, f"{LESSONS}/review"))["items"] == []
     report, assignment = await _report(

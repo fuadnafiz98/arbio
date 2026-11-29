@@ -15,7 +15,7 @@ from app.db.models import copilot_chats
 from app.db.session import Row, retry_deadlock
 from app.identity.claims import ADMIN, Claims
 from app.ingest.redact import Scope
-from app.operator_copilot import store, turn
+from app.operator_copilot import assignments, store, turn
 from app.operator_copilot.scope import case_scope, private_text
 from app.services import Services
 
@@ -119,13 +119,23 @@ async def _work(
                 report,
                 apply_requested=pending["apply_requested"],
             )
+            checked = None
             if pending["apply_requested"] and result.proposal and result.proposal.changes:
                 report("apply_selected_work", "Rechecking slots and assignment permissions")
+                async with services.db.tx() as tx:
+                    checks = await assignments.permission_checks(
+                        tx, services, claims, result.proposal
+                    )
+                try:
+                    await assignments.authorize(services, claims, checks)
+                    checked = checks
+                except ApiError as exc:
+                    checked = exc
 
             async def finish() -> dict:
                 async with services.db.tx() as tx:
                     return await store.finish(
-                        tx, services, claims, chat["id"], pending, result, progress
+                        tx, services, claims, chat["id"], pending, result, progress, checked
                     )
 
             updated = await retry_deadlock(finish)
@@ -197,11 +207,17 @@ async def send_turn(
 async def apply_proposal(
     chat_id: PathID, proposal_id: PathID, services: Svc, claims: Admin
 ) -> dict:
-    async def commit() -> tuple[dict, bool]:
-        async with services.db.activity(), services.db.tx() as tx:
-            return await store.apply(tx, services, claims, chat_id, proposal_id)
+    async with services.db.activity():
+        async with services.db.tx() as tx:
+            checked = await store.prepare_confirmation(tx, services, claims, chat_id, proposal_id)
+        if checked:
+            await assignments.authorize(services, claims, checked)
 
-    chat, stale = await retry_deadlock(commit)
+        async def commit() -> tuple[dict, bool]:
+            async with services.db.tx() as tx:
+                return await store.apply(tx, services, claims, chat_id, proposal_id, checked)
+
+        chat, stale = await retry_deadlock(commit)
     if stale:
         raise ApiError(
             409,
