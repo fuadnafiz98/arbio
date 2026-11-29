@@ -65,7 +65,7 @@ make -C backend sync
 make -C backend dev
 ```
 
-`make dev` applies the migrations and runs the backend on port 4000. If `backend/.env` points to a hosted PostgreSQL, the migrations run against that database.
+`docker compose` starts PostgreSQL on `127.0.0.1:5432` and ClickHouse on `127.0.0.1:58123`. Set `PGPORT` or `CLICKHOUSE_PORT` in a root `.env` if those ports are taken, and change `backend/.env` to match. `make dev` applies the migrations and runs the backend on port 4000. If `backend/.env` points to a hosted PostgreSQL, the migrations run against that database.
 
 Start the browser app in another terminal and open `http://localhost:5173`:
 
@@ -76,6 +76,18 @@ bun run dev
 ```
 
 Without a `GEMINI_API_KEY`, a deterministic offline policy answers in place of the model, so everything runs with no keys. `AUTH_MODE=dev` means anyone can be anyone. Use it only with the invented demo pack in `backend/data/pack/`.
+
+### Optional keys
+
+To turn on the sponsor integrations, set these in `backend/.env` and restart `make dev`:
+
+| Variable | Turns on |
+| --- | --- |
+| `GEMINI_API_KEY` | Gemini for agent turns, the copilot, ontology discovery and voice. Model ids are listed under [Models](#models). |
+| `TAVILY_API_KEY` | Web search for `look_up_outside`. Without it, the tool reports that it cannot search. |
+| `CLICKHOUSE_URL` | ClickHouse logs and metrics. It is already set in `backend/.env.example` for the compose container. Leave it empty to turn ClickHouse off. |
+
+Never commit `backend/.env`.
 
 ## Replay the demo day
 

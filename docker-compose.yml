@@ -20,6 +20,8 @@ services:
     environment:
       CLICKHOUSE_USER: ${CLICKHOUSE_USER:-arbio}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-arbio_local}
+    ports:
+      - "127.0.0.1:${CLICKHOUSE_PORT:-58123}:8123"
     volumes:
       - clickhouse_data:/var/lib/clickhouse
     healthcheck:
