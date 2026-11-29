@@ -11,7 +11,7 @@ ticket for the next team.
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from app.db.models import pending_calls, tickets
+from app.db.models import OPEN_TICKET_STATUSES, pending_calls, tickets
 from app.db.session import Row, Tx
 from app.events.envelope import internal
 from app.events.queue import enqueue
@@ -144,6 +144,21 @@ def repair_authorized(job: Row) -> bool:
         and job["cost_estimate_eur"] is not None
         and job["budget_ceiling_eur"] >= job["cost_estimate_eur"]
     )
+
+
+async def entry_waits_for_repair_quote(
+    tx: Tx, need: Row | None, *, ticket_id: int | None = None
+) -> bool:
+    if ticket_id is not None:
+        job = await tx.get(tickets, ticket_id)
+        jobs = [job] if job else []
+    elif need and need["situation_type"] == "something_broken":
+        from app.tickets.proof import jobs_for_need
+
+        jobs = await jobs_for_need(tx, need)
+    else:
+        return False
+    return any(job["status"] in OPEN_TICKET_STATUSES and not repair_authorized(job) for job in jobs)
 
 
 async def _apply_repair_quote(

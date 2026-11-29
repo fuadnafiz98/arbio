@@ -46,6 +46,7 @@ from app.rules import evaluator, lanes
 from app.rules import store as rule_store
 from app.rules.lanes import Lane
 from app.rules.snapshot import FactSnapshot, build_snapshot
+from app.tickets.decisions import entry_waits_for_repair_quote
 from app.tools.registry import ToolCtx, ToolError, registry
 
 log = logging.getLogger(__name__)
@@ -855,6 +856,17 @@ async def run_turn(
                     forbidden=forbidden_tools,
                     last_step=last_step,
                 )
+                if (
+                    use_model
+                    and ctx.situation_type == "something_broken"
+                    and any(tool.name == "ask_guest_consent" for tool in allowed_tools)
+                ):
+                    async with services.db.tx() as tx:
+                        quote_pending = await entry_waits_for_repair_quote(tx, ctx.need)
+                    if quote_pending:
+                        allowed_tools = [
+                            tool for tool in allowed_tools if tool.name != "ask_guest_consent"
+                        ]
                 out = await services.llm.ask(
                     tier,
                     prompt,

@@ -240,7 +240,15 @@ async def test_repair_consent_and_completion_survive_turn_end_and_event_retry(
             raise ValueError("Use the deterministic reply drafter for this test")
         asked_tools.append({tool.name for tool in tools})
         if any(turn.role == "tool" for turn in prompt.turns):
-            return ModelOutput(None, [ToolCall("finish_turn", {})], model, tier)
+            return ModelOutput(
+                None,
+                [
+                    ToolCall("ask_guest_consent", {"kind": "entry", "question": "May we enter?"}),
+                    ToolCall("finish_turn", {}),
+                ],
+                model,
+                tier,
+            )
         return ModelOutput(
             None,
             [
@@ -279,6 +287,12 @@ async def test_repair_consent_and_completion_survive_turn_end_and_event_retry(
         case = await tx.first(tx.select(cases, cases.c.reservation_id == reservation))
         job = await tx.first(
             tx.select(tickets, tickets.c.case_id == case["id"], tickets.c.type == "job")
+        )
+        assert (
+            await tx.count(
+                tickets, tickets.c.case_id == case["id"], tickets.c.kind == "guest_consent"
+            )
+            == 0
         )
     job_id = job["id"]
     job_url = f"{API}/vendor/tickets/{job_id}"

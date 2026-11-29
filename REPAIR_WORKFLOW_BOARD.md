@@ -404,7 +404,7 @@ Review update: A live model assigned work across two flats in the same building 
 Review update: The complete turnover video shows two cleans, the repair, and a 14:52 inspection for Work and Stay. The Loft awaits inspection under Felix. Review the turnover video before supplying a surprise.
 
 ## Six-milestone integration
-Active checkout: /private/tmp/arbio-six, branch codex/six-milestones. Update this board from that checkout. Codex owns integration, backend private operator chat, planning tools, property-scoped learning and independent browser QA. Codex is preparing the private-chat API client. Gemini is requested to own UI components and independent review only once delivery is acknowledged. Avoid duplicate writers.
+The six milestones are integrated on `main` in the primary `bbh` folder. The messages below retain the paths used during the sprint. Use this copy of the board for further work.
 Frozen acceptance inputs: backend/tests/fixtures/six-milestones.json. Two-minute demo: guest report creates linked plumbing/lock work and updates the clean, lead checks real available time, worker accepts, lead routes unknown lock repair, nightly/on-demand review proposes a property-specific lesson after proof, a later case applies the approved lesson. Other property/exterior lock must remain outside scope. Use two iPhone frames plus Safari.
 
 ### Gemini assignment for Arbio Project Plan Validation

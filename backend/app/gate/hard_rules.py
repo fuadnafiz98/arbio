@@ -12,6 +12,7 @@ from typing import Any
 from app.db.models import events, facts, faults, holds, reservations, tickets, units, vendors
 from app.db.session import Row, Tx
 from app.ingest.redact import HANDLE_RE
+from app.tickets.decisions import entry_waits_for_repair_quote
 from app.timeutil import DEFAULT_ZONE as BERLIN
 from app.tools.registry import ToolCtx
 from app.tools.work import repair_cost_ceiling
@@ -132,6 +133,22 @@ async def check(ctx: ToolCtx, tx: Tx, name: str, args: Any) -> RuleResult:
             quote = job["brief"].get("quote") or {}
             if quote.get("status") != "approved":
                 return RuleResult("A written estimate request cannot be scheduled as a repair", 5)
+
+    if name == "ask_guest_consent" and a.get("kind") == "entry":
+        then = a.get("then") or {}
+        target = (
+            (then.get("args") or {}).get("ticket_id")
+            if then.get("tool") == "assign_vendor"
+            else None
+        )
+        try:
+            ticket_id = int(target)
+        except (OverflowError, TypeError, ValueError):
+            ticket_id = None
+        if ticket_id is not None and not 0 < ticket_id < 2**63:
+            ticket_id = None
+        if await entry_waits_for_repair_quote(tx, ctx.need, ticket_id=ticket_id):
+            return RuleResult("Approve the repair estimate before asking for guest entry", 5)
 
     # Rule 9: nobody from Arbio and no vendor touches building heating, hot water, lift, wiring.
     if name in ("open_tickets", "assign_vendor"):

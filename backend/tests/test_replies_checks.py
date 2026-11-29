@@ -206,6 +206,7 @@ SAMPLE = {
     "items": "towels",
     "item": "washing machine",
     "note": "the drum does not spin",
+    "reason": "limited stock",
     "name": "Waschcafé",
     "detail": "is open until 22:00",
     "url": "https://example.org/waschcafe",
