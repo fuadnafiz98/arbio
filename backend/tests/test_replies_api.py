@@ -1,4 +1,4 @@
-"""Reply drafts API (plan section 24.9)."""
+"""Reply drafts API."""
 
 from datetime import datetime
 

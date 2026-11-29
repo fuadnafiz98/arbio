@@ -1,5 +1,5 @@
 """``vendor_coverage``: every trade and city with no active vendor, or only an emergency
-rate, in the next 72 hours (plan section 18). Reported to Property Management of the
+rate, in the next 72 hours. Reported to Property Management of the
 city as one hand-over ticket per city and day; no session is woken."""
 
 from datetime import timedelta

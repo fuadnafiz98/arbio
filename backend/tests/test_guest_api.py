@@ -1,4 +1,4 @@
-"""Guest dashboard scope and behaviour (plan sections 24.3 and 28)."""
+"""Guest dashboard scope and behaviour."""
 
 import json
 from pathlib import Path

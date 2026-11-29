@@ -1,4 +1,4 @@
-"""Cases, sessions, faults and decisions; takeover and live assist (plan sections 20, 24.7)."""
+"""Cases, sessions, faults and decisions; takeover and live assist."""
 
 from datetime import datetime, timedelta
 

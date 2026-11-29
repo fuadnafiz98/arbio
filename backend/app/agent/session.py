@@ -1,4 +1,4 @@
-"""Agent sessions: one per case and one per fault, append-only (plan section 9).
+"""Agent sessions: one per case and one per fault, append-only.
 
 Every event, model output, tool call, tool result and staff note is stored verbatim.
 One turn at a time per session, enforced with a lease on the ``agent_sessions`` row;

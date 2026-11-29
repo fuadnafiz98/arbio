@@ -232,6 +232,8 @@ function buildDivertContacts(role: PagerRole, people: PersonRecord[]): DivertCon
   return curated.sort((a, b) => Number(b.availableNow) - Number(a.availableNow))
 }
 
+let sharedPagerAudioCtx: AudioContext | null = null
+
 function playPagerChime() {
   if (typeof window === "undefined") return
   try {
@@ -239,7 +241,13 @@ function playPagerChime() {
       window.AudioContext ||
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
     if (!AudioCtx) return
-    const ctx = new AudioCtx()
+    if (!sharedPagerAudioCtx || sharedPagerAudioCtx.state === "closed") {
+      sharedPagerAudioCtx = new AudioCtx()
+    }
+    const ctx = sharedPagerAudioCtx
+    if (ctx.state === "suspended") {
+      void ctx.resume().catch(() => undefined)
+    }
     const now = ctx.currentTime
     ;[880, 1174.66].forEach((freq, i) => {
       const osc = ctx.createOscillator()

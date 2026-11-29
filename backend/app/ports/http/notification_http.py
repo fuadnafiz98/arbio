@@ -1,4 +1,4 @@
-"""HTTP client for the notification service (plan section 25.4)."""
+"""HTTP client for the notification service."""
 
 from typing import Any
 

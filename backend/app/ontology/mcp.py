@@ -88,10 +88,31 @@ async def _call_tool(services: Any, name: str, args: dict[str, Any]) -> Any:
 
 @mcp_router.post("/mcp")
 async def mcp_endpoint(request: Request) -> dict[str, Any]:
-    payload = await request.json()
+    try:
+        payload = await request.json()
+    except Exception:
+        return {
+            "jsonrpc": "2.0",
+            "id": None,
+            "error": {"code": -32700, "message": "Parse error: invalid JSON"},
+        }
+    if not isinstance(payload, dict):
+        return {
+            "jsonrpc": "2.0",
+            "id": None,
+            "error": {"code": -32600, "message": "Invalid Request: expected JSON object"},
+        }
     req_id = payload.get("id")
     method = payload.get("method")
-    params = payload.get("params") or {}
+    params = payload.get("params")
+    if params is None:
+        params = {}
+    elif not isinstance(params, dict):
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": {"code": -32602, "message": "Invalid params: expected JSON object"},
+        }
 
     if method == "initialize":
         return {
@@ -107,7 +128,15 @@ async def mcp_endpoint(request: Request) -> dict[str, Any]:
         return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
     if method == "tools/call":
         name = params.get("name")
-        arguments = params.get("arguments") or {}
+        arguments = params.get("arguments")
+        if arguments is None:
+            arguments = {}
+        elif not isinstance(arguments, dict):
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32602, "message": "Invalid arguments: expected JSON object"},
+            }
         try:
             data = jsonable(await _call_tool(request.app.state.services, name, arguments))
         except KeyError:

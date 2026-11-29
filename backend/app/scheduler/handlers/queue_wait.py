@@ -1,4 +1,4 @@
-"""``queue_wait``: band 1 or band 2 events waiting past first-reply deadline (plan sections 7, 21).
+"""``queue_wait``: band 1 or band 2 events waiting past first-reply deadline.
 
 Also flags the team handover if a band 1 case assigned to a person has not been acted on
 within 5 minutes.

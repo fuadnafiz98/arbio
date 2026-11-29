@@ -3,7 +3,7 @@
 Extraction is code: structured fields map directly, and prose is read with a small
 catalogue of patterns. It runs once per revision of each source, at load and when a
 source changes. Facts with the same subject and attribute and different values become
-``conflicting`` (section 12).
+``conflicting``.
 """
 
 import re

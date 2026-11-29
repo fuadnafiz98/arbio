@@ -1,4 +1,4 @@
-"""S04, the first milestone (plan sections 2 and 28), replayed end to end.
+"""S04, the first milestone, replayed end to end.
 
 Sarah gets the first update citing the forwarded email before 10:40; no ticket touches
 the heating; an admin takes over when she reports the new notice at 16:10 and the assist

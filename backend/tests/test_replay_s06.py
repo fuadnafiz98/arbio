@@ -1,4 +1,4 @@
-"""S06, two families and one flat (plan section 2, stretch): one joint decision for two cases.
+"""S06, two families and one flat (stretch): one joint decision for two cases.
 
 The Hoffmanns want to stay until 13:00; the Bergers, with a child and a dog, want to
 come in early. Both depend on the same clean, so one decision names both cases and

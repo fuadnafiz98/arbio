@@ -1,4 +1,4 @@
-"""The reply regression set (plan section 28).
+"""The reply regression set.
 
 Five recorded automatic replies were wrong about a fact, not about wording: the washing
 machine, the Vodafone Station, "wait a minute", "Of course!" and "open the window". Each

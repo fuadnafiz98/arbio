@@ -2,7 +2,7 @@
 
 Reservations are not part of the ``one_hold_per_night`` constraint (the pack already
 holds a double booking), so availability is this one place that reads live
-reservations and active holds together (plan section 5).
+reservations and active holds together.
 
 Replacement order (HOW_WE_WORK section 10): same building and same type, same building
 and equal or better, nearby and the same category, anywhere in the city. A replacement

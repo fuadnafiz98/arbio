@@ -1,4 +1,4 @@
-"""The scheduler's tick (plan section 21).
+"""The scheduler's tick.
 
 On every clock tick it runs each enabled task where
 ``coalesce(override_next_run_at, next_run_at) <= now``. After a run it clears the
@@ -156,7 +156,7 @@ async def run_task(services: Any, task: Any) -> dict[str, Any]:
         if outcome != "expired":
             base = task["next_run_at"]
             if task["override_next_run_at"] and base and base > now:
-                # The override ran; the base schedule is untouched (section 21).
+                # The override ran; the base schedule is untouched.
                 nxt = base
             else:
                 nxt = next_run(
@@ -209,7 +209,7 @@ async def run_task(services: Any, task: Any) -> dict[str, Any]:
 
 
 async def tick(services: Any) -> list[dict[str, Any]]:
-    """Run every due task once and refresh ranks for open cases on each clock tick (section 7)."""
+    """Run every due task once and refresh ranks for open cases on each clock tick."""
     ran = []
     for task in await due_tasks(services):
         ran.append(await run_task(services, task))

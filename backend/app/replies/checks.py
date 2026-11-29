@@ -1,10 +1,14 @@
-"""Code checks on a reply before it is sent (plan section 19).
+"""Code checks on a reply before it is sent.
 
 Every time, date, amount, name and flat number in the text must be licensed by the
 brief. Both sides are parsed to one form first, so "16 Uhr", "4 pm", "16:00" and
 ``2026-11-28T16:00:00+01:00`` are the same time, and "234 EUR", "234 €" and "234 euros"
 are the same amount. Two failures always block: a credential in the text and an
 unconfirmed fact stated as true. The others send the draft back for one rewrite.
+
+Design note: times, dates, amounts, names and flat numbers can be compared exactly, so
+code catches a wrong one without relying on a second model's opinion. It checks only
+what it can parse; tone and claims outside those types are left to the critic.
 """
 
 import re

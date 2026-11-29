@@ -307,20 +307,22 @@ async def sweep_unit_devices(
                     recommended_action="emergency",
                     trade="plumber",
                 )
-            elif (
-                reading.get("humidity_pct") is not None
-                and float(reading["humidity_pct"]) >= sensor_adapter.HIGH_HUMIDITY_PCT
-            ):
-                await add_issue(
-                    device_id=sns["resource_id"],
-                    device_name=sns["name"],
-                    category=kind,
-                    code="high_humidity",
-                    severity="normal",
-                    detail=f"High humidity ({reading['humidity_pct']}%) reported by {sns['name']}",
-                    recommended_action="cleaning_checklist",
-                    trade="cleaning",
-                )
+            elif reading.get("humidity_pct") is not None:
+                try:
+                    humidity = float(reading["humidity_pct"])
+                except (TypeError, ValueError):
+                    humidity = None
+                if humidity is not None and humidity >= sensor_adapter.HIGH_HUMIDITY_PCT:
+                    await add_issue(
+                        device_id=sns["resource_id"],
+                        device_name=sns["name"],
+                        category=kind,
+                        code="high_humidity",
+                        severity="normal",
+                        detail=f"High humidity ({reading['humidity_pct']}%) reported by {sns['name']}",
+                        recommended_action="cleaning_checklist",
+                        trade="cleaning",
+                    )
 
         elif kind == "wifi_router":
             if reading.get("wan_up") is False:

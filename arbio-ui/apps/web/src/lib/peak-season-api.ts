@@ -46,7 +46,11 @@ function buildActorHeaders(
 async function readJsonSafe<T>(res: Response): Promise<T> {
   const text = await res.text()
   if (!text) return {} as T
-  return JSON.parse(text) as T
+  try {
+    return JSON.parse(text) as T
+  } catch {
+    return {} as T
+  }
 }
 
 async function readApiError(res: Response, fallback: string): Promise<string> {

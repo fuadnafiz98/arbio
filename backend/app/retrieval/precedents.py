@@ -1,4 +1,4 @@
-"""Precedents: closed needs, what was done and how it ended (plan section 13)."""
+"""Precedents: closed needs, what was done and how it ended."""
 
 from typing import Any
 

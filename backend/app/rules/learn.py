@@ -1,4 +1,4 @@
-"""Learning new rules from rule gaps, feedback, and takeovers (plan section 15)."""
+"""Learning new rules from rule gaps, feedback, and takeovers."""
 
 from typing import Any
 

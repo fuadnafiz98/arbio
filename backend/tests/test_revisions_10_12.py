@@ -1,4 +1,4 @@
-"""Unit tests for IMPLEMENTATION_PLAN.md Revisions 10, 11, and 12 (plan section 28).
+"""Unit tests for revisions 10, 11, and 12.
 
 Covers:
 - Fact vocabulary, snapshot hashing, and two-tier fact_attr matching
@@ -14,7 +14,7 @@ Covers:
 - Quiet hours (22:00-07:00 local time vs band 1 override vs recent guest reply)
 - Templated replies (safety, credential, holding)
 - UTC formatting ending in Z and DST-safe cron scheduling (March clock change)
-- Closed tool registry matching section 10 (no start_playbook/advance_step/switch_playbook)
+- Closed tool registry (no start_playbook/advance_step/switch_playbook)
 - Seed rules validation against seed playbooks
 - LLM_CACHE_MODE=replay raising CacheMissError on miss
 """
@@ -516,7 +516,7 @@ def test_fixes_redaction_webhooks_turn_reply_feedback_clickhouse_templates():
     assert "{{cred:evt-123456789abc:building_code}}" in cleaned
     assert len(found) == 1 and found[0].scope_type == "event"
 
-    # 2. Section 25.5 dot-separated webhook kinds map cleanly on EventIn.
+    # 2. Dot-separated webhook kinds map cleanly on EventIn.
     assert EventIn(kind="message.inbound", sender_type="guest", text="Hi").kind == "guest_message"
     assert EventIn(kind="message.sent_by_person", text="Hi").kind == "staff_message"
     assert EventIn(kind="notification.delivered").kind == "notification_status"

@@ -1,4 +1,4 @@
-"""Scheduler handlers, by name (plan section 21).
+"""Scheduler handlers, by name.
 
 A handler is ``async def run(services, task_row) -> dict`` returning at least
 ``{"events": n, "findings": n}``. Handlers write findings and emit events; they never
@@ -50,7 +50,7 @@ HANDLERS: dict[str, Handler] = {
 
 
 async def startup_sweep(services: Any) -> list[dict[str, Any]]:
-    """Run every protected check once over the whole pack, now (section 21).
+    """Run every protected check once over the whole pack, now.
 
     The seeds put ``next_run_at`` on the first base-schedule time after the snapshot, so
     the sweep sets a one-off override at ``now``; after the run each check returns to
@@ -74,7 +74,7 @@ async def startup_sweep(services: Any) -> list[dict[str, Any]]:
 async def end_tasks_for(
     tx: Tx, *, case_id: int | None = None, fault_id: int | None = None, reason: str
 ) -> int:
-    """Disable the open tasks of a case or fault when it closes (section 21)."""
+    """Disable the open tasks of a case or fault when it closes."""
     if case_id is None and fault_id is None:
         return 0
     col = scheduled_tasks.c.case_id if case_id is not None else scheduled_tasks.c.fault_id

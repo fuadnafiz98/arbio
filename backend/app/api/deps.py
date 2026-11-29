@@ -31,7 +31,7 @@ def error_response(
 
 
 def page(items: list[Any], limit: int, cursor: str | None) -> dict[str, Any]:
-    """``{"items": [...], "next_cursor": ...}`` with an opaque offset cursor (section 24.1)."""
+    """``{"items": [...], "next_cursor": ...}`` with an opaque offset cursor."""
     start = decode_cursor(cursor)
     chunk = items[start : start + limit]
     nxt = start + limit
@@ -82,7 +82,7 @@ async def require_permission(
     resource: dict | None = None,
     context: dict | None = None,
 ) -> None:
-    """Every user action that changes something asks the permission port (section 24.1)."""
+    """Every user action that changes something asks the permission port."""
     from app.ports.permission import PermissionUnavailable
 
     try:

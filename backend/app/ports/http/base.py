@@ -1,4 +1,4 @@
-"""Shared behaviour for every call to an out-of-scope service (plan section 25.1).
+"""Shared behaviour for every call to an out-of-scope service.
 
 A 5 second time-out; 3 tries with back-off on time-outs and 5xx, never on 4xx; the
 backend's own service token; ``Idempotency-Key`` on every change; ``X-Correlation-Id``

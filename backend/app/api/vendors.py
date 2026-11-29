@@ -1,4 +1,4 @@
-"""Vendor directory (plan section 24.4, role ``admin``): the data the agent chooses from.
+"""Vendor directory (role ``admin``): the data the agent chooses from.
 
 Changes ask the permission port: ``vendor:edit`` for records, preferences and trades,
 ``vendor:approve`` to make a ``candidate`` or ``incomplete`` vendor active. Pausing a

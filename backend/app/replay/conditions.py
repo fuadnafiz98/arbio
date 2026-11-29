@@ -1,4 +1,4 @@
-"""One hand-written predicate per conditional pack event (plan section 28).
+"""One hand-written predicate per conditional pack event.
 
 A conditional event (its text starts with "If") is released only when its condition
 holds in the engine's records at the event's time. Each predicate reads records, never

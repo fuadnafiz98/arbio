@@ -1,4 +1,4 @@
-"""The assist panel: an assist turn per new event while a person is in charge (section 20).
+"""The assist panel: an assist turn per new event while a person is in charge.
 
 An assist turn is read-only for the conversation: it stores ``assist_items`` beside it
 (the next action, a suggested reply that already passed the code checks, warnings,

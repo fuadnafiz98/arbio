@@ -1,4 +1,4 @@
-"""HTTP client for the permission service (plan section 25.3). Fails closed."""
+"""HTTP client for the permission service. Fails closed."""
 
 from typing import Any
 

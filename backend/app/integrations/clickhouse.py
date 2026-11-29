@@ -1,4 +1,4 @@
-"""The five ClickHouse log tables, written in batches (plan section 6).
+"""The five ClickHouse log tables, written in batches.
 
 Rows go to an in-memory buffer and are flushed with ``INSERT ... FORMAT JSONEachRow``
 over ClickHouse's HTTP interface. If ClickHouse is unreachable the buffer is kept,

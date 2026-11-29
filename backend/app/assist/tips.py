@@ -1,4 +1,4 @@
-"""What the assist panel and the case card know about a case (plan sections 20 and 26).
+"""What the assist panel and the case card know about a case.
 
 Everything here reads records and computes items; nothing changes a record. The panel
 (``panel.py``) stores the items, the case API shows the three-line card (what is owed
@@ -346,7 +346,7 @@ def notices(ctx: CaseContext) -> list[dict[str, Any]]:
 
 
 def next_action(ctx: CaseContext) -> dict[str, Any]:
-    """Who owes the next step and by when (plan section 20)."""
+    """Who owes the next step and by when."""
     case, first = ctx.case, ctx.first_name
     person = case["behind_person_name"] if case["mode"] == "person" else None
     owner = person or "agent"
@@ -855,7 +855,7 @@ def equipment_points(ctx: CaseContext) -> list[Point]:
 
 
 def compose_brief(ctx: CaseContext) -> Brief:
-    """A reply the person could send now, built from the case's records (plan section 20)."""
+    """A reply the person could send now, built from the case's records."""
     by = next_update_at(ctx)
     points: list[Point] = []
     open_needs = ctx.open_needs

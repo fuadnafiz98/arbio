@@ -1,4 +1,4 @@
-"""The phrase table: the offline drafter (plan sections 14 and 19).
+"""The phrase table: the offline drafter.
 
 Each point key renders to one sentence in English and German. A point whose fact is
 not ``confirmed`` renders from the hedged table, so a claimed or conflicting fact is

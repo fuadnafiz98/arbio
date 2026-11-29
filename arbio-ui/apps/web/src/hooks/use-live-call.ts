@@ -61,6 +61,11 @@ function downsampleTo16kPcm(input: Float32Array, inputSampleRate: number): Int16
   return out
 }
 
+/**
+ * Design note: audio is sent as raw PCM behind a one-byte tag, which avoids base64
+ * inside JSON and keeps frames small. Control messages stay JSON on the same socket.
+ * The audio is uncompressed, so it uses more bandwidth than a codec such as Opus would.
+ */
 function buildTaggedFrame(tag: number, pcm16: Int16Array): ArrayBuffer {
   const buf = new ArrayBuffer(1 + pcm16.byteLength)
   const view = new Uint8Array(buf)

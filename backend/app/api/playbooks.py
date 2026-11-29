@@ -1,4 +1,4 @@
-"""Playbooks and rules (plan section 24.10)."""
+"""Playbooks and rules."""
 
 from typing import Annotated, Any, Literal
 
@@ -221,7 +221,7 @@ async def set_status(
     return jsonable(_version(updated))
 
 
-# --------------------------------------------------------------------------- rules (section 24.10)
+# --------------------------------------------------------------------------- rules
 
 
 @router.get("/playbooks/{playbook_id}/rules")

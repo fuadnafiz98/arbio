@@ -2,7 +2,7 @@
 
 Every engine module talks to the database through ``Tx``. Its helpers add the
 ``organisation_id`` filter to selects, updates and deletes and stamp it on inserts,
-so no query can forget it (plan section 5).
+so no query can forget it.
 """
 
 import asyncio

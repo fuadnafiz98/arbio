@@ -1,7 +1,11 @@
-"""Hard rules: safety limits, not policy (plan section 11).
+"""Hard rules: safety limits, not policy.
 
 No permission answer, playbook or feedback overrides them. Each check returns ``None``
 when the call may continue, a refusal reason, or a forced ``ask`` (owner consent).
+
+Design note: the limits are plain code in one file, so the learning loop can change
+playbooks and rules without moving them. Several checks match keywords in free text
+(see the patterns below), so they are only as good as those word lists.
 """
 
 import re
@@ -311,13 +315,14 @@ async def check(ctx: ToolCtx, tx: Tx, name: str, args: Any) -> RuleResult:
                     elif result.force_ask is None:
                         vendor_id = repair["vendor_id"]
                         vendor = await tx.get(vendors, vendor_id) if vendor_id is not None else None
+                        title = spec.get("title") or "repair"
                         result.rule = 5
                         result.force_ask = {
                             "approver_type": "property_manager",
                             "approver_ref": owner,
                             "kind": "owner_consent",
-                            "title": f"Approve {spec['title']}",
-                            "question": f"Approve up to {amount:g} EUR for {spec['title']}?",
+                            "title": f"Approve {title}",
+                            "question": f"Approve up to {amount:g} EUR for {title}?",
                             "why": f"Above the property's consent threshold of {threshold:g} EUR",
                             "options": [],
                             "amount_eur": amount,

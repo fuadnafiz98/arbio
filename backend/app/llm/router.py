@@ -1,4 +1,4 @@
-"""One call signature for every model call (plan section 14).
+"""One call signature for every model call.
 
 ``await router.ask(tier, prompt, tools=None, schema=None)``. Model ids come only from
 ``LLM_TIER{1,2,3}_MODEL``. Responses are cached in ``llm_cache`` so replays are cheap
@@ -7,6 +7,11 @@ and repeatable, and every call is logged to ClickHouse ``llm_calls``.
 When no model is configured for a tier (no key, or ``LLM_ENABLED=false``), the caller's
 ``offline`` function answers instead: a deterministic policy that follows the playbook
 steps in code. It is logged as tier 0 with model ``offline-policy``.
+
+Design note: with one entry point every model call is cached, logged and swappable by
+tier, and the offline policy lets tests, replays and a provider timeout go through the
+same harness. The offline policy is hand-written per playbook, so it covers only the
+playbooks it has handlers for.
 """
 
 import hashlib
@@ -30,7 +35,7 @@ TIMEOUTS = (TimeoutError, httpx.TimeoutException)
 
 
 class CacheMissError(ModelUnavailable):
-    """Raised in ``LLM_CACHE_MODE=replay`` when a recorded response is missing (section 14)."""
+    """Raised in ``LLM_CACHE_MODE=replay`` when a recorded response is missing."""
 
 
 class Router:
@@ -106,7 +111,7 @@ class Router:
                     max_seconds=self._seconds_left(deadline),
                 )
             except CacheMissError:
-                raise  # in replay mode, a cache miss fails the run immediately (section 14)
+                raise  # in replay mode, a cache miss fails the run immediately
             except Exception as exc:  # provider errors vary; the harness falls back
                 tried.append(f"{model}:{type(exc).__name__}")
                 return None, isinstance(exc, TIMEOUTS)
@@ -116,7 +121,7 @@ class Router:
         plan = [] if code_only and offline is not None else self.tiers_from(tier)
         timed_out = False
         for t in plan:
-            for attempt in range(2):  # one retry, then one tier up (section 8)
+            for attempt in range(2):  # one retry, then one tier up
                 out, timed_out = await attempt_call(t, attempt)
                 if out is not None:
                     return out

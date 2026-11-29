@@ -1,4 +1,4 @@
-"""Guest dashboard (plan section 24.3).
+"""Guest dashboard.
 
 Role ``guest``. The stay comes from the ``reservation_ids`` claim; another stay is a
 404. Nothing here returns another guest's data, a property manager's information or
@@ -262,7 +262,7 @@ async def submit_message(
                 "duplicate": True,
             }
         unit = await tx.get(units, rsv["unit_id"])
-        # Codes a guest types are taken out before anything is stored (section 7).
+        # Codes a guest types are taken out before anything is stored.
         text, found = services.redactor.scrub(
             body.text, Scope(rid, rsv["unit_id"], unit["property_id"] if unit else None)
         )

@@ -1,4 +1,4 @@
-"""Answers permission checks from ``config/policy.stub.json`` (plan section 25.6)."""
+"""Answers permission checks from ``config/policy.stub.json``."""
 
 import json
 from collections.abc import Callable

@@ -1,4 +1,4 @@
-"""What code does in a turn without a model (plan sections 5, 8 and 17).
+"""What code does in a turn without a model.
 
 ``apply_without_model``: heartbeats, a "thanks", proof from the guest, fault updates
 to every affected stay, closing a fault on proof of repair.
@@ -75,7 +75,7 @@ async def _guest_confirms(tx: Tx, case: Row, text: str) -> bool:
 
 
 async def _expire_offers(tx: Tx, ctx: ToolCtx) -> int:
-    """An offer not accepted by its answer_by time goes back for the next vendor (section 17)."""
+    """An offer not accepted by its answer_by time goes back for the next vendor."""
 
     where = [tickets.c.status == "offered", tickets.c.answer_by <= ctx.now()]
     if ctx.case:
@@ -119,7 +119,7 @@ async def _expire_offers(tx: Tx, ctx: ToolCtx) -> int:
 
 
 async def _reoffer_declined_ticket(tx: Tx, ctx: ToolCtx, ticket_id: int) -> bool:
-    """Code reaction (sections 17 & 18): on decline or expiry, offer to the next vendor with no model call.
+    """Code reaction: on decline or expiry, offer to the next vendor with no model call.
 
     An emergency-rate candidate becomes a choice decision. After two failed offers or with no
     candidate left, the ticket stays open with the PM team behind the case.
@@ -140,7 +140,7 @@ async def _reoffer_declined_ticket(tx: Tx, ctx: ToolCtx, ticket_id: int) -> bool
         return False
     excluded = list(t["excluded_vendor_ids"] or [])
     if len(excluded) >= 2:
-        # After two failed offers, leave with Property Management (section 18).
+        # After two failed offers, leave with Property Management.
         return True
     now = ctx.now()
     window_start = t["planned_at"] or now
@@ -952,7 +952,7 @@ async def end_of_turn(
                 "at": now,
             },
         )
-    # A guest who is owed a reply gets one, through the pipeline (section 8, step 7).
+    # A guest who is owed a reply gets one, through the pipeline.
     # It goes out before the case changes hands: once a person leads, the agent only
     # suggests, and the guest would hear nothing until that person writes.
     if (

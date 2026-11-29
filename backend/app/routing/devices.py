@@ -1,4 +1,4 @@
-"""Device events: the lock's own reports (plan section 21; replay world in section 28).
+"""Device events: the lock's own reports.
 
 A battery or reachability report updates the lock and joins the unit's lock fault. A
 door opened with a guest's code is proof ``lock_opened`` for that guest's access need.

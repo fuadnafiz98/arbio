@@ -1,4 +1,4 @@
-"""Keeps the pack's timeline consistent with what the engine did (plan section 28).
+"""Keeps the pack's timeline consistent with what the engine did.
 
 - The 18:30 "battery critical" and 23:46 "lock not reachable" events are withheld once a
   battery job on that lock is proven, and Daniel's 23:46 code entry then produces a

@@ -1,4 +1,4 @@
-"""A rolling summary of older turns when the unsummarised part passes a budget (section 9)."""
+"""A rolling summary of older turns when the unsummarised part passes a budget."""
 
 from typing import Any
 

@@ -1,4 +1,4 @@
-"""Feedback on decisions (plan sections 23 and 24.12). Role ``admin``."""
+"""Feedback on decisions. Role ``admin``."""
 
 from typing import Annotated, Literal
 

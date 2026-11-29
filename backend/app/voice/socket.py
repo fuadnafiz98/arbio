@@ -345,7 +345,14 @@ class Connection:
                 if live is not None:
                     done, _ = await asyncio.wait({live}, timeout=LIVE_FINISH_TIMEOUT)
                     if done:
-                        text = live.result()
+                        try:
+                            text = live.result()
+                        except (asyncio.CancelledError, Exception) as exc:
+                            log.warning(
+                                "Gemini Live input transcript failed (%s); falling back",
+                                type(exc).__name__,
+                            )
+                            text = ""
                     else:
                         log.info("Gemini Live did not finish the input transcript in time")
                         live.cancel()

@@ -1,4 +1,4 @@
-"""Deterministic rule evaluator (plan section 15).
+"""Deterministic rule evaluator.
 
 Evaluation order within a step is fixed:
   1. ``never``    — forbids tools or phrases in this step
@@ -180,7 +180,7 @@ def evaluate_step(
     *,
     skip: set[int] | None = None,
 ) -> EvalResult:
-    """Evaluate active rules for one step in the fixed order of section 15."""
+    """Evaluate active rules for one step in the fixed order."""
     skip_ids = skip or set()
     ordered = _ordered(rules)
     res = EvalResult()

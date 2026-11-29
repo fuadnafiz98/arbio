@@ -1,5 +1,5 @@
 {
-  "_note": "Placeholders until Arbio confirms them (plan sections 7 and 11). Minutes.",
+  "_note": "Placeholders until Arbio confirms them. Minutes.",
   "timezone": "Europe/Berlin",
   "shift_hours": {"from": "07:00", "to": "23:00"},
   "quiet_hours": {"from": "22:00", "to": "07:00"},

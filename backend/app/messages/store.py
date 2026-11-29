@@ -1,8 +1,8 @@
 """Every outgoing message is stored first; delivery is a row in ``outbound_calls``.
 
 The row is written in the same transaction as the message and sent after commit by
-the dispatcher (section 5). Credential handles stay handles here; the notification
-service resolves them at send time from ``secrets`` (section 25.4).
+the dispatcher. Credential handles stay handles here; the notification
+service resolves them at send time from ``secrets``.
 """
 
 from datetime import datetime
@@ -143,7 +143,7 @@ async def send_outbound(
         .returning(messages)
     )
     row = await tx.first(stmt)
-    if row is None:  # a repeated call returns the first result (section 8)
+    if row is None:  # a repeated call returns the first result
         existing = await tx.first(tx.select(messages, messages.c.idem_key == idem_key))
         assert existing is not None
         return existing

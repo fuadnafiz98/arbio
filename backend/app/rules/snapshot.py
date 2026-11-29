@@ -1,7 +1,12 @@
-"""Fact snapshot built live from records plus routing's observations (plan sections 8, 15).
+"""Fact snapshot built live from records plus routing's observations.
 
 No second model call is made to build a snapshot. Every value is typed, UTC-consistent,
 and serialized deterministically so ``snapshot_hash()`` is identical for identical state.
+
+Design note: rules read values built from records and the hash is stable, so the same
+state gives the same rule decision and stored snapshots can be backtested later.
+Routing's observations come from its read of the message (the small model, or keyword
+matching when none is configured), so that part of a snapshot is as reliable as that read.
 """
 
 import hashlib

@@ -1,4 +1,4 @@
-"""Vendor dashboard (plan section 24.4, role ``vendor``).
+"""Vendor dashboard (role ``vendor``).
 
 A vendor sees only tickets whose owner is its ``vendor_id``; a worker sees the ones
 assigned to them or to nobody. Briefs are built from ``tickets.brief`` and the flat's
@@ -1204,7 +1204,7 @@ async def _record_vendor_progress(
     blocked_on: str | None,
     eta: datetime | None,
 ) -> None:
-    # Code reaction (section 17): blocked or new ETA updates linked fault, flags
+    # Code reaction: blocked or new ETA updates linked fault, flags
     # threatened promises, wakes linked cases, and re-ranks them.
     if blocked_on or eta:
         from app.db.models import promises as promises_tbl

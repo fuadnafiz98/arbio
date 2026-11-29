@@ -1,4 +1,4 @@
-"""The gate (plan section 11).
+"""The gate.
 
 Checks run in this order and the first failure decides: hard rules, fact status,
 audience, consent, then the permission port's answer. ``allow`` runs and is logged;
@@ -8,6 +8,11 @@ ticket and the call waits; ``deny`` is refused with the reason.
 Each changing call is idempotent: its key is the event id, the tool and a hash of the
 arguments. A repeated call returns the first result. The tool's own rows and the tool
 result in the session are written in one short transaction.
+
+Design note: every change, whether a rule, the model or a voice call asked for it, passes
+this one place, so the checks are enforced in code and do not depend on what a prompt
+says. The gate is only as strict as the checks listed above; it does not judge whether
+an allowed action was a good idea.
 """
 
 import logging
@@ -252,7 +257,7 @@ async def submit(ctx: ToolCtx, tool: Tool, args: BaseModel, *, idem: str | None 
             return Verdict(status=status, result=raw, decision_id=stored["decision_id"])
 
     async with services.db.tx() as tx:
-        # 0. A case in person mode: the agent sends nothing to the guest (section 20).
+        # 0. A case in person mode: the agent sends nothing to the guest.
         if ctx.mode == "assist" and tool.name in (
             "message_guest",
             "ask_clarifying_question",
@@ -274,7 +279,23 @@ async def submit(ctx: ToolCtx, tool: Tool, args: BaseModel, *, idem: str | None 
             a = args.model_dump(mode="json")
 
         # 1. Hard rules.
-        rule = await hard_rules.check(ctx, tx, tool.name, args)
+        try:
+            rule = await hard_rules.check(ctx, tx, tool.name, args)
+        except PermissionUnavailable:
+            if ctx.case:
+                await tx.set(
+                    cases,
+                    ctx.case["id"],
+                    flags=list({*(ctx.case["flags"] or []), "permission_unavailable"}),
+                )
+            v = Verdict(
+                "refused", reason="The permission service is unreachable; no changing tool runs"
+            )
+            v.decision_id = await _record(
+                tx, ctx, tool.name, a, verdict="refused", level=None, answer=None, result=None
+            )
+            await _append_result(tx, ctx, tool.name, idem, v)
+            return v
         if rule.refuse:
             v = Verdict("refused", reason=f"Hard rule {rule.rule}: {rule.refuse}")
             v.decision_id = await _record(
@@ -351,7 +372,7 @@ async def submit(ctx: ToolCtx, tool: Tool, args: BaseModel, *, idem: str | None 
         ):
             level = "allow" if level == "ask" else level
         elif ctx.force_ask and level in ("allow", "notify") and tool.name not in _ALWAYS_ALLOWED:
-            # A trial playbook or an unknown problem: every step above allow asks (section 15/16).
+            # A trial playbook or an unknown problem: every step above allow asks.
             if level == "notify":
                 level = "ask"
 
@@ -457,7 +478,7 @@ async def submit(ctx: ToolCtx, tool: Tool, args: BaseModel, *, idem: str | None 
             await _append_result(tx, ctx, tool.name, idem, v)
             return v
 
-        # Person mode (section 20): allow-level back-office tools run; notify-level tools wait
+        # Person mode: allow-level back-office tools run; notify-level tools wait
         # as proposed-action cards for the person to run with one click.
         if (
             ctx.mode == "assist"
@@ -543,13 +564,22 @@ async def submit(ctx: ToolCtx, tool: Tool, args: BaseModel, *, idem: str | None 
                 case_ids=case_ids,
                 fault_id=ctx.fault_id,
                 unit_id=unit_ref,
-                waiting=(ctx.session_id, tool.name, a, idem, None),
+                waiting=[
+                    {
+                        "session_id": ctx.session_id,
+                        "tool": tool.name,
+                        "args": a,
+                        "idem_key": idem,
+                        "decision_id": None,
+                    }
+                ],
             )
             if other_case and other_case != ctx.case_id:
                 other_session = await session_store.for_subject(tx, "case", int(other_case))
                 if other_session:
                     await decision_tickets.add_waiting(
                         tx,
+                        services,
                         ticket["id"],
                         session_id=other_session["id"],
                         tool="wait",
@@ -559,7 +589,7 @@ async def submit(ctx: ToolCtx, tool: Tool, args: BaseModel, *, idem: str | None 
             v = Verdict(
                 "pending_approval",
                 reason="Those nights are held by another case; joint decision opened",
-                decision_ticket_id=ticket["id"],
+                ticket_id=ticket["id"],
                 level="ask",
             )
             v.decision_id = await _record(
@@ -594,7 +624,7 @@ async def submit(ctx: ToolCtx, tool: Tool, args: BaseModel, *, idem: str | None 
             result=result,
             undo=undo,
         )
-        # Delivery caused by a notify-level action waits until its undo window passes (section 5).
+        # Delivery caused by a notify-level action waits until its undo window passes.
         if level == "notify" and answer and answer.undo_window_seconds:
             deliver_after = ctx.now() + timedelta(seconds=answer.undo_window_seconds)
             existing_set = set(before_outbound)
@@ -649,7 +679,7 @@ async def check_resume_freshness(
     args: dict[str, Any],
     ticket: Any,
 ) -> str | None:
-    """Re-check whether a resumed decision is still valid before running (plan section 11).
+    """Re-check whether a resumed decision is still valid before running.
 
     Returns a human-readable stale reason if something changed while waiting, else ``None``.
     """

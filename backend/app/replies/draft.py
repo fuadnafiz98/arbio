@@ -1,4 +1,4 @@
-"""Write a reply from its brief (plan section 19, stage "Draft").
+"""Write a reply from its brief (stage "Draft").
 
 A model writes directly in the guest's language, using the style guide and the closest
 ``style_examples``: the first draft on ``LLM_REPLY_DRAFT_TIER`` (tier 1 by default), a
@@ -110,7 +110,7 @@ async def write(
 
     now = services.now()
 
-    # Plan section 19: credential deliveries and first holding replies are always filled
+    # Credential deliveries and first holding replies are always filled
     # templates per language, not LLM-drafted text (even when a live model is enabled).
     if previous is None:
         tmpl = maybe_template(

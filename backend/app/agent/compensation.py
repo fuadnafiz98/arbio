@@ -1,4 +1,4 @@
-"""Compensation proposals from how bad the problem was and how long it lasted (section 11).
+"""Compensation proposals from how bad the problem was and how long it lasted.
 
 A threat of a bad review does not change the amount: this function never sees it.
 """

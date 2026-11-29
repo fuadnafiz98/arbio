@@ -1,4 +1,4 @@
-"""Assemble a turn's prompt, stable parts first so caching works (plan section 9).
+"""Assemble a turn's prompt, stable parts first so caching works.
 
 1 system rules and the tool list (passed as tools), 2 the need's pinned playbook,
 3 case state by code, 4 status lines of linked faults, 5 the context pack,

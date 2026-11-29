@@ -1,4 +1,4 @@
-"""S05, the 15:30 to 16:30 messages (plan section 28).
+"""S05, the 15:30 to 16:30 messages.
 
 Carlos's 15:30 message gets a reply within the first-reply deadline, and his 15:48
 message gets its own reply with the truth about the washing machine. Tickets exist for

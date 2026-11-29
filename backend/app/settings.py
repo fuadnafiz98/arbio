@@ -35,7 +35,7 @@ class Settings(BaseSettings):
     # Send prompts and model replies with each generation. Off: only metadata and token counts.
     langfuse_capture_content: bool = True
 
-    # Identity and the three out-of-scope services (plan section 25).
+    # Identity and the three out-of-scope services.
     auth_mode: Literal["dev", "jwt"] = "dev"
     ui_staff_sub: str = "80204b2637f39f058f9823c3"
     auth_base_url: HttpUrl | None = None

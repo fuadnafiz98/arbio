@@ -1,4 +1,4 @@
-"""Simulation, identity and personas (plan section 24.15).
+"""Simulation, identity and personas.
 
 The /sim endpoints exist only when SIM_MODE=true, for roles admin and service.
 """

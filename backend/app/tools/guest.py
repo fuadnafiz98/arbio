@@ -1,4 +1,4 @@
-"""Guest tools (plan section 10).
+"""Guest tools.
 
 A message is never the agent's raw text: ``message_guest`` takes a brief and the reply
 pipeline writes and checks the text. A message is stored and shown in the recipient's

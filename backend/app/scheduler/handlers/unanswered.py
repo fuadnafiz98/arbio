@@ -1,5 +1,5 @@
 """``unanswered``: the guest wrote last, or only an automatic reply followed, and the
-first-reply deadline has passed (plan sections 7 and 21).
+first-reply deadline has passed.
 
 A stay that ended more than 48 hours ago is skipped unless a message asks for
 something that still matters after the stay (money, an invoice, a lost item, a promise

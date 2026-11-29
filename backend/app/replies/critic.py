@@ -1,4 +1,4 @@
-"""The critic: a separate call that scores a draft on the rubric (plan section 19).
+"""The critic: a separate call that scores a draft on the rubric.
 
 It sees the draft, the guest's language and what the reply must cover, not the brief's
 reasoning. Below 0.6 the pipeline asks for one rewrite. Offline, the rubric is scored

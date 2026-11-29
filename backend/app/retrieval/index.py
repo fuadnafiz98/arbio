@@ -1,6 +1,6 @@
 """Chunk knowledge, notes, FAQs, job notes and emails into ``knowledge_chunks``.
 
-Every chunk keeps its scope, so search can filter by scope before ranking (section 13).
+Every chunk keeps its scope, so search can filter by scope before ranking.
 Text is already scrubbed of credentials when it gets here.
 """
 

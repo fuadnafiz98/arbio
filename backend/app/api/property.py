@@ -1,4 +1,4 @@
-"""Property manager dashboard (plan section 24.5, hard rules 5 and 8).
+"""Property manager dashboard (hard rules 5 and 8).
 
 Role ``property_manager``. Everything is limited to the flats behind ``property_ids``
 (properties, buildings or single flats); another property's issue is a 404. An issue is

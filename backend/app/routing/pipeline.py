@@ -1,4 +1,4 @@
-"""Routing: identify, split, attach, prioritise, then hand to sessions (plan section 7).
+"""Routing: identify, split, attach, prioritise, then hand to sessions.
 
 Events without references are resolved in this order: the ``by`` field against vendors,
 workers, staff and guests; that party's open tickets and today's jobs; unit and
@@ -174,7 +174,7 @@ async def attach_needs(
     *,
     language: str | None = None,
 ) -> list[Row]:
-    """A second report of the same situation joins the existing need (section 21)."""
+    """A second report of the same situation joins the existing need."""
     out: list[Row] = []
     unit = await tx.get(units, case["unit_id"]) if case["unit_id"] else None
     has_open = await tx.count(needs, needs.c.case_id == case["id"], needs.c.status == "open")
@@ -427,7 +427,7 @@ async def _route_guest_message(tx: Tx, services: Any, batch: list[Row], routed: 
         tx, services, case, ev, text, flags, batch_event_ids=tuple(item["id"] for item in batch)
     )
     if "danger" not in flags:
-        # Step 5: Rank the case and its linked tickets and faults (section 7).
+        # Step 5: Rank the case and its linked tickets and faults.
         from app.ranking.score import rank_linked
 
         await rank_linked(tx, services, case_id=case["id"], observations=observations)
