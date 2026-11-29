@@ -1,3 +1,4 @@
+import re
 from datetime import timedelta
 
 import pytest
@@ -135,7 +136,9 @@ async def test_unstructured_storm_bulletin_has_a_visible_human_review(app_client
     )
     async with services.db.tx() as tx:
         assert await tx.count(tickets, tickets.c.kind == "portfolio_readiness") == 1
-        fault = await tx.first(tx.select(faults, faults.c.source_ref == f"event:{outage['event_id']}"))
+        fault = await tx.first(
+            tx.select(faults, faults.c.source_ref == f"event:{outage['event_id']}")
+        )
         assert fault["family"] == "internet" and fault["scope"] == "property"
 
 
@@ -183,7 +186,9 @@ async def test_pack_mould_report_enters_person_mode_with_a_pm_fault(app_client):
     await post_event(client, services, "email", owner_reply, by="Lindenhof Grundbesitz GmbH")
     async with services.db.tx() as tx:
         owner_handover = await tx.first(
-            tx.select(tickets, tickets.c.title == "Owner Lindenhof Grundbesitz GmbH called or wrote")
+            tx.select(
+                tickets, tickets.c.title == "Owner Lindenhof Grundbesitz GmbH called or wrote"
+            )
         )
         assert owner_handover["owner_ref"] == "property_management_de"
         assert owner_handover["case_id"] is None
@@ -272,3 +277,69 @@ async def test_live_health_handover_works_when_agent_policy_is_disabled(app_clie
         assert not await tx.first(
             tx.select(messages, messages.c.case_id == case["id"], messages.c.direction == "out")
         )
+
+
+async def test_health_handover_tells_the_guest_who_takes_over_and_by_when(app_client):
+    client, services = app_client
+    guest = actor("guest", f"guest:{MOREAU}", reservation_ids=[MOREAU])
+    text = "Our daughter has a fever and keeps coughing at night. Her inhaler is nearly empty."
+    response = await client.post("/api/v1/guest/messages", headers=guest, json={"text": text})
+    assert response.status_code == 202, response.text
+    await drain(services)
+
+    async with services.db.tx() as tx:
+        case = await tx.first(tx.select(cases, cases.c.reservation_id == MOREAU))
+        sent = await tx.all(
+            tx.select(messages, messages.c.case_id == case["id"], messages.c.direction == "out")
+        )
+        assert len(sent) == 1
+        assert sent[0]["category"] == "intake_ack"
+        assert re.search(r"\b\d{2}:\d{2}\b", sent[0]["text"]) and "112" in sent[0]["text"]
+        assert case["mode"] == "person"
+        assert case["last_reply_at"] is None  # the person still owes the real reply
+        assert case["next_update_due_at"] is not None
+
+    response = await client.post(
+        "/api/v1/guest/messages", headers=guest, json={"text": "She is still coughing."}
+    )
+    assert response.status_code == 202, response.text
+    await drain(services)
+    async with services.db.tx() as tx:
+        assert (
+            await tx.count(
+                messages, messages.c.case_id == case["id"], messages.c.direction == "out"
+            )
+            == 1
+        )
+
+
+async def test_suspected_bed_bugs_open_one_unit_fault_and_hold_the_clean(app_client):
+    client, services = app_client
+    guest = actor("guest", f"guest:{MOREAU}", reservation_ids=[MOREAU])
+    text = "I think we have bed bugs. There are small brown bugs at the seam of the mattress."
+    for _ in range(2):
+        response = await client.post("/api/v1/guest/messages", headers=guest, json={"text": text})
+        assert response.status_code == 202, response.text
+        await drain(services)
+
+    async with services.db.tx() as tx:
+        found = await tx.all(
+            tx.select(
+                faults,
+                faults.c.scope_id == MOREAU_FLAT,
+                faults.c.family == "bed_bugs",
+                faults.c.status == "open",
+            )
+        )
+        assert len(found) == 1
+        assert "mattress" not in found[0]["symptom"].lower()
+        cleans = await tx.all(
+            tx.select(
+                tickets,
+                tickets.c.unit_id == MOREAU_FLAT,
+                tickets.c.title.ilike("%departure clean%"),
+            )
+        )
+        held = {t["reservation_id"] for t in cleans if t["status"] == "on_hold"}
+        assert MOREAU in held  # past cleans are already done; the coming ones wait
+        assert not [t for t in cleans if t["status"] in ("open", "offered", "accepted")]

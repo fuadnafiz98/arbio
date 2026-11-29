@@ -188,13 +188,30 @@ async def advance(
     to: datetime | None = None,
     by_minutes: int | None = None,
     to_next_event: bool = False,
+    background: bool = True,
 ) -> dict[str, Any]:
+    """Move the simulated clock and process what falls due.
+
+    ``background=False`` drains only the live queue; background findings (sweeps) are
+    left to the background workers, so a guest flow is not held up by them.
+    """
     async with services.db.activity():
-        return await _advance(services, to=to, by_minutes=by_minutes, to_next_event=to_next_event)
+        return await _advance(
+            services,
+            to=to,
+            by_minutes=by_minutes,
+            to_next_event=to_next_event,
+            background=background,
+        )
 
 
 async def _advance(
-    services: Any, *, to: datetime | None, by_minutes: int | None, to_next_event: bool
+    services: Any,
+    *,
+    to: datetime | None,
+    by_minutes: int | None,
+    to_next_event: bool,
+    background: bool = True,
 ) -> dict[str, Any]:
     if not services.clock.simulated:
         raise ValueError("The clock is real; SIM_MODE is off")
@@ -211,11 +228,12 @@ async def _advance(
         raise ValueError("Give to, by_minutes or to_next_event")
     if target < start:
         raise ValueError("The simulated clock cannot move backwards")
+    queue = None if background else "live"
     released = processed = tasks = 0
     current = start
     for _ in range(MAX_STEPS):
         # Work due now first (decisions made between advances, queued events).
-        processed += await drain(services)
+        processed += await drain(services, queue=queue)
         moment = await _next_moment(services, tl, current, target)
         if moment is None:
             break
@@ -227,12 +245,12 @@ async def _advance(
         tasks += len(await tick(services))
         async with services.db.tx() as tx:
             await world.react(tx, services)
-        processed += await drain(services)
+        processed += await drain(services, queue=queue)
         if current >= target:
             break
     if services.now() < target:
         services.clock.set(target)
-    processed += await drain(services)
+    processed += await drain(services, queue=queue)
     async with services.db.tx() as tx:
         await tx.execute(
             tx.update(sim_state, sim_state.c.organisation_id == tx.org).values(now=services.now())

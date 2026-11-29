@@ -117,11 +117,11 @@ async def test_sensitive_brief_goes_to_staff(app_client):
     assert all(c["passed"] for c in result["checks"])
 
 
-async def test_missing_need_point_is_rewritten_once_then_goes_to_staff(app_client):
+async def test_missing_need_point_goes_to_staff_without_a_rewrite(app_client):
     _, services = app_client
     result = await _run(services, sarah_brief(need_ids=[999]), "p:need")
     assert result["status"] == "needs_staff"
-    assert result["critic"]["rewritten"] is True
+    assert result["critic"]["rewritten"] is False
 
 
 async def test_assist_mode_suggests_and_never_sends(app_client):
@@ -140,3 +140,113 @@ async def test_assist_mode_suggests_and_never_sends(app_client):
     assert item["body"]["text"] == result["text"]
     assert item["body"]["translation_en"] == result["text"]
     assert all(c["passed"] for c in item["body"]["checks"])
+
+
+async def test_a_point_on_a_disputed_fact_becomes_finding_out_with_a_time(app_client):
+    import re
+
+    from app.db.models import facts, promises
+    from app.tools.guest import send_brief
+    from tests.test_engine import ctx_for
+
+    _, services = app_client
+    andreas = "rsv-56d7e9131edb"  # Lindenhof Studio 11; property.pets_allowed is disputed
+    ctx = await ctx_for(services, andreas)
+    async with services.db.tx() as tx:
+        fact = await tx.first(
+            tx.select(
+                facts,
+                facts.c.subject == ctx.case["unit_id"],
+                facts.c.attribute == "pets_allowed",
+            )
+        )
+        brief = Brief(
+            reservation_id=andreas,
+            points=[
+                Point(
+                    key="fact_answer",
+                    params={"label": "Pets", "value": "not allowed"},
+                    source=f"fact:{fact['id']}",
+                )
+            ],
+        )
+        result = await send_brief(ctx, tx, brief, idem_key="p:disputed")
+    assert result["status"] == "sent", result["checks"]
+    assert "not allowed" not in result["text"]
+    assert re.search(r"\b[0-2]?\d:[0-5]\d\b", result["text"])
+    async with services.db.tx() as tx:
+        made = await tx.count(promises, promises.c.case_id == ctx.case_id)
+    assert made == 1
+
+
+async def test_the_reply_language_is_the_one_the_guest_writes_in(app_client):
+    from app.tools.guest import send_brief
+    from tests.test_engine import ctx_for
+
+    _, services = app_client
+    ctx = await ctx_for(services, EMMA)  # booked in German
+    async with services.db.tx() as tx:
+        await tx.set(cases, ctx.case_id, language="en")  # but writes in English
+    ctx = await ctx_for(services, EMMA)
+    brief = Brief(
+        reservation_id=EMMA,
+        language="de",
+        points=[Point(key="fact_answer", params={"label": "Check-out", "value": "11:00"})],
+    )
+    async with services.db.tx() as tx:
+        english = await send_brief(ctx, tx, brief, idem_key="p:lang-en")
+        await tx.set(cases, ctx.case_id, language="de")
+    ctx = await ctx_for(services, EMMA)
+    async with services.db.tx() as tx:
+        german = await send_brief(
+            ctx, tx, brief.model_copy(update={"language": "en"}), idem_key="p:lang-de"
+        )
+        rows = {
+            r["idem_key"]: r["language"]
+            for r in await tx.all(
+                tx.select(
+                    reply_drafts, reply_drafts.c.id.in_([english["draft_id"], german["draft_id"]])
+                )
+            )
+        }
+    assert rows == {"p:lang-en": "en", "p:lang-de": "de"}
+
+
+async def test_a_yielding_reply_is_superseded_when_the_guest_wrote(app_client):
+    from app.events.envelope import EventIn
+    from app.events.queue import enqueue
+
+    _, services = app_client
+    async with services.db.tx() as tx:
+        await enqueue(
+            tx,
+            services,
+            EventIn(
+                kind="guest_message",
+                at=services.now(),
+                source="guest",
+                refs={"reservationResourceId": SARAH},
+                text="I'm locked out, the door code does not work",
+                dedupe_key="p:superseded:guest",
+            ),
+        )
+        before = len(await guest_thread(tx, SARAH))
+
+    async def run(**extra) -> dict:
+        async with services.db.tx() as tx:
+            case, _ = await ensure_case(tx, services, reservation_id=SARAH)
+            return await run_pipeline(
+                tx, services, case=case, brief=sarah_brief(), mode="agent",
+                idem_key="p:superseded", session_id=None, **extra,
+            )  # fmt: skip
+
+    result = await run(yield_to_guest=True)
+    assert result["status"] == "superseded"
+    assert result["message_id"] is None and result["draft_id"] is None
+    async with services.db.tx() as tx:
+        after = len(await guest_thread(tx, SARAH))
+        stored = await tx.count(reply_drafts, reply_drafts.c.idem_key == "p:superseded")
+    assert after == before
+    assert stored == 0  # a retried turn with the same key drafts again
+    again = await run()
+    assert again["status"] == "sent", again["checks"]

@@ -416,7 +416,8 @@ async def _route_guest_message(tx: Tx, services: Any, batch: list[Row], routed: 
     }
     from app.routing.split import language_of
 
-    written = language_of(text, default="") or (language if language else "")
+    # An explicit "please answer in X" wins over the language the guest writes in.
+    written = outcome.reply_language or language_of(text, default="") or (language or "")
     if written:
         values["language"] = written  # reply in the language the guest writes in
     if "legal" in flags and case["mode"] == "agent" and "danger" not in flags:
@@ -934,19 +935,30 @@ async def _route_stay_event(tx: Tx, services: Any, batch: list[Row], routed: Rou
     if ev["kind"] == "checkout" and not first_checkout:
         return
     state = {"arrival": "during_stay", "checkout": "post_checkout"}.get(ev["kind"])
+    update_vals: dict[str, Any] = {}
     if state:
+        update_vals["lifecycle_state"] = state
+    if ev["kind"] == "arrival":
+        update_vals["actual_checkin_at"] = services.now()
+    elif ev["kind"] == "checkout":
+        update_vals["actual_checkout_at"] = services.now()
+    if update_vals:
         await tx.execute(
-            tx.update(reservations, reservations.c.resource_id == rid).values(lifecycle_state=state)
+            tx.update(reservations, reservations.c.resource_id == rid).values(**update_vals)
         )
     if first_checkout:
         # The departure clean can start now; the vendor is told.
         from app.inventory import service as inv_service
+        from app.stays.lifecycle import evaluate_stay
         from app.tickets.service import by_goal_key, notify_sessions
 
         await inv_service.return_stay_reusables(tx, rid, now=services.now())
         clean = await by_goal_key(tx, f"reservation:{rid}:departure_clean")
         if clean:
             await notify_sessions(tx, services, clean, "guest_left", by="system")
+        updated_rsv = await tx.get(reservations, rid)
+        if updated_rsv is not None:
+            await evaluate_stay(tx, services, updated_rsv, force_events={"stay.after_departure"})
     case = await case_service.open_case_for(tx, rid)
     if case:
         await _case_target(tx, routed, case)

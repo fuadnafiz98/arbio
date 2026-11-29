@@ -34,6 +34,7 @@ from app.db.models import (
     sim_state,
     ticket_updates,
     tickets,
+    unit_sensors,
     units,
     vendors,
 )
@@ -294,6 +295,7 @@ class _Loader:
         await self._reservations()
         await self._locks(locks_doc, unit_docs, props, ancestor)
         await self._climate_devices()
+        await self._unit_sensors()
         people_docs = _read(self.pack, "people.json")
         await self._people(people_docs)
         await self._emails(places)
@@ -381,6 +383,30 @@ class _Loader:
         ]
         await self.tx.insert_many(climate_devices, rows)
         self.count("climate_devices", len(rows))
+
+    async def _unit_sensors(self) -> None:
+        """Mock apartment sensors from ``config/sensors.seed.json``."""
+        path = self.config / "sensors.seed.json"
+        if not path.exists():
+            return
+        known = set(self.unit_rows)
+        rows = [
+            {
+                "resource_id": s["resource_id"],
+                "unit_id": s["unit_id"],
+                "provider": s.get("provider"),
+                "name": s["name"],
+                "kind": s["kind"],
+                "status": s.get("status", "online"),
+                "battery": s.get("battery"),
+                "reading": s.get("reading") or {},
+                "raw": s,
+            }
+            for s in json.loads(path.read_text())["sensors"]
+            if not known or s["unit_id"] in known
+        ]
+        await self.tx.insert_many(unit_sensors, rows)
+        self.count("unit_sensors", len(rows))
 
     async def _locks(
         self, doc: dict[str, Any], unit_docs: list[dict], props: list[dict], ancestor

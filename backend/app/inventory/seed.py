@@ -1,5 +1,6 @@
 """Seed ``inventory_items`` from pack unit equipment/amenities and default property extra stock."""
 
+import re
 from typing import Any
 
 from sqlalchemy.dialects.postgresql import insert
@@ -186,7 +187,19 @@ ITEM_ALIASES: dict[str, list[str]] = {
         "fan",
         "ventilator",
     ],
+    "lift": [
+        "lift",
+        "elevator",
+        "aufzug",
+        "fahrstuhl",
+        "ascensore",
+        "ascenseur",
+        "ascensor",
+    ],
 }
+
+NO_LIFT = re.compile(r"\b(?:no|without|kein(?:en)?)\s+(?:lift|elevator|aufzug)\b", re.IGNORECASE)
+HAS_LIFT = re.compile(r"\b(?:lift|elevator|aufzug)\b", re.IGNORECASE)
 
 # Default property-level extra stock seeded for every property so guests can request
 # common extra items (requiring property owner approval) across any building.
@@ -247,6 +260,29 @@ PROPERTY_EXTRA_DEFAULTS: list[dict[str, Any]] = [
         "notes": "Portable electric heaters available on request.",
     },
 ]
+
+
+def _lift_item(unit: dict[str, Any]) -> dict[str, Any] | None:
+    """The building's lift as a unit inventory item, read from the unit profile.
+
+    "No lift" gives an ``unavailable`` item, any other mention an ``available`` one. A
+    unit whose profile says nothing gets no item, so ``check_inventory`` answers
+    ``not_found`` and the agent finds out instead of guessing.
+    """
+    prof = unit.get("profile") or {}
+    where = (prof.get("locationInBuilding") or "").strip()
+    text = " ".join([where, prof.get("description") or ""])
+    if NO_LIFT.search(text):
+        status, note = "unavailable", "No lift in the building"
+    elif HAS_LIFT.search(text):
+        status, note = "available", "The building has a lift"
+    else:
+        return None
+    return {
+        "name": "Lift",
+        "status": status,
+        "notes": f"{note}. Flat: {where}" if where else note,
+    }
 
 
 def _slug(name: str) -> str:
@@ -335,6 +371,33 @@ async def seed_inventory(tx: Tx) -> int:
                     "requires_approval": is_on_demand,
                     "fee_eur": None,
                     "notes": "; ".join(notes_parts) if notes_parts else None,
+                    "source": "pack",
+                }
+            )
+
+        lift = _lift_item(u["raw"])
+        if lift is not None and ("unit", uid, "lift", "in_room") not in seen_keys:
+            seen_keys.add(("unit", uid, "lift", "in_room"))
+            ok = lift["status"] == "available"
+            rows.append(
+                {
+                    "organisation_id": tx.org,
+                    "scope_type": "unit",
+                    "scope_id": uid,
+                    "inventory_type": "in_room",
+                    "name": lift["name"],
+                    "slug": "lift",
+                    "aliases": aliases_for(lift["name"], "lift"),
+                    "category": "fixed",
+                    "quantity_total": 1,
+                    "quantity_available": 1 if ok else 0,
+                    "status": lift["status"],
+                    "location": "Building",
+                    "instructions": None,
+                    "delivery_mode": "in_room",
+                    "requires_approval": False,
+                    "fee_eur": None,
+                    "notes": lift["notes"],
                     "source": "pack",
                 }
             )

@@ -9,6 +9,7 @@ import json
 from datetime import timedelta
 from typing import Any
 
+import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 
 from app.db.models import events
@@ -107,11 +108,62 @@ async def enqueue(tx: Tx, services: Any, ev: EventIn) -> tuple[int, bool]:
     return new_id, False
 
 
+GUEST_KINDS = ("guest_message", "voice_turn")
+
+
+def _rsv_of(table: Any) -> Any:
+    return sa.func.coalesce(
+        table.c.refs["reservationResourceId"].astext, table.c.refs["reservation_id"].astext
+    )
+
+
+def _pending_guest(g: Any, now: Any) -> list[Any]:
+    """A guest message or voice turn not handled yet (queued and due, or in a turn)."""
+    return [
+        g.c.kind.in_(GUEST_KINDS),
+        sa.or_(g.c.status == "processing", sa.and_(g.c.status == "queued", g.c.at <= now)),
+    ]
+
+
+async def guest_event_pending(tx: Tx, reservation_id: str | None, *, now: Any) -> bool:
+    """The guest wrote and that message has not been answered by a live turn yet."""
+    if not reservation_id:
+        return False
+    return (
+        await tx.count(events, *_pending_guest(events, now), _rsv_of(events) == reservation_id)
+        > 0
+    )
+
+
 async def claim_next(tx: Tx, now: Any, *, queue: str | None = None) -> Row | None:
     """Take the oldest due event in ``queue`` (FIFO by at, id), skipping locked rows."""
     where = [events.c.status == "queued", events.c.at <= now]
     if queue is not None:
         where.append(events.c.queue == queue)
+    if queue == "background":
+        # Background work on a stay waits while a guest message on it is still in flight.
+        from app.db.models import cases
+
+        g = events.alias("guest_ev")
+        rsv = sa.func.coalesce(
+            _rsv_of(events),
+            sa.select(cases.c.reservation_id)
+            .where(
+                cases.c.organisation_id == events.c.organisation_id,
+                sa.cast(cases.c.id, sa.Text) == events.c.refs["case_id"].astext,
+            )
+            .correlate(events)
+            .scalar_subquery(),
+        )
+        where.append(
+            ~sa.exists()
+            .where(
+                g.c.organisation_id == events.c.organisation_id,
+                *_pending_guest(g, now),
+                _rsv_of(g) == rsv,
+            )
+            .correlate(events)
+        )
     stmt = (
         tx.select(events, *where)
         .order_by(events.c.at, events.c.id)

@@ -9,7 +9,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from app.tools.names import ALL_TOOLS
+from app.tools.names import ALL_TOOLS, READ_TOOLS
 
 PROOF_TERMS = (
     "lock_opened",
@@ -68,6 +68,13 @@ class Proof(BaseModel):
         return set(self.all_of or []) <= seen
 
 
+class PlaybookTrigger(BaseModel):
+    event: Literal["stay.before_arrival", "stay.after_departure", "stay.times_changed"]
+    lead_hours: float | None = Field(default=None, ge=0, le=72)
+    delay_minutes: int = Field(default=15, ge=0, le=360)
+    check_tool: str | None = None
+
+
 class PlaybookBody(BaseModel):
     id: str = Field(pattern=r"^[a-z][a-z0-9_]+$")
     title: str
@@ -76,6 +83,7 @@ class PlaybookBody(BaseModel):
     situation_types: list[str] = []
     urgency: Literal["urgent", "high", "normal", "low"] = "normal"
     signals: list[str] = []
+    triggers: list[PlaybookTrigger] = []
     observations: dict[str, list[str | bool | int]] = {}
     guidance: str = ""
     gather: list[str] = []
@@ -114,4 +122,7 @@ def validate_body(body: dict) -> tuple[PlaybookBody | None, list[str]]:
     for term in pb.proof.terms():
         if term not in PROOF_TERMS:
             errors.append(f"proof: unknown term {term}")
+    for i, trig in enumerate(pb.triggers):
+        if trig.check_tool and trig.check_tool not in READ_TOOLS:
+            errors.append(f"triggers[{i}].check_tool: unknown read tool {trig.check_tool}")
     return (pb if not errors else None), errors

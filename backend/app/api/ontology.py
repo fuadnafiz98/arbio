@@ -20,6 +20,7 @@ from app.ontology.schema import (
     PredicateIn,
     SystemIn,
 )
+from app.rules import store as rule_store
 from app.services import Services
 
 router = APIRouter(prefix="/ontology", tags=["ontology"])
@@ -167,20 +168,27 @@ async def discover_ontology(
 
 @router.post("/learn", status_code=201)
 async def learn_ontology(body: OntologyLearnIn, claims: AdminClaims, services: Svc) -> dict:
-    async with services.db.tx() as tx:
-        result = await ontology_learn.propose_ontology_and_rule(
-            tx,
-            services,
-            case_id=body.case_id,
-            playbook_id=body.playbook_id,
-            step=body.step,
-            situation_type=body.situation_type,
-            reason=body.reason,
-            note=body.note,
-            evidence_decision_ids=body.evidence_decision_ids,
-            tool=body.tool,
-            created_by=claims.sub,
-        )
+    try:
+        async with services.db.tx() as tx:
+            result = await ontology_learn.propose_ontology_and_rule(
+                tx,
+                services,
+                case_id=body.case_id,
+                playbook_id=body.playbook_id,
+                step=body.step,
+                situation_type=body.situation_type,
+                reason=body.reason,
+                note=body.note,
+                evidence_decision_ids=body.evidence_decision_ids,
+                tool=body.tool,
+                created_by=claims.sub,
+            )
+    except rule_store.RuleError as exc:
+        raise ApiError(
+            422, "invalid_rule", "Rule failed validation", {"errors": exc.errors}
+        ) from exc
+    except ontology_store.OntologyError as exc:
+        raise ApiError(exc.status, exc.code, exc.message) from exc
     return jsonable(result)
 
 

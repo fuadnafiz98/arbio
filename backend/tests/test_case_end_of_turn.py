@@ -97,3 +97,34 @@ async def test_case_closure_precedes_turn_escalation(app_client, condition):
             assert not await tx.count(
                 scheduled_tasks, scheduled_tasks.c.case_id == ctx.case_id, scheduled_tasks.c.enabled
             )
+
+
+@pytest.mark.parametrize("mode", ["agent", "person"])
+async def test_a_held_reply_after_a_receipt_sends_one_holding_message(app_client, mode):
+    from app.db.models import messages
+    from app.messages.acknowledgment import ACKNOWLEDGMENT
+
+    _, services = app_client
+    ctx = await ctx_for(services, SARAH)
+    now = services.now()
+    async with services.db.tx() as tx:
+        await tx.set(cases, ctx.case_id, last_guest_message_at=now, last_reply_at=None, mode=mode)
+        ctx.case = await tx.get(cases, ctx.case_id)
+    ctx.mode = "agent" if mode == "agent" else "assist"
+    ctx.intake_acknowledged = True
+    ctx.reply_held = True
+
+    await end_of_turn(ctx, Budget(), changed=False)
+
+    async with services.db.tx() as tx:
+        out = await tx.all(
+            tx.select(
+                messages,
+                messages.c.case_id == ctx.case_id,
+                messages.c.direction == "out",
+                messages.c.category.is_distinct_from(ACKNOWLEDGMENT),
+            )
+        )
+    assert len(out) == (1 if mode == "agent" else 0)
+    if out:
+        assert "at the latest" in out[0]["text"]

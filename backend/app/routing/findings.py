@@ -29,6 +29,32 @@ async def _pm_team(tx: Tx, unit_id: str | None) -> str:
     return PM_TEAM.get(unit["city"] if unit else "", "property_management_de")
 
 
+def _unanswered_as_of(thread: list[Row], last_message_id: Any) -> list[Row] | None:
+    """The guest messages the finding is about, read as of its last message.
+
+    None when a reply followed that message with no guest message in between: the
+    finding is stale. Without a known message, the guest messages after the last reply.
+    """
+    at = next((i for i, m in enumerate(thread) if m["id"] == last_message_id), None)
+    if at is None:
+        last_out = max((m["at"] for m in thread if counts_as_guest_reply(m)), default=None)
+        return [
+            m for m in thread if m["direction"] == "in" and (last_out is None or m["at"] > last_out)
+        ]
+    for m in thread[at + 1 :]:
+        if m["direction"] == "in":
+            break
+        if counts_as_guest_reply(m):
+            return None
+    pending: list[Row] = []
+    for m in thread[: at + 1]:
+        if counts_as_guest_reply(m):
+            pending = []
+        elif m["direction"] == "in":
+            pending.append(m)
+    return pending
+
+
 async def route_finding(tx: Tx, services: Any, ev: Row, routed: Any) -> None:
     from app.routing.pipeline import _case_target, _fault_target, attach_needs
 
@@ -156,6 +182,12 @@ async def route_finding(tx: Tx, services: Any, ev: Row, routed: Any) -> None:
         if not rid:
             routed.unlinked = True
             return
+        # The guest's unanswered messages are read as if they had just arrived.
+        thread = await guest_thread(tx, rid)
+        pending = _unanswered_as_of(thread, refs.get("last_message_id"))
+        if pending is None:
+            return  # answered since the finding was raised: nothing to do
+        pending = pending[-4:]
         case, _ = await case_service.ensure_case(tx, services, reservation_id=rid)
         drafts: list[NeedDraft] = []
         if check == "commitments":
@@ -170,16 +202,7 @@ async def route_finding(tx: Tx, services: Any, ev: Row, routed: Any) -> None:
                 from app.db.models import promises
 
                 await tx.set(promises, refs["promise_id"], case_id=case["id"])
-        # The guest's unanswered messages are read as if they had just arrived.
-        thread = await guest_thread(tx, rid)
-        last_out = max(
-            (m["at"] for m in thread if counts_as_guest_reply(m)),
-            default=None,
-        )
-        pending = [
-            m for m in thread if m["direction"] == "in" and (last_out is None or m["at"] > last_out)
-        ]
-        text = "\n".join(m["text"] for m in pending[-4:])
+        text = "\n".join(m["text"] for m in pending)
         flags: list[str] = []
         if check == "commitments" and not refs.get("situation_type"):
             # A staff promise about the guest's problem: the problem is in their earlier messages.
@@ -206,7 +229,9 @@ async def route_finding(tx: Tx, services: Any, ev: Row, routed: Any) -> None:
 
             if written := language_of(text, default=""):
                 values["language"] = written
-            if pending:
+            if pending and (
+                case["last_reply_at"] is None or pending[-1]["at"] > case["last_reply_at"]
+            ):
                 # Only messages nobody answered make a reply owed.
                 last_in = pending[-1]["at"]
                 values["last_guest_message_at"] = last_in
@@ -214,9 +239,9 @@ async def route_finding(tx: Tx, services: Any, ev: Row, routed: Any) -> None:
                     refs.get("deadline_at")
                 ) or case_service.first_reply_due(services, prio, last_in)
             case = await tx.set(cases, case["id"], **values)
-        await attach_needs(tx, services, case, drafts, ev)
+        attached = await attach_needs(tx, services, case, drafts, ev)
         case = await apply_guest_safety(tx, services, case, ev, text, flags)
-        await _case_target(tx, routed, case)
+        await _case_target(tx, routed, case, need_ids=[n["id"] for n in attached])
         return
 
     if check == "weather_watch":
@@ -240,6 +265,57 @@ async def route_finding(tx: Tx, services: Any, ev: Row, routed: Any) -> None:
             ev,
         )
         await _case_target(tx, routed, case, need_ids=[n["id"] for n in attached])
+        return
+
+    if check == "stay_lifecycle":
+        rid = refs.get("reservation_id")
+        if not rid:
+            routed.unlinked = True
+            return
+        case, _ = await case_service.ensure_case(tx, services, reservation_id=rid)
+        kind = refs.get("kind") or "playbook_trigger"
+        if kind == "overstay":
+            summary = (
+                ev["text"]
+                or f"Possible overstay past check-out ({refs.get('overdue_minutes', 0)} min overdue)"
+            )
+            await attach_needs(
+                tx,
+                services,
+                case,
+                [
+                    NeedDraft(
+                        summary=summary[:200],
+                        situation_type="late_checkout_early_checkin",
+                        flags=["overstay"],
+                    )
+                ],
+                ev,
+            )
+            await _case_target(tx, routed, case, note=summary)
+            return
+        pb_id = refs.get("playbook_id") or refs.get("situation_type") or "device_readiness"
+        phase = refs.get("phase") or "inspect"
+        summary = refs.get("summary") or ev["text"] or f"Stay lifecycle check ({phase})"
+        flags = (
+            ["safety_device"]
+            if any(i.get("severity") == "urgent" for i in (refs.get("issues") or []))
+            else []
+        )
+        await attach_needs(
+            tx,
+            services,
+            case,
+            [
+                NeedDraft(
+                    summary=f"[{phase}] {summary}"[:200],
+                    situation_type=pb_id,
+                    flags=flags,
+                )
+            ],
+            ev,
+        )
+        await _case_target(tx, routed, case, note=summary)
         return
 
     if check == "promises_due":

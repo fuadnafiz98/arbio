@@ -78,6 +78,8 @@ class ToolCtx:
     staged_reply: Any = None
     intake_acknowledged: bool = False
     marked_not_fit: bool = False
+    # The turn's reply was blocked or sent to staff: the guest has not heard it.
+    reply_held: bool = False
 
     @property
     def session_id(self) -> int:
@@ -195,6 +197,7 @@ def load_all() -> Registry:
     """Import every tool module so each registers itself."""
     from app.tools import (  # noqa: F401
         climate,
+        devices,
         guest,
         inventory,
         knowledge,

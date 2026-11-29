@@ -37,6 +37,7 @@ from app.ranking.score import score_case_snapshot
 from app.replies.brief import Brief, Point, TurnReply
 from app.replies.pipeline import quiet_hours_release_at
 from app.replies.templates import render_credential, render_holding, render_safety
+from app.routing.danger import danger_kind
 from app.rules.backtest import backtest_snapshots
 from app.rules.evaluator import advance_while_done, evaluate_step, filter_applicable, matches
 from app.rules.lanes import Lane, pick_lane
@@ -443,6 +444,20 @@ def test_quiet_hours_holds_band_3_until_0700_local_but_sends_band_1_immediately(
 
 def test_templates_and_utc_z_and_dst_cron():
     assert "112" in render_safety("de")
+    for kind in ("generic", "gas", "fire", "water_electric", "person"):
+        for lang in ("en", "de"):
+            assert "112" in render_safety(lang, kind=kind)
+    assert "windows" in render_safety("en", kind="gas")
+    assert "Fenster" in render_safety("de", kind="gas")
+    assert render_safety("en", kind="unknown") == render_safety("en")
+    assert render_safety("fr", kind="gas") == render_safety("fr")
+    assert danger_kind("There is smoke and a smell of gas!") == "gas"
+    assert danger_kind("I smell gas in the hallway") == "gas"
+    assert danger_kind("Es brennt in der Küche") == "fire"
+    assert danger_kind("The smoke detector is beeping, there is fire") == "fire"
+    assert danger_kind("Water is dripping from the ceiling near the light!") == "water_electric"
+    assert danger_kind("My daughter locked herself in the bathroom") == "person"
+    assert danger_kind("Someone is threatening us") == "generic"
     assert "{{cred:unt-1:backup_key}}" in render_credential(
         "en", kind="backup_key", handle="{{cred:unt-1:backup_key}}", location="Box 11"
     )

@@ -17,7 +17,7 @@ from app.db.session import Tx
 from app.llm.types import ModelOutput, Prompt, Turn
 from app.replies import phrases
 from app.replies.brief import Brief
-from app.replies.checks import sentence_ok, sentences
+from app.replies.checks import _PROMISE_RE, sentence_ok, sentences
 from app.replies.style import STYLE_GUIDE, closest
 from app.timeutil import DEFAULT_TZ, to_local
 
@@ -28,7 +28,8 @@ RULES = (
     "as true, and never answered with 'Of course'. Never write anything listed in "
     "must_not_say. Use only the times, dates, amounts and names in the brief; write times as "
     "HH:MM (German: 'HH:MM Uhr'). Never write 'soon', 'shortly' or 'in a moment' without a "
-    "clock time. Copy any {{cred:…}} handle exactly as given and never write a code. No "
+    "clock time. The next update is next_update_at: use only that time in the closing "
+    "sentence. Copy any {{cred:…}} handle exactly as given and never write a code. No "
     "internal words (ticket, playbook, fault, vendor, case). End with the next step and its "
     "time. Return JSON: text (the message) and translation_en (the same message in English)."
 )
@@ -59,7 +60,7 @@ def brief_for_model(brief: Brief, now: datetime, *, tz_name: str = DEFAULT_TZ) -
         "points": [
             {
                 "key": p.key,
-                "text_en": p.text_en,
+                "text_en": phrases.point_text_en(p, now, brief.must_not_say),
                 "params": phrases.format_params(p, lang, now),
                 "fact_status": p.fact_status,
                 "source": p.source,
@@ -67,7 +68,12 @@ def brief_for_model(brief: Brief, now: datetime, *, tz_name: str = DEFAULT_TZ) -
             for p in brief.points
         ],
         "promises": [
-            {"text": p.text, "due": phrases.fmt_when(p.due_at, lang, now)} for p in brief.promises
+            # The due time is given once, in "due"; a clock time inside the text could clash.
+            {
+                "text": _PROMISE_RE.sub("", p.text).strip(),
+                "due": phrases.fmt_when(p.due_at, lang, now),
+            }
+            for p in brief.promises
         ],
         "next_update_at": phrases.fmt_when(brief.next_update_at, lang, now)
         if brief.next_update_at

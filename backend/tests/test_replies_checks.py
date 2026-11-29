@@ -239,7 +239,13 @@ def test_every_point_key_renders_and_passes_the_checks(key, status, language):
     assert text.startswith("Hallo Anna," if language == "de" else "Hi Anna,")
     assert not re.search(r"\{(?!\{cred:)\w+\}", text), text
     c = checks_of(text, brief)
-    for name in ("values_in_brief", "no_unconfirmed_fact_as_true", "no_vague_time", "length"):
+    for name in (
+        "values_in_brief",
+        "no_unconfirmed_fact_as_true",
+        "no_vague_time",
+        "length",
+        "no_internal_terms",
+    ):
         assert c[name]["passed"], (name, c[name], text)
     if key == "credential":
         assert (SAMPLE["handle"] in text) is (status == "confirmed")
@@ -278,3 +284,71 @@ def test_rewrite_drops_what_a_check_objected_to():
     )
     fixed = repair(text, brief)
     assert fixed == "Hi Anna,\n\nThe work ends at about 16:00."
+
+
+def test_next_update_moves_off_a_claimed_time():
+    from app.replies.brief import BriefPromise
+    from app.tools.guest import _align_next_update
+
+    at = datetime.fromisoformat("2026-11-28T16:00:00+01:00")
+    brief = Brief(
+        first_name="Daniel",
+        points=[
+            Point(
+                key="estimate_unconfirmed",
+                params={"claimed": "2026-11-28T16:00:00+01:00", "owner": "HV Brandl"},
+                fact_status="claimed",
+            ),
+            Point(key="next_update", params={"at": at.isoformat()}),
+        ],
+        promises=[BriefPromise(text="Update the guest on the heating", due_at=at)],
+        next_update_at=at,
+    )
+    aligned = _align_next_update(brief, NOW)
+    assert aligned.next_update_at.isoformat() == "2026-11-28T16:15:00+01:00"
+    assert aligned.points[1].params["at"] == "2026-11-28T16:15:00+01:00"
+    assert aligned.promises[0].due_at == aligned.next_update_at
+    claim = "Hi Daniel, according to HV Brandl the heating should work again around 16:00."
+    ok = checks_of(f"{claim} We will update you by 16:15.", aligned)
+    assert ok["no_unconfirmed_fact_as_true"]["passed"], ok["no_unconfirmed_fact_as_true"]
+    bad = checks_of(f"{claim} We will update you by 16:00.", aligned)
+    assert not bad["no_unconfirmed_fact_as_true"]["passed"]
+
+
+def test_values_stated_in_a_points_own_text_are_licensed():
+    point = Point(key="custom", text_en="Check-in is from 15:00; until 12:00 the cleaners work.")
+    brief = Brief(first_name="Anna", points=[point])
+    text = "Hi Anna,\n\nCheck-in is from 15:00. The cleaners work until 12:00."
+    assert checks_of(text, brief)["values_in_brief"]["passed"]
+    wrong = checks_of(text + " Early check-in at 11:00 is fine.", brief)["values_in_brief"]
+    assert not wrong["passed"] and "11:00" in wrong["detail"]
+
+
+def test_internal_words_are_caught():
+    brief = Brief(first_name="Anna", points=[Point(key="inventory_pending_approval")])
+    f35 = "Hi Anna,\n\nYour request for extra towels is currently pending approval."
+    assert not checks_of(f35, brief)["no_internal_terms"]["passed"]
+    bare = "Hi Anna,\n\nAbout inventory_pending_approval: we will update you by 12:00."
+    assert not checks_of(bare, brief)["no_internal_terms"]["passed"]
+    fine = Brief(
+        first_name="Anna",
+        points=[Point(key="fact_answer", params={"label": "wifi", "value": "flat_21_guest"})],
+    )
+    text = "Hi Anna,\n\nThe wifi is flat_21_guest, see https://example.org/a_b."
+    assert checks_of(text, fine)["no_internal_terms"]["passed"]
+
+
+def test_the_drafter_reads_a_bare_key_as_its_sentence():
+    from app.replies.draft import brief_for_model
+
+    brief = Brief(
+        first_name="Anna",
+        points=[
+            Point(
+                key="inventory_pending_approval",
+                params={"item": "extra towels", "by": "2026-11-28T12:00:00+01:00"},
+            )
+        ],
+    )
+    (point,) = brief_for_model(brief, NOW)["points"]
+    assert point["text_en"] and "property owner" in point["text_en"]

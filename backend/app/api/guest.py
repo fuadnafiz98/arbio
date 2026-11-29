@@ -572,3 +572,29 @@ async def access(claims: GuestClaims, services: Svc, reservation_id: RsvQuery = 
             "codes": codes,
         }
     )
+
+
+@router.post("/checkout")
+async def guest_checkout(
+    claims: GuestClaims,
+    services: Svc,
+    reservation_id: RsvQuery = None,
+) -> dict:
+    """Guest taps 'I have checked out' -> records actual checkout and triggers post-departure sweep."""
+    from app.inventory import service as inv_service
+    from app.stays.lifecycle import record_stay_time_change
+
+    now = services.now()
+    async with services.db.tx() as tx:
+        rsv = await _stay(tx, claims, reservation_id, lock=True)
+        rid = rsv["resource_id"]
+        await tx.set(reservations, rid, lifecycle_state="post_checkout")
+        await inv_service.return_stay_reusables(tx, rid, now=now)
+        out = await record_stay_time_change(
+            tx,
+            services,
+            rid,
+            actual_checkout_at=now,
+            reason="Guest confirmed check-out",
+        )
+    return jsonable(out)

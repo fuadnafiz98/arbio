@@ -17,6 +17,7 @@ READ_TOOLS = (
     "check_inventory",
     "get_weather",
     "get_climate",
+    "get_unit_devices",
 )
 CHANGE_TOOLS = (
     # Guest
@@ -42,6 +43,7 @@ CHANGE_TOOLS = (
     # Stay
     "move_reservation",
     "cancel_reservation",
+    "update_stay_times",
     # Money
     "request_money_decision",
     "pay_out",

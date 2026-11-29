@@ -292,6 +292,7 @@ async def test_danger_goes_to_a_person_with_the_emergency_number(app_client):
     case = await case_of(services, SARAH)
     sent = await outgoing(services, case["id"])
     assert sent and "112" in sent[0]["text"]
+    assert "windows" in sent[0]["text"]
     assert case["mode"] == "person" and case["priority"] == "critical"
 
 
@@ -432,3 +433,81 @@ async def test_a_re_offer_into_an_occupied_flat_waits_for_the_guests_yes(app_cli
         )
     assert t["status"] == "open"  # nobody is sent in yet
     assert consent is not None and consent["status"] == "open"
+
+
+async def _unanswered_finding(services, rid, last_message_id):
+    from app.routing.pipeline import route
+
+    async with services.db.tx() as tx:
+        await enqueue(
+            tx,
+            services,
+            EventIn(
+                kind="finding",
+                refs={
+                    "check": "unanswered",
+                    "reservation_id": rid,
+                    "last_message_id": last_message_id,
+                    "deadline_at": services.now().isoformat(),
+                    "situation_type": None,
+                },
+                text="unanswered",
+                dedupe_key=f"unanswered-test:{last_message_id}",
+            ),
+        )
+        ev = await tx.first(tx.select(events).order_by(events.c.id.desc()))
+    return await route(services, [ev])
+
+
+async def _thread_line(services, rid, minutes_ago, text, *, guest=True):
+    from app.messages.store import add_inbound, conversation_for, send_outbound
+
+    at = services.now() - timedelta(minutes=minutes_ago)
+    async with services.db.tx() as tx:
+        conv = await conversation_for(tx, reservation_id=rid)
+        if guest:
+            return await add_inbound(
+                tx,
+                services,
+                conversation=conv,
+                at=at,
+                text=text,
+                sender_type="guest",
+                sender_name="Guest",
+                source="api",
+            )
+        return await send_outbound(
+            tx,
+            services,
+            conversation=conv,
+            text=text,
+            sender_type="agent",
+            sender_name="Arbio",
+            source="engine",
+            at=at,
+            idem_key=f"t:{rid}:{minutes_ago}",
+        )
+
+
+async def test_an_unanswered_finding_works_on_the_needs_of_its_own_message(app_client):
+    _, services = app_client
+    first = await _thread_line(services, ANNA, 30, "Could we get a baby cot for our son?")
+    await _thread_line(services, ANNA, 25, "And please send the invoice.")
+    await _thread_line(services, ANNA, 20, "Here is your invoice.", guest=False)
+
+    routed = await _unanswered_finding(services, ANNA, first["id"])
+    (target,) = routed.targets
+    async with services.db.tx() as tx:
+        rows = await tx.all(tx.select(needs, needs.c.id.in_(target.need_ids)))
+    assert target.need_ids and len(rows) == len(target.need_ids)
+    assert any("baby cot" in n["summary"].lower() for n in rows)
+    assert not any("invoice" in n["summary"].lower() for n in rows)
+
+
+async def test_an_unanswered_finding_answered_since_routes_nowhere(app_client):
+    _, services = app_client
+    first = await _thread_line(services, ANNA, 30, "Could we get a baby cot for our son?")
+    await _thread_line(services, ANNA, 20, "Yes, we will check the cot.", guest=False)
+
+    routed = await _unanswered_finding(services, ANNA, first["id"])
+    assert routed.targets == []

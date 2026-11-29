@@ -125,6 +125,10 @@ reservations = sa.Table(
     sa.Column("departure_date", sa.Date, nullable=False),
     sa.Column("check_in_time", sa.Text),
     sa.Column("check_out_time", sa.Text),
+    sa.Column("approved_checkin_at", TS),
+    sa.Column("approved_checkout_at", TS),
+    sa.Column("actual_checkin_at", TS),
+    sa.Column("actual_checkout_at", TS),
     sa.Column("guest_first_name", sa.Text),
     sa.Column("guest_last_name", sa.Text),
     sa.Column("guest_name", sa.Text),
@@ -178,6 +182,25 @@ climate_devices = sa.Table(
     # A program that starts later: {mode, setpoint_c, start_at, reason, by}.
     sa.Column("scheduled", JSONB),
     sa.Column("changed_at", TS),
+    sa.Column("last_seen_at", TS),
+    sa.Column("raw", JSONB, nullable=False, server_default="{}"),
+)
+
+unit_sensors = sa.Table(
+    "unit_sensors",
+    metadata,
+    sa.Column("resource_id", sa.Text, primary_key=True),
+    _org(),
+    sa.Column("unit_id", sa.Text, nullable=False, index=True),
+    sa.Column("provider", sa.Text),
+    sa.Column("name", sa.Text, nullable=False),
+    # smoke_detector | leak_sensor | wifi_router | window_contact | occupancy
+    sa.Column("kind", sa.Text, nullable=False),
+    # online | offline | alert | tampered
+    sa.Column("status", sa.Text, nullable=False, server_default="online"),
+    sa.Column("battery", sa.Integer),
+    # Sensor-specific telemetry, e.g. {"occupied": false}, {"open": false}, {"chirping": true}.
+    sa.Column("reading", JSONB, nullable=False, server_default="{}"),
     sa.Column("last_seen_at", TS),
     sa.Column("raw", JSONB, nullable=False, server_default="{}"),
 )
@@ -1622,6 +1645,7 @@ PACK_TABLES = (
     locks,
     access_codes,
     climate_devices,
+    unit_sensors,
     people,
     knowledge,
     emails,

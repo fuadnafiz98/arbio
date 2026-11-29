@@ -65,10 +65,15 @@ async def stay_live_at(tx: Tx, unit_id: str, at: datetime) -> Any:
         )
     )
     for r in rows:
-        start = datetime.combine(
+        actual_out = r["actual_checkout_at"] if "actual_checkout_at" in r else None
+        if actual_out is not None and actual_out <= at:
+            continue
+        approved_in = r["approved_checkin_at"] if "approved_checkin_at" in r else None
+        approved_out = r["approved_checkout_at"] if "approved_checkout_at" in r else None
+        start = approved_in or datetime.combine(
             r["arrival_date"], time.fromisoformat(r["check_in_time"] or "15:00"), BERLIN
         )
-        end = datetime.combine(
+        end = approved_out or datetime.combine(
             r["departure_date"], time.fromisoformat(r["check_out_time"] or "11:00"), BERLIN
         )
         if start <= at < end:

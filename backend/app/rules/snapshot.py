@@ -236,6 +236,15 @@ async def build_snapshot(
         rank_map = {s: idx for idx, s in enumerate(scopes)}
         fact_rows = await tx.all(tx.select(facts, facts.c.subject.in_(scopes)).order_by(facts.c.id))
         fact_rows.sort(key=lambda fr: (rank_map.get(fr["subject"], 99), fr["id"]))
+        # A fact under a disputed predicate is not settled: it reads conflicting here too.
+        from app.facts.store import PAID_ACCESS, agent_view, scope_chain
+
+        chain = scope_chain(unit) or [s for s in (unit_id,) if s]
+        disputed = (await agent_view(tx, fact_rows, chain, paid=set(PAID_ACCESS))).disputed
+        fact_rows = [
+            {**fr, "status": "conflicting", "value": None} if fr["id"] in disputed else fr
+            for fr in fact_rows
+        ]
         for fr in fact_rows:
             attr = fr["attribute"]
             val = _coerce_value(fr["value"])

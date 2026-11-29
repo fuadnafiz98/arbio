@@ -44,12 +44,21 @@ def _clock(value: str | None, default: time) -> time:
 
 
 def arrival_at(rsv: Row) -> datetime:
+    approved = rsv["approved_checkin_at"] if "approved_checkin_at" in rsv else None
+    if approved is not None:
+        return approved.astimezone(BERLIN)
     return datetime.combine(
         rsv["arrival_date"], _clock(rsv["check_in_time"], DEFAULT_CHECK_IN), BERLIN
     )
 
 
 def departure_at(rsv: Row) -> datetime:
+    actual = rsv["actual_checkout_at"] if "actual_checkout_at" in rsv else None
+    if actual is not None:
+        return actual.astimezone(BERLIN)
+    approved = rsv["approved_checkout_at"] if "approved_checkout_at" in rsv else None
+    if approved is not None:
+        return approved.astimezone(BERLIN)
     return datetime.combine(
         rsv["departure_date"], _clock(rsv["check_out_time"], DEFAULT_CHECK_OUT), BERLIN
     )

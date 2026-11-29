@@ -1,0 +1,60 @@
+{
+  "id": "device_readiness",
+  "title": "Pre-arrival and post-departure device & sensor readiness",
+  "scope": "reservation",
+  "owner_team": "property_management_de",
+  "urgency": "high",
+  "signals": [],
+  "triggers": [
+    {
+      "event": "stay.before_arrival",
+      "lead_hours": 4,
+      "check_tool": "get_unit_devices"
+    },
+    {
+      "event": "stay.after_departure",
+      "delay_minutes": 15,
+      "check_tool": "get_unit_devices"
+    }
+  ],
+  "guidance": "Started automatically by the stay lifecycle watcher before arrival (default 4h ahead, or immediately on early check-in) and after check-out (once the flat is vacated). Inspect all unit devices and sensors via get_unit_devices, then route each issue to the proper owner: auto-set empty flats' thermostats to eco (never while occupied), provision missing door codes, attach zero-tool turnover items (open window, unlocked door, unplugged router) to the open departure cleaning job, route building-owned systems to building management + local PM per the ontology, dispatch a handyman/plumber vendor for hardware faults due before the next arrival, and escalate active water leaks or smoke alarms immediately to Property Management.",
+  "gather": [
+    "get_stay",
+    "get_unit_devices",
+    "get_jobs"
+  ],
+  "steps": [
+    {
+      "id": "inspect_and_auto_fix",
+      "goal": "Inspect all devices and apply safe automatic fixes (eco climate on empty flat, missing access code)",
+      "tools": [
+        "get_unit_devices",
+        "set_climate",
+        "set_access_window"
+      ],
+      "why": "Safe automated fixes resolve utility waste and missing access codes immediately without waking staff"
+    },
+    {
+      "id": "route_to_proper_person",
+      "goal": "Route remaining device/sensor issues to the right team or vendor (cleaning checklist, handyman/plumber, building management, or PM)",
+      "tools": [
+        "get_jobs",
+        "find_vendors",
+        "open_tickets"
+      ],
+      "why": "Every device fault must land with the exact owner before the next guest arrives"
+    }
+  ],
+  "never": [
+    "Change the thermostat while a guest is still inside the flat",
+    "Send an Arbio vendor to a building-owned system",
+    "Spam the guest about internal device issues that can be fixed before arrival"
+  ],
+  "proof": {
+    "any_of": [
+      "device_reading",
+      "staff_note",
+      "vendor_done_proven"
+    ]
+  }
+}

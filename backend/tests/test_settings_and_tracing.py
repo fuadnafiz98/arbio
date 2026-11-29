@@ -116,6 +116,58 @@ async def test_router_traces_each_provider_attempt_with_usage_and_sanitized_erro
 
 
 @pytest.mark.anyio
+async def test_a_timed_out_call_goes_a_tier_up_without_a_same_tier_retry(monkeypatch):
+    settings = Settings(_env_file=None, gemini_api_key="test-key", llm_cache_mode="off")
+    request = AsyncMock(
+        side_effect=[
+            TimeoutError(),
+            ModelOutput("reply", [], settings.llm_tier2_model, 2, 5, 2),
+        ]
+    )
+    monkeypatch.setattr(gemini, "generate", request)
+    router = Router(SimpleNamespace(settings=settings, langfuse=None, db=None, analytics=None))
+
+    out = await router.ask(1, Prompt(system="s", turns=[Turn(role="user", text="hello")]))
+
+    assert out.model == settings.llm_tier2_model
+    assert request.await_count == 2
+    assert [c.args[1] for c in request.await_args_list] == [
+        settings.llm_tier1_model,
+        settings.llm_tier2_model,
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_timeout_on_the_top_tier_steps_down_once_within_the_deadline(monkeypatch):
+    import time
+
+    settings = Settings(_env_file=None, gemini_api_key="test-key", llm_cache_mode="off")
+    request = AsyncMock(
+        side_effect=[
+            TimeoutError(),
+            ModelOutput("reply", [], settings.llm_tier1_model, 1, 5, 2),
+        ]
+    )
+    monkeypatch.setattr(gemini, "generate", request)
+    router = Router(SimpleNamespace(settings=settings, langfuse=None, db=None, analytics=None))
+
+    out = await router.ask(
+        3,
+        Prompt(system="s", turns=[Turn(role="user", text="hello")]),
+        deadline=time.monotonic() + 1,
+        step_down=True,
+    )
+
+    assert out.model == settings.llm_tier1_model
+    assert [c.args[1] for c in request.await_args_list] == [
+        settings.llm_tier3_model,
+        settings.llm_tier1_model,
+    ]
+    # Past the deadline a call still gets the floor, not the full provider timeout.
+    assert request.await_args_list[0].kwargs["max_seconds"] == settings.llm_min_call_seconds
+
+
+@pytest.mark.anyio
 async def test_router_omits_content_when_capture_is_off(monkeypatch):
     settings = Settings(
         _env_file=None,

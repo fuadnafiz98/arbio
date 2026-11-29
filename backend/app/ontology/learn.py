@@ -12,9 +12,12 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from app.db.models import cases, decisions, messages
 from app.db.session import Tx
 from app.llm.types import ModelOutput, Prompt, Turn
+from app.ontology import ground as ontology_ground
 from app.ontology import store as ontology_store
 from app.ontology.schema import EdgeIn, PairedLearnProposal, PairedRuleDraft, PredicateIn
 from app.rules import store as rule_store
@@ -245,7 +248,17 @@ async def propose_ontology_and_rule(
             system=(
                 "Inspect an Open-lane case or staff takeover trace and propose a paired draft "
                 "ontology predicate/edge plus a deterministic draft playbook rule referencing "
-                "that predicate slug. Always set status='draft'."
+                "that predicate slug. Always set status='draft'.\n"
+                "Rule grammar (anything else is rejected):\n"
+                '- rule.when is a leaf {"fact": <predicate slug>, <op>: <value>} with exactly '
+                "one op of is, in (a list), lt, gt, lte, gte; or "
+                '{"all_of": [...]}, {"any_of": [...]} or {"not": {...}} over such leaves. '
+                "At least one leaf must name predicate.slug.\n"
+                "- kind say needs then.must_say (or then.must_not_say).\n"
+                "- kind escalate needs then.team and then.reason.\n"
+                "- kind wait needs then.minutes; kind require needs then.waiting_for.\n"
+                'Example: when={"fact": "pest.bed_bugs_suspected", "is": true}, kind="escalate", '
+                'then={"team": "property_management_de", "reason": "..."}.'
             ),
             turns=[
                 Turn(
@@ -270,69 +283,92 @@ async def propose_ontology_and_rule(
         ):
             prop = out.data
 
-    pred_row = None
-    edge_row = None
-    rule_row = None
-
-    if prop.predicate is not None:
-        prop.predicate.status = "draft"
-        pred_row = await ontology_store.upsert_predicate(
-            tx, prop.predicate, services=services, preserve_certified=True
-        )
-    if prop.edge is not None:
-        prop.edge.status = "draft"
-        edge_row = await ontology_store.upsert_edge(
-            tx, prop.edge, services=services, preserve_certified=True
-        )
-
-    if prop.rule is not None:
-        r_pb = prop.rule.playbook_id or pb_id
-        r_step = prop.rule.step or resolved_step
-        rule_in = RuleIn(
-            playbook_id=None if prop.rule.kind == "rank" else r_pb,
-            step=None if prop.rule.kind == "rank" else r_step,
-            kind=prop.rule.kind,
-            priority=prop.rule.priority,
-            when=prop.rule.when,
-            then=prop.rule.then,
-            why=prop.rule.why or f"Paired ontology rule from {reason}",
-            evidence=ev_ids,
-            ontology_predicate_id=int(pred_row["id"]) if pred_row else None,
-        )
-        try:
+    async def _write(p: PairedLearnProposal) -> tuple[Any, Any, Any]:
+        """Write predicate, edge and rule together; the rule links to the predicate."""
+        pred_row = edge_row = rule_row = None
+        if p.predicate is not None:
+            p.predicate.status = "draft"
+            pred_row = await ontology_store.upsert_predicate(
+                tx, p.predicate, services=services, preserve_certified=True
+            )
+        if p.edge is not None:
+            p.edge.status = "draft"
+            edge_row = await ontology_store.upsert_edge(
+                tx, p.edge, services=services, preserve_certified=True
+            )
+        if p.rule is not None:
+            r_pb = p.rule.playbook_id or pb_id
+            r_step = p.rule.step or resolved_step
             rule_row = await rule_store.create_rule(
                 tx,
                 services,
-                rule_in,
+                RuleIn(
+                    playbook_id=None if p.rule.kind == "rank" else r_pb,
+                    step=None if p.rule.kind == "rank" else r_step,
+                    kind=p.rule.kind,
+                    priority=p.rule.priority,
+                    when=p.rule.when,
+                    then=p.rule.then,
+                    why=p.rule.why or f"Paired ontology rule from {reason}",
+                    evidence=ev_ids,
+                    ontology_predicate_id=int(pred_row["id"]) if pred_row else None,
+                ),
                 created_by=created_by,
                 status="draft",
                 run_backtest=True,
             )
-        except rule_store.RuleError:
-            # Fall back to deterministic safe proposal if LLM proposed an invalid rule shape
-            if baseline.rule is not None:
-                rule_row = await rule_store.create_rule(
-                    tx,
-                    services,
-                    RuleIn(
-                        playbook_id=pb_id,
-                        step=resolved_step,
-                        kind=baseline.rule.kind,
-                        priority=baseline.rule.priority,
-                        when=baseline.rule.when,
-                        then=baseline.rule.then,
-                        why=baseline.rule.why,
-                        evidence=ev_ids,
-                        ontology_predicate_id=int(pred_row["id"]) if pred_row else None,
-                    ),
-                    created_by=created_by,
-                    status="draft",
-                    run_backtest=True,
-                )
+        return pred_row, edge_row, rule_row
+
+    rejected: list[str] = []
+    rows: tuple[Any, Any, Any] | None = None
+    if prop is not baseline:
+        rejected = _check_paired(prop)
+        if not rejected:
+            # The model's proposal is untrusted: try it in a savepoint, keep the baseline on error.
+            try:
+                async with tx.conn.begin_nested():
+                    rows = await _write(prop)
+            except (
+                rule_store.RuleError,
+                ontology_store.OntologyError,
+                ValueError,
+                SQLAlchemyError,
+            ) as exc:
+                rejected = list(getattr(exc, "errors", None) or [str(exc)])
+                # A rolled-back predicate may have been read into the ontology cache.
+                ontology_ground.invalidate(tx.org)
+    if rows is None:
+        if prop is not baseline:
+            model_used = "offline-ontology-learn"
+        rows = await _write(baseline)
+    pred_row, edge_row, rule_row = rows
 
     return {
         "model": model_used,
         "predicate": dict(pred_row) if pred_row else None,
         "edge": dict(edge_row) if edge_row else None,
         "rule": dict(rule_row) if rule_row else None,
+        **({"rejected": rejected} if rejected else {}),
     }
+
+
+def _leaf_facts(node: Any) -> set[str]:
+    """Every fact a ``when`` condition names, under all_of, any_of and not."""
+    if not isinstance(node, dict):
+        return set()
+    if "fact" in node:
+        return {node["fact"]} if isinstance(node["fact"], str) else set()
+    out: set[str] = set()
+    for key in ("all_of", "any_of"):
+        for item in node.get(key) or []:
+            out |= _leaf_facts(item)
+    return out | _leaf_facts(node.get("not"))
+
+
+def _check_paired(prop: PairedLearnProposal) -> list[str]:
+    """A model proposal must pair a predicate with a rule whose condition names it."""
+    if prop.predicate is None or prop.rule is None:
+        return ["proposal needs both a predicate and a rule"]
+    if prop.predicate.slug not in _leaf_facts(prop.rule.when):
+        return [f"rule.when has no leaf with fact {prop.predicate.slug!r}"]
+    return []

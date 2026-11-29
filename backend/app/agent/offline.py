@@ -315,14 +315,29 @@ class OfflinePolicy:
         """The guest is waiting on something that resolves within hours."""
         self.expect_update = min(self.expect_update or at, at)
 
-    async def fact(self, subject: str | None, attribute: str) -> Row | None:
+    async def fact(self, subject: str | None, attribute: str) -> Row | dict[str, Any] | None:
+        """One fact as the agent may read it: disputed reads conflicting, unpaid access withheld."""
         if not subject:
             return None
-        return await self.db(
-            lambda tx: tx.first(
+        from app.facts.store import agent_view, paid_extras, scope_chain
+
+        async def read(tx: Any) -> dict[str, Any] | None:
+            row = await tx.first(
                 tx.select(facts, facts.c.subject == subject, facts.c.attribute == attribute)
             )
-        )
+            if row is None:
+                return None
+            case = self.ctx.case
+            unit = await tx.get(units, case["unit_id"]) if case and case["unit_id"] else None
+            rsv = (
+                await tx.get(reservations, case["reservation_id"])
+                if case and case["reservation_id"]
+                else None
+            )
+            view = await agent_view(tx, [row], scope_chain(unit), paid=paid_extras(rsv))
+            return view.facts[0]
+
+        return await self.db(read)
 
     async def unit(self) -> Row | None:
         uid = (
@@ -1026,6 +1041,258 @@ class OfflinePolicy:
 
         await self.db(close)
         self.summary = f"Weather: {summary}."
+
+    async def h_device_readiness(self, need: Row) -> Gen:
+        """Handle pre-arrival or post-departure device/sensor issues found by ``stay_lifecycle``.
+
+        Routes every issue to its proper owner:
+        - ``set_climate_eco`` -> ``set_climate`` (gated by Hard Rule 10)
+        - ``provision_access_code`` -> ``set_access_window``
+        - ``cleaning_checklist`` -> appends to open departure cleaning job or opens PM/cleaning check
+        - ``building_contact`` -> handover to local PM with certified building management contact
+        - ``vendor_job`` -> vendor job (deduped by goal_key) due before next arrival
+        - ``emergency`` -> urgent handover to local PM
+        """
+        if need["step"]:
+            return
+        summary_text = (need["summary"] or "").lower()
+        phase = "post_departure" if "[post_departure]" in summary_text else "pre_arrival"
+        res = yield [call("get_unit_devices", phase=phase), call("get_jobs")]
+        sweep = res[0] if res and isinstance(res[0], dict) else {}
+        jobs_out = res[1] if res and len(res) > 1 and isinstance(res[1], dict) else {}
+        issues = list(sweep.get("issues") or [])
+        unit_id = sweep.get("unit_id") or (self.ctx.case["unit_id"] if self.ctx.case else None)
+        unit_name = sweep.get("unit_name") or "flat"
+        rid = self.ctx.case["reservation_id"] if self.ctx.case else None
+        notes: list[str] = []
+        opened_tickets = False
+
+        if not issues:
+
+            async def close_clean(tx):
+                await tx.set(
+                    needs, need["id"], step=1, status="met", closed_at=self.now, waiting_on=None
+                )
+
+            await self.db(close_clean)
+            self.summary = f"Devices ({phase}): all healthy."
+            return
+
+        open_cleaning = next(
+            (
+                j
+                for j in (jobs_out.get("jobs") or [])
+                if j.get("trade") == "cleaning"
+                and j.get("status") in ("open", "offered", "accepted")
+            ),
+            None,
+        )
+
+        # Group cleaning checklist items so one cleaning job update covers all turnover items.
+        cleaning_items = [i for i in issues if i.get("recommended_action") == "cleaning_checklist"]
+        other_issues = [i for i in issues if i.get("recommended_action") != "cleaning_checklist"]
+
+        if cleaning_items:
+            checklist_lines = [i["detail"] for i in cleaning_items]
+            if open_cleaning:
+                from app.tickets.service import add_update
+
+                async def attach_cleaning(tx):
+                    row = await tx.get(tickets, open_cleaning["ticket_id"])
+                    if row is None:
+                        return
+                    brief = dict(row["brief"] or {})
+                    existing = list(brief.get("checklist") or [])
+                    for line in checklist_lines:
+                        if line not in existing:
+                            existing.append(line)
+                    brief["checklist"] = existing
+                    await tx.set(tickets, row["id"], brief=brief, updated_at=self.now)
+                    await add_update(
+                        tx,
+                        row["id"],
+                        by="agent",
+                        kind="note",
+                        body={
+                            "source": "device_readiness",
+                            "phase": phase,
+                            "added_checklist": checklist_lines,
+                        },
+                        at=self.now,
+                    )
+
+                await self.db(attach_cleaning)
+                notes.append(
+                    f"added {len(checklist_lines)} item(s) to cleaning job #{open_cleaning['ticket_id']}"
+                )
+            else:
+                team = cleaning_items[0].get("owner_team") or "property_management_de"
+                out = yield [
+                    call(
+                        "open_tickets",
+                        tickets=[
+                            {
+                                "type": "job",
+                                "title": f"Turnover device check ({unit_name})",
+                                "body": "; ".join(checklist_lines),
+                                "checklist": checklist_lines,
+                                "trade": "cleaning",
+                                "owner_type": "team",
+                                "owner_ref": team,
+                                "unit_id": unit_id,
+                                "reservation_id": rid,
+                                "need_id": need["id"],
+                                "due_at": iso(self.now + timedelta(hours=2)),
+                                "proof_type": "staff_note",
+                                "goal_key": f"device:{unit_id}:{phase}:turnover_check",
+                            }
+                        ],
+                    )
+                ]
+                if out and out[0].get("status") in ("done", "pending_approval"):
+                    opened_tickets = True
+                    notes.append(f"turnover check ticket for {team}")
+
+        for issue in other_issues:
+            action = issue.get("recommended_action")
+            team = issue.get("owner_team") or "property_management_de"
+            dev_id = issue.get("device_id") or "device"
+            code = issue.get("code") or "fault"
+            detail = issue.get("detail") or f"{dev_id}: {code}"
+
+            if action == "set_climate_eco":
+                out = yield [
+                    call(
+                        "set_climate",
+                        device_id=dev_id,
+                        mode="eco",
+                        setpoint_c=16,
+                        reason=f"Post-departure sweep: {detail}",
+                    )
+                ]
+                if out and out[0].get("status") == "done":
+                    notes.append(f"{issue['device_name']} set to eco")
+                else:
+                    notes.append(f"{issue['device_name']} eco skipped")
+                continue
+
+            if action == "provision_access_code" and rid and unit_id:
+                out = yield [call("set_access_window", reservation_id=rid, unit_id=unit_id)]
+                if out and out[0].get("status") == "done":
+                    notes.append(f"access code provisioned for {issue['device_name']}")
+                continue
+
+            if action == "building_contact":
+                contact = issue.get("building_contact") or {}
+                contact_note = (
+                    f" Contact: {contact.get('name') or contact.get('phone') or contact}."
+                    if contact
+                    else ""
+                )
+                out = yield [
+                    call(
+                        "open_tickets",
+                        tickets=[
+                            {
+                                "type": "handover",
+                                "title": f"Building system issue: {issue['device_name']} ({unit_name})",
+                                "body": f"{detail}. Owned by building management per ontology.{contact_note}",
+                                "owner_type": "team",
+                                "owner_ref": team,
+                                "unit_id": unit_id,
+                                "reservation_id": rid,
+                                "need_id": need["id"],
+                                "due_at": iso(self.now + timedelta(hours=2)),
+                                "proof_type": "staff_note",
+                                "goal_key": f"device:{unit_id}:{dev_id}:{code}",
+                            }
+                        ],
+                    )
+                ]
+                if out and out[0].get("status") in ("done", "pending_approval"):
+                    opened_tickets = True
+                    notes.append(f"building handover to {team} ({code})")
+                continue
+
+            if action == "emergency":
+                out = yield [
+                    call(
+                        "open_tickets",
+                        tickets=[
+                            {
+                                "type": "handover",
+                                "title": f"URGENT sensor alert: {issue['device_name']} ({unit_name})",
+                                "body": f"{detail}. Immediate on-site attention required.",
+                                "owner_type": "team",
+                                "owner_ref": team,
+                                "unit_id": unit_id,
+                                "reservation_id": rid,
+                                "need_id": need["id"],
+                                "due_at": iso(self.now + timedelta(minutes=30)),
+                                "proof_type": "staff_note",
+                                "goal_key": f"device:{unit_id}:{dev_id}:{code}",
+                            }
+                        ],
+                    )
+                ]
+                if out and out[0].get("status") in ("done", "pending_approval"):
+                    opened_tickets = True
+                    notes.append(f"urgent PM escalation to {team} ({code})")
+                continue
+
+            # Default: vendor_job or pm_handover
+            trade = issue.get("trade") or "handyman"
+            vendor_id = None
+            if action == "vendor_job" and unit_id:
+                vres = yield [call("find_vendors", trade=trade, unit_id=unit_id)]
+                cands = (vres[0].get("vendors") or []) if vres and isinstance(vres[0], dict) else []
+                if cands:
+                    vendor_id = cands[0].get("vendor_id")
+            owner_type = "vendor" if vendor_id else "team"
+            owner_ref = str(vendor_id) if vendor_id else team
+            goal_key = (
+                f"lock_battery:{dev_id}"
+                if issue.get("category") == "lock" and code == "low_battery"
+                else f"device:{unit_id}:{dev_id}:{code}"
+            )
+            out = yield [
+                call(
+                    "open_tickets",
+                    tickets=[
+                        {
+                            "type": "job" if action == "vendor_job" else "handover",
+                            "title": f"Device check ({phase}): {issue['device_name']}",
+                            "body": detail,
+                            "checklist": [detail, "Verify device status returns to online/ok"],
+                            "trade": trade if action == "vendor_job" else None,
+                            "owner_type": owner_type,
+                            "owner_ref": owner_ref,
+                            "unit_id": unit_id,
+                            "reservation_id": rid,
+                            "need_id": need["id"],
+                            "due_at": iso(self.now + timedelta(hours=3)),
+                            "proof_type": "device_reading"
+                            if issue.get("category") == "lock"
+                            else "staff_note",
+                            "goal_key": goal_key,
+                        }
+                    ],
+                )
+            ]
+            if out and out[0].get("status") in ("done", "pending_approval"):
+                opened_tickets = True
+                notes.append(f"ticket for {owner_type}:{owner_ref} ({code})")
+
+        summary = "; ".join(notes) or "checked"
+
+        async def finish(tx):
+            values: dict[str, Any] = {"step": 1}
+            if not opened_tickets:
+                values.update(status="met", closed_at=self.now, waiting_on=None)
+            await tx.set(needs, need["id"], **values)
+
+        await self.db(finish)
+        self.summary = f"Devices ({phase}): {summary}."
 
     async def h_cannot_get_in(self, need: Row) -> Gen:
         unit = await self.unit()
@@ -2173,12 +2440,28 @@ class OfflinePolicy:
             self.news = True
             return
 
-        if status == "extra_available":
+        if status in ("extra_available", "missing_restock"):
             name = matched.get("name") or "item"
             label = _extra_label(name)
             req = yield [call("request_extra_inventory", item_id=matched["id"], quantity=qty)]
             r0 = req[0] if req and isinstance(req[0], dict) else {}
-            if r0.get("status") == "pending_approval":
+            if r0.get("status") == "done" and r0.get("restock"):
+                # A standard item that was missing: restocked now, no owner approval.
+                what = name[6:] if name.lower().startswith("extra ") else name
+                by_raw = r0.get("deliver_by")
+                by = datetime.fromisoformat(by_raw) if by_raw else None
+                self.say(
+                    "inventory_restock",
+                    f"We are sorry, the {what.lower()} should have been in the apartment. "
+                    "We are bringing a fresh set to you"
+                    + (f" by {local(by):%H:%M}." if by else "."),
+                    need["id"],
+                    item=what.lower(),
+                    by=iso(by),
+                )
+                if by:
+                    self.promise(f"Bring {what.lower()}", by)
+            elif r0.get("status") == "pending_approval":
                 by_raw = r0.get("decide_by")
                 by = datetime.fromisoformat(by_raw) if by_raw else (self.now + timedelta(hours=2))
                 self.say(

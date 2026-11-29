@@ -5,11 +5,12 @@ building, what was already said to the guest, the top knowledge chunks, the top 
 precedents, and who is on shift now. Every item carries its source and date.
 """
 
+from datetime import datetime
 from typing import Any
 
 from app.db.models import faults, needs, pending_calls, promises, reservations, units
 from app.db.session import Row, Tx
-from app.facts.store import facts_for, get_fact
+from app.facts.store import agent_view, facts_for, get_fact, paid_extras, scope_chain
 from app.retrieval.precedents import top as top_precedents
 from app.retrieval.resolve import resolve_unit
 from app.retrieval.search import search
@@ -18,6 +19,9 @@ from app.timeutil import to_local
 
 
 def _iso(v: Any) -> Any:
+    # Instants in local time with offset, so they read the same as ``now``.
+    if isinstance(v, datetime):
+        return to_local(v).isoformat()
     return v.isoformat() if hasattr(v, "isoformat") else v
 
 
@@ -111,6 +115,13 @@ async def stay_view(tx: Tx, rsv: Row) -> dict[str, Any]:
         ),
         "guest_notes": (raw.get("operationalData") or {}).get("guestNotes"),
         "verified_now": bool(verified and verified["value"] == "passed"),
+        "extras": [
+            {"name": e.get("name"), "amount": e.get("amount"), "currency": e.get("currency")}
+            for e in (raw.get("pricing") or {}).get("extras") or []
+            if isinstance(e, dict)
+        ],
+        # A garage or parking extra on a paid booking: the space is already booked.
+        "garage_paid": "garage" in paid_extras(rsv),
     }
 
 
@@ -158,20 +169,30 @@ async def build(
         "now": to_local(services.now()).strftime("%A %Y-%m-%d %H:%M"),
         "state": await case_state(tx, case, fault),
     }
+    rsv = None
     if case and case["reservation_id"]:
         # What guests ask about most (dates, times, payment, verification) is in the pack,
         # so a turn can answer without first reading the stay through a tool.
         rsv = await tx.get(reservations, case["reservation_id"])
         if rsv is not None:
             pack["stay"] = await stay_view(tx, rsv)
+    view = None
     if unit_id:
         pack["unit"] = await resolve_unit(tx, unit_id)
         subjects = [unit_id]
         if pack["unit"]:
             subjects += [s for s in (pack["unit"]["building_id"], pack["unit"]["property_id"]) if s]
+        # Disputed facts read conflicting; paid-access facts are withheld until paid.
+        unit_row = await tx.get(units, unit_id)
+        rows = await facts_for(tx, subjects)
+        scope = scope_chain(unit_row) or [unit_id]
+        view = await agent_view(tx, rows, scope, paid=paid_extras(rsv))
         pack["facts"] = [
-            {k: f[k] for k in ("id", "subject", "attribute", "value", "status")}
-            for f in await facts_for(tx, subjects)
+            {
+                **{k: f[k] for k in ("id", "subject", "attribute", "value", "status")},
+                **({"disputed": f["disputed"]} if "disputed" in f else {}),
+            }
+            for f in view.facts
         ]
         from app.inventory import service as inv_service
 
@@ -191,7 +212,8 @@ async def build(
         ]
     pack["faults"] = await fault_lines(tx, unit_id)
     if query:
-        pack["knowledge"] = await search(tx, query, unit_id=unit_id, limit=4)
+        knowledge = await search(tx, query, unit_id=unit_id, limit=4)
+        pack["knowledge"] = view.knowledge(knowledge) if view else knowledge
     pack["precedents"] = await top_precedents(tx, situation_type, unit_id=unit_id)
     pending = await tx.all(
         tx.select(

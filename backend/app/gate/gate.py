@@ -240,7 +240,11 @@ async def submit(ctx: ToolCtx, tool: Tool, args: BaseModel, *, idem: str | None 
     a = args.model_dump(mode="json")
     async with services.db.tx() as tx:
         stored = await sessions.find_idem(tx, ctx.session_id, idem)
-        if stored and stored["verdict"] in ("done", "pending_approval"):
+        # A staged reply lived only in the turn that staged it: a retried turn (one that
+        # yielded to the guest) runs the call again so the reply is staged anew. Sending
+        # stays once-only: the turn's single flush uses turn_reply:s{session}:e{event}.
+        staged = bool(stored) and (stored["raw"] or {}).get("result_status") == "staged"
+        if stored and stored["verdict"] in ("done", "pending_approval") and not staged:
             raw = dict(stored["raw"] or {})
             status = raw.pop("status", stored["verdict"])
             if "result_status" in raw:

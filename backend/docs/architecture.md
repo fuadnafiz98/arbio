@@ -154,7 +154,7 @@ How code decides who chooses the next action (plan section 8).
 ```mermaid
 flowchart TD
   ITEM["Work item: an open need, or a fault"] --> DANGER{"Danger flag?"}
-  DANGER -- yes --> SAFE["Safety template with 112, band 1, person mode, on-call paged"]
+  DANGER -- yes --> SAFE["Safety template with 112 for the kind of danger, band 1, person mode, urgent handover"]
   DANGER -- no --> KNOWN{"Situation type known, with enough confidence?"}
   KNOWN -- no --> OPEN["Open lane: model, all tools, every change needs a person"]
   KNOWN -- yes --> STEP["Playbook and current step, found by code"]
@@ -184,24 +184,47 @@ The constrained lane never leaves the model without a way to look or to answer:
 - Only a `done` rule moves a need to its next step. A step that no rule can move also offers the tools of the steps after it, so the playbook is the boundary, not the step.
 - `playbook_does_not_fit` holds for the need: later turns start in the open lane without asking again.
 
-The context pack already holds the stay (dates, times, payment, verification), the unit, its facts and the open faults, so most turns need no read at all.
+The context pack already holds the stay (dates, times, payment, verification, paid extras and `garage_paid`), the unit, its facts and the open faults, so most turns need no read at all.
+
+The pack, `get_facts`, `search_knowledge` and the offline policy read facts through `facts.store.agent_view`. A fact whose ontology predicate is `disputed` (for the flat's scope chain) reads `conflicting` with no value and a `disputed` note, and knowledge items cited as that predicate's evidence are tagged `disputed`; once a person certifies the predicate the fact reads `confirmed` again. Garage entry and remote location (`PAID_ACCESS`) read `withheld` unless the booking is paid and has a garage or parking extra, and knowledge lines with those values are left out. `send_brief` backs this up: a point citing a disputed fact becomes "we are finding out" with a time `DISPUTED_ANSWER_MINUTES` (120) ahead and a promise, and withheld values go into `must_not_say`, which blocks the reply. `send_brief` also moves the next update 15 minutes on (at most four times) while it falls on a time an unconfirmed point claims, so "we will update you by 16:00" never reads as the claimed end time. Context-pack times are local ISO with offset, like `now`.
 
 A turn's tool loop has these limits (`app/agent/turn.py`, `Budget`):
 
 | Limit | Default | Setting |
 |---|---|---|
-| Model calls | 5 | `TURN_MODEL_CALLS` |
-| Wall-clock time of the loop | 90 s | `TURN_SECONDS` |
+| Model calls | 5 (3 on an assist turn) | `TURN_MODEL_CALLS`, `ASSIST_TURN_MODEL_CALLS` |
+| Wall-clock time of the loop | 90 s (45 s on an assist turn) | `TURN_SECONDS`, `ASSIST_TURN_SECONDS` |
 | Changing calls | 12 (4 on a voice turn) | fixed |
 
 - The limits decide whether the model is asked again. Calls it already returned always run; only the cap on changing calls can skip one, and a skipped call is written to the transcript.
 - The last allowed call offers no reads and tells the model to reply now.
 - A reply to the guest ends the turn, and so does `finish_turn`, after the calls that came with it have run.
 - Writing the reply is not loop time.
-- If a limit ends the loop while the guest waits, the guest first gets a holding reply with a clock time, then the case goes to a person. A turn started only by a scheduler check does not hand the case over.
+- If a limit ends the loop while the guest waits, the guest first gets a holding reply with a clock time, then the case goes to a person.
+- `message_guest` with one need tags untagged points with it. A `custom` or `tip` point with only `text_en` gets it as `params.text`, so the offline writer renders it too. A reply that is blocked or goes to staff is recorded as a `held` `message_guest` result, and the guest still gets the holding reply, also after an intake receipt (agent-led cases only). A turn started only by a scheduler check does not hand the case over.
 - A check whose whole plan is a code handler (`weather_prep`) runs without the model.
 
-Each tier has a thinking level (`LLM_TIER1_THINKING`, `LLM_TIER2_THINKING`, `LLM_TIER3_THINKING`; default `low`, `low`, `medium`). Thinking tokens are most of a call's latency and are counted in `tokens_out`. The first draft of a reply is written on `LLM_REPLY_DRAFT_TIER` (default 1), a rewrite on tier 2; the after-send critic runs after the message is committed.
+A health, legal or money flag puts an agent-led turn on tier 3. A danger flag puts the turn on tier 2, also when a health flag comes with it: the fixed 112 template has already reached the guest and a person takes over, so the turn only files tickets and hands over, and speed matters more than depth. An assist turn (a person leads) only drafts suggestions, so it stays on tier 2 or below and skips the feedback tier-up.
+
+A band 1 case goes one tier up but only to tier 2 (plan section 14 says one tier up with no cap). Tier 3 stays for the flags above and the feedback tier-up, so a plain urgent case such as a guest locked out is not slowed by the largest model.
+
+The `unanswered` check wakes at most `unanswered_wake_limit` threads per sweep (default 5; 0 means no cap), most urgent first: critical cases, then stays that have not ended, then the newest message. The rest are found by the next sweep five minutes later, so a backlog after a seed or an outage does not swamp the background workers or delay live guests.
+
+An `unanswered` finding reads the thread as of its `last_message_id`. If a reply followed that message with no guest message in between, the finding is stale and routes nowhere. Otherwise the guest messages up to that one, after the last reply before it, are split as if they had just arrived, and the turn works on the needs they opened or joined. They make a reply owed only when they are newer than the case's last reply.
+
+When a guest message or `unanswered` turn ends on a `pending_approval` for an item request and nothing is staged for the guest, code stages `inventory_pending_approval` with the decision time as the next update, as the offline policy does. The guest always hears that the item waits for the owner.
+
+A turn started only by background events (findings, timers) yields while its stay has a guest message or voice turn queued or in a turn: it checks before it starts, before each model call and before Phase B, drops its staged reply, writes "yielded: guest wrote" in the session and raises `SessionBusy`, so the worker queues its events again. The background queue does not hand out events for such a stay, and the `unanswered` check raises no finding for a message whose live turn is still pending. The reply pipeline checks once more at send time, after it re-reads the case mode under the row lock: if the guest wrote while the reply was being drafted it stores no draft, sends nothing and returns `superseded`, and the turn yields with "yielded: guest wrote; staged reply not sent". The gate does not replay a stored `message_guest` result that was only `staged`, so the retried turn stages its reply again (it is still sent once: the flush keys on `turn_reply:s{session}:e{event}`).
+
+The guest's reply language is set by code in `send_brief`: `cases.language` (an explicit "please answer in …" from the split, else the language the guest writes in), else the booking's. The brief's own `language` is ignored for the guest.
+
+Each model call in a turn gets the time left in the turn (`TURN_SECONDS` or `ASSIST_TURN_SECONDS`), capped at `LLM_TIMEOUT_SECONDS` and never less than `LLM_MIN_CALL_SECONDS` (8 s). Other provider errors are retried once on the same tier; a timeout is not, because the same prompt would time out again: the next tier up gets it. When the top tier times out, tier 1 gets one try before the offline policy answers.
+
+Each tier has a thinking level (`LLM_TIER1_THINKING`, `LLM_TIER2_THINKING`, `LLM_TIER3_THINKING`; default `low`, `low`, `medium`). Thinking tokens are most of a call's latency and are counted in `tokens_out`. The first draft of a reply is written on `LLM_REPLY_DRAFT_TIER` (default 1), a rewrite on tier 2; the after-send critic runs after the message is committed. A rewrite runs for a failed check other than `needs_answered`, or a critic score under the bar; a missing need answer alone goes to staff without a rewrite.
+
+`values_in_brief` licenses the values in each point's `text_en`, and `send_brief` adds the stay's check-in and check-out times to `allowed_values`. The drafter and the critic read a point with no `text_en` as its English phrase-table sentence, never the bare key. `no_internal_terms` (not blocking) fails on gate words ("pending approval", "owner consent", "decision ticket", "playbook") and on snake_case keys outside links, credential handles and `fact_answer` values; the offline rewrite drops such sentences.
+
+`POST /sim/advance?wait=false` (or `"wait": false` in the body) drains only the live queue at each moment and leaves background findings such as sweeps to the background workers (`WORKERS_BACKGROUND`); the default drains both.
 
 ## 4. How a rule is learned
 
@@ -281,6 +304,10 @@ stateDiagram-v2
     Notify-level actions wait as cards for the person.
   end note
 ```
+
+- **Danger:** code sends the safety template before the hand-over. Its wording is chosen by code from the guest's words, not by the model: gas, fire or smoke, water near electrics, a person locked in or hurt, else generic (`app/routing/danger.py`, `danger_kind`). Every kind names 112; the kind is stored on the `danger_screen` decision.
+- **Health:** when a guest message on an agent-led case reports a health concern, the guest gets one receipt (category `intake_ack`) before the hand-over: a person takes over, a reply time (now plus the critical update interval), and 112. It does not count as the reply the person owes. Nothing is sent when the case is already person-led, for sweep findings, or with the offline policy off and no model.
+- **Bed bugs:** a report of bed bugs opens one `bed_bugs` unit fault (with or without a health word), whose certified ontology edges hold the departure clean and the check-in guide.
 
 ## 7. The gate
 
@@ -434,6 +461,7 @@ To reproduce the two-flat scenario in a separate demo database, generate the alt
 
 The backend tracks two inventory types across `unit`, `building`, and `property` scopes (`inventory_items` and `inventory_allocations`, seeded from pack units and `backend/data/seed.json` via `app/inventory/seed.py`):
 
+- **Building features:** the lift is a unit `in_room` item (slug `lift`), seeded from the unit profile (`_lift_item` in `app/inventory/seed.py`): "no lift" gives an `unavailable` item, any other mention an `available` one, and a unit whose profile says nothing gets no item. `check_inventory` then answers `unavailable` or `not_found`; `not_found` means the agent finds out and promises a time instead of guessing.
 - **`in_room`**: items already inside the apartment. When a guest asks whether an item exists (`inventory_request` playbook + `check_inventory`), the agent answers directly from stock without creating a ticket or approval.
 - **`extra`**: items kept in building/property storage (such as baby cots, extra linen, or portable fans) that can be requested on demand via `request_extra_inventory`.
 
@@ -444,12 +472,13 @@ flowchart LR
   CHK -->|"extra available"| REQ["request_extra_inventory"]
   REQ --> HLD["Hold stock in inventory_allocations"]
   HLD -->|"requires_approval = true"| OWN["Gate asks property_manager (owner_consent)"]
-  HLD -->|"requires_approval = false"| FUL["Approve & open delivery job"]
+  HLD -->|"requires_approval = false, or missing_restock"| FUL["Approve & open delivery job"]
   OWN -->|"approved (freshness rechecked)"| FUL
   OWN -->|"declined or expired"| REL["Release hold & restore quantity_available"]
   FUL --> RET["Reusable items auto-returned on checkout or stay cancellation"]
 ```
 
+- **Missing standard items:** the split sets the `missing_item` flag on a need when the guest says towels or bed linen are missing ("no towels", "keine Handtücher", "mancano asciugamani"). On such a need, `check_inventory` returns `missing_restock` for an essential extra (`ESSENTIAL_SLUGS` in `app/inventory/service.py`), and `request_extra_inventory` runs without owner approval for up to one set per guest. It opens a restock job for the cleaning partner and returns `restock: true` and `deliver_by`; the guest gets `inventory_restock` (an apology and the time). A plain request for extra towels still asks the owner.
 - **Scoped API:** `/api/v1/inventory` exposes item CRUD, stock inspection, and allocation management.
 - **Seed/reset safety & worker recovery:** `seed_database()` and `reset_database_identities()` acquire PostgreSQL advisory activity locks (`db.activity(exclusive=True)`), and `events/worker.py` requeues in-flight event batches if a worker task is cancelled during maintenance.
 
@@ -474,8 +503,9 @@ flowchart TB
   OPEN["Open-lane / takeover traces"] --> LRN["4. Learn (POST /api/v1/ontology/learn)"] -->|"draft predicate/edge + paired playbook_rule"| DB
 ```
 
+- **Learn writes a proposal whole:** the model's predicate, edge and rule are written together in a savepoint. A proposal whose rule names no `when` leaf for its predicate, or that fails rule validation, is rolled back and the code baseline is written instead (`model: offline-ontology-learn`, `rejected: [...]`). A baseline that still fails returns 422.
 - **Safety invariant:** Only **`certified`** ontology rows can enter `FactSnapshot`, dynamic `vocabulary.py`, Gate Hard Rule 9 (`_building_runs_heating_detail`), or Tier-0 cascades (`run_cascades`). **`draft`** and **`disputed`** rows never auto-act; disputed items and `never_guest_action` guardrails appear as warnings in the Assist Panel alongside certified system contacts.
-- **Certification side effects:** Certifying a `disputed` predicate resolves the backing `facts` row (`conflicting → confirmed`), proposes `knowledge_fixes` for losing sources, re-backtests and unblocks any paired `draft` `playbook_rules` linked via `ontology_predicate_id`, invalidates the Tier-0 cache immediately, and logs `ontology.certify` to ClickHouse `decision_log`. Retiring any item acts as an immediate kill switch.
+- **Certification side effects:** Certifying a `disputed` predicate resolves the backing `facts` row (`conflicting → confirmed`), proposes `knowledge_fixes` for losing sources, re-backtests and unblocks any paired `draft` `playbook_rules` linked via `ontology_predicate_id`, invalidates the Tier-0 cache immediately, and logs `ontology.certify` to ClickHouse `decision_log`. Open cases on the fact's flats that told a guest "we are finding out" get a staff note in their session, their hand-over tickets for those needs cancelled and a background `timer` event (`certified:{predicate}:{case}`) so a turn answers from the confirmed fact. A later reply with a confirmed `fact_answer` for that need marks the earlier "finding out" promises kept. Retiring any item acts as an immediate kill switch.
 - **REST & MCP surface:** Admin endpoints live under `/api/v1/ontology/*` (`summary`, `predicates`, `systems`, `edges`, `{kind}/{id}/certify`, `discover`, `learn`, `unit/{unit_id}/effective`). A read-only JSON-RPC 2.0 MCP endpoint at `/mcp` exposes `get_system_ownership`, `list_certified_predicates`, `get_operational_edges`, and `list_disputed_items`.
 
 See [ontology tests](../tests/test_ontology.py).
@@ -528,3 +558,29 @@ Open `/demo?mode=six-milestones`. The guest and field worker each have a phone. 
 - For the mixed repair, select Sarah Whitfield at Lindenhof Balcony 21. The report opens a plumbing estimate and a separate lock ticket. It also updates the existing departure clean. The technician enters the quote and the owner approves it in the portal. The lead can then select all three tickets in the private inbox. The scheduler checks the approved vendor and the actual next arrival. A clean can receive a slot after the repair. Its worker still needs the repair completion before starting it.
 - For learning, open the lock ticket in the planner and choose whether the correction applies once or to the property. Have the receiving team accept it and record the completed work. Run the review and inspect the evidence. After approval, use Camille Moreau for a new report at the same property and Henrik Lund for the other-property control. The [operating lesson guide](operating-lessons.md) describes the checks and their limits.
 - For a back-to-back turnover, open `/demo?mode=peak-season` and select Kanalblick Loft. The 28 November pack has Tobias checking out at 11:00 and Carlos arriving at 15:00 Berlin time. The planner reserves time for both a clean and a dependent arrival check.
+
+## 18. Stay lifecycle & declarative device readiness
+
+Pre-arrival and post-departure device checks run through a **single generic Stay Lifecycle Watcher** (`stay_lifecycle`, every 15 minutes) paired with **declarative playbook triggers** (`PlaybookBody.triggers`) so adding future before/after workflows requires only a playbook JSON rather than new scheduler/routing plumbing.
+
+```mermaid
+flowchart LR
+  TRIG["15m tick OR stay time change\n(early check-in, late check-out,\nguest checkout, arrival)"] --> WATCH["Stay Lifecycle Watcher\neffective_checkin_at /\neffective_checkout_at"]
+  WATCH --> GUARD{"Post-departure &\nflat still occupied?"}
+  GUARD -- "≤ 30 min" --> DEF["Defer to next tick"]
+  GUARD -- "> 30 min" --> OVR["Emit live overstay finding\n→ Guest Comm"]
+  GUARD -- "no (or pre-arrival)" --> SUB["Match active playbooks\nwith matching triggers"]
+  SUB --> CHK["Run check_tool in code\n(get_unit_devices: locks +\nclimate + unit_sensors)"]
+  CHK -- "ok = true" --> NOOP["No finding (0 LLM calls)"]
+  CHK -- "issues found" --> FND["Deduped finding → live/bg queue\n→ device_readiness playbook\n→ Ontology + Gate → proper owner"]
+```
+
+| Piece | Where | Notes |
+| --- | --- | --- |
+| Sensors & timestamps | `unit_sensors`, `reservations.{approved,actual}_{checkin,checkout}_at` | Migration `0012_stay_lifecycle_and_sensors`, seeded from `config/sensors.seed.json` |
+| Unified sweep & tool | `app/devices/sweep.py`, `app/tools/devices.py` (`get_unit_devices`) | Aggregates `locks`, `climate_devices`, `unit_sensors` and resolves ownership via `ontology.ground.system_owner` |
+| Stay Lifecycle Watcher | `app/stays/lifecycle.py`, `app/scheduler/handlers/stay_lifecycle.py` | Single watcher + `record_stay_time_change()` for instant reaction on early check-in, late check-out, or actual checkout |
+| Declarative triggers | `PlaybookTrigger` in `app/playbooks/schema.py`, `app/playbooks/seed/device_readiness.json` | Subscribes to `stay.before_arrival` (4h lead) and `stay.after_departure` (15m delay / instant on checkout) |
+| API & tools | `app/api/devices.py`, `POST /api/v1/guest/checkout`, `update_stay_times` tool | Inspect devices, patch sensor telemetry, or record early check-in / late check-out / checkout live |
+
+See [stay lifecycle & device tests](../tests/test_stay_lifecycle_devices.py).

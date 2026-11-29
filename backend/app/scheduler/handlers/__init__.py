@@ -21,6 +21,7 @@ from app.scheduler.handlers import (
     operations_plan,
     promises_due,
     queue_wait,
+    stay_lifecycle,
     unanswered,
     vendor_coverage,
     wake_session,
@@ -44,6 +45,7 @@ HANDLERS: dict[str, Handler] = {
     "operating_lesson_review": run_operating_lesson_review,
     "operations_plan": operations_plan.run,
     "weather_watch": weather_watch.run,
+    "stay_lifecycle": stay_lifecycle.run,
 }
 
 

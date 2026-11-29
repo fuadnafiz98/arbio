@@ -5,6 +5,7 @@ from fastapi import APIRouter
 from app.api import (
     admin,
     cases,
+    devices,
     events,
     facts,
     feedback,
@@ -40,6 +41,7 @@ for module in (
     property,
     admin,
     cases,
+    devices,
     tickets,
     replies,
     playbooks,
