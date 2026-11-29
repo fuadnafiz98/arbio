@@ -1,4 +1,4 @@
-"""Auth port: users, tokens and second factor (plan section 25.2)."""
+"""Auth port: users, tokens and second factor."""
 
 from typing import Literal, Protocol
 

@@ -1,4 +1,4 @@
-"""Marks a stored message as delivered and does nothing else (section 25.6)."""
+"""Marks a stored message as delivered and does nothing else."""
 
 from typing import Any
 

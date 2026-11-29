@@ -1,4 +1,4 @@
-"""Storing feedback (plan section 23).
+"""Storing feedback.
 
 An admin's "this was wrong" names one decision and one reason; its effects are applied
 at once (``effects.apply``) and stored on the row. Other signals (a guest's "it did not

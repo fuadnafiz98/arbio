@@ -1,4 +1,4 @@
-"""Moving and cancelling a stay (plan sections 10 and 11, hard rule 6).
+"""Moving and cancelling a stay (hard rule 6).
 
 ``move_reservation`` turns a hold into the guest's new flat through the booking adapter
 and, in the same transaction, re-plans the cleans of both flats, sets the access window

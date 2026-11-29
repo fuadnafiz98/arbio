@@ -1,5 +1,5 @@
 """``agent_check``: runs a plain-language instruction against a case and emits a finding
-when its condition holds (plan section 21), so a new kind of check needs no deploy.
+when its condition holds, so a new kind of check needs no deploy.
 
 It needs a model. Without one it reports ``skipped`` and does not fail the task.
 """

@@ -1,4 +1,4 @@
-"""Handing a case to a person (plan sections 8, 11 and 20).
+"""Handing a case to a person.
 
 Rule 1: any sign of danger goes to a person at once, with the local emergency number.
 A case also goes to a person when the agent is stuck, over budget, or the guest asks.

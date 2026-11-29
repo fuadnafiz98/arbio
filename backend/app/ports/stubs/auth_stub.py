@@ -1,4 +1,4 @@
-"""Identity from the ``X-Dev-Actor`` header; verifications pass at once (section 25.6)."""
+"""Identity from the ``X-Dev-Actor`` header; verifications pass at once."""
 
 import json
 from pathlib import Path
@@ -23,7 +23,7 @@ class AuthStub:
         if idem_key in self._verifications:
             return self._verifications[idem_key]
         # The guest pressing "verify" passes at once; a request started by the agent waits
-        # until the guest verifies on their page (section 25.6).
+        # until the guest verifies on their page.
         v = Verification(
             id=f"ver-{len(self._verifications) + 1}",
             status="pending" if reason == "agent_request" else "passed",

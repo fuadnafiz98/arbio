@@ -1,1 +1,1 @@
-"""Tasks are rows; the loop only emits events (section 21)."""
+"""Tasks are rows; the loop only emits events."""

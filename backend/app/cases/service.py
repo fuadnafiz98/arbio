@@ -1,4 +1,4 @@
-"""Case records: mode, deadlines, closing rules (plan sections 5, 7 and 20)."""
+"""Case records: mode, deadlines, closing rules."""
 
 import json
 from datetime import datetime, time, timedelta
@@ -173,7 +173,7 @@ async def set_priority(tx: Tx, case: Row, priority: str) -> Row:
 
 
 async def can_close(tx: Tx, case_id: int) -> tuple[bool, list[str]]:
-    """Closing rules (section 5): all needs closed, guest told, no open promise or ticket."""
+    """Closing rules: all needs closed, guest told, no open promise or ticket."""
     from app.tickets.service import open_tickets_for
 
     reasons = []

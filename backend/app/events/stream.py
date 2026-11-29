@@ -1,4 +1,4 @@
-"""Live updates for ``GET /stream`` (plan section 24.13).
+"""Live updates for ``GET /stream``.
 
 One in-process bus. Each published item names its audience; the stream endpoint
 filters by the caller's claims. A short ring buffer lets a client resume with

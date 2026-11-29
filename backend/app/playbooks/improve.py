@@ -1,4 +1,4 @@
-"""Proposing a new playbook version from feedback (plan section 15).
+"""Proposing a new playbook version from feedback.
 
 The large model writes the new version as a change to the old one, with a reason and
 the decision ids as evidence. Without a model, a deterministic edit is proposed: the
@@ -109,7 +109,7 @@ async def propose_version(
 
 
 async def draft_from_session(tx: Tx, services: Any, need: Any, session_id: int) -> Row | None:
-    """After an unknown problem is solved, a draft playbook from what was done (section 16)."""
+    """After an unknown problem is solved, a draft playbook from what was done."""
     import re
 
     from app.db.models import session_messages

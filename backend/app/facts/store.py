@@ -1,4 +1,4 @@
-"""Facts with their sources and one status each (plan section 12).
+"""Facts with their sources and one status each.
 
 A fact is (subject, attribute). Each source that states it is a ``fact_sources`` row.
 Sources that are only claims (a guest, a web result, a job status) never confirm a

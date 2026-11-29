@@ -1,4 +1,4 @@
-"""Read tools: no gate, several may run in parallel (plan section 10).
+"""Read tools: no gate, several may run in parallel.
 
 Anything that can change (availability, lock state, ticket status, who is on shift) is
 read live here before it is used. Credentials appear only as handles.

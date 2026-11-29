@@ -1,5 +1,5 @@
 """``promises_due``: an open promise within 15 minutes of its time with no update sent
-to the guest since it was made (plan section 21). Wakes the case once per promise."""
+to the guest since it was made. Wakes the case once per promise."""
 
 from datetime import timedelta
 from typing import Any

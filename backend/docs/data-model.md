@@ -1,6 +1,6 @@
 # Backend data model
 
-The main Postgres tables and how they relate, covering `IMPLEMENTATION_PLAN.md` (revisions 10–12), `MERGE_PLAN.md`, the inventory database (`0006_inventory`), and the Operational Auto-Ontology (`0007_ontology`). Only key columns are shown.
+The main Postgres tables and how they relate, covering revisions 10–12, `MERGE_PLAN.md`, the inventory database (`0006_inventory`), and the Operational Auto-Ontology (`0007_ontology`). Only key columns are shown.
 
 Every table also carries `organisation_id`.
 

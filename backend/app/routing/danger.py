@@ -1,4 +1,4 @@
-"""Danger screen: handled before any lane is chosen (plan section 7, hard rule 1).
+"""Danger screen: handled before any lane is chosen (hard rule 1).
 
 If routing flags danger (gas, fire, smoke, carbon monoxide, violence, medical emergency),
 code acts immediately: sends the templated safety message with 112 in the guest's language

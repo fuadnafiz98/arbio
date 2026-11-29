@@ -1,6 +1,6 @@
 """``lock_health``: a lock under 20 % battery or offline, with a stay inside 72 hours.
 
-Also names the conflicting credentials of the same flat (section 12: the startup sweep
+Also names the conflicting credentials of the same flat (the startup sweep
 gets the key box code checked in daylight, on the same visit as the battery job), and
 writes a ``devices`` report for the property manager.
 """

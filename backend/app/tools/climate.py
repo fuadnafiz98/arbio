@@ -2,7 +2,7 @@
 
 ``get_weather`` and ``get_climate`` are reads. ``set_climate`` is a change and goes through
 the gate: a hard rule keeps the agent off the thermostat of a flat where another guest
-is staying (section 11). Setting a device is undoable; the undo restores the old program.
+is staying. Setting a device is undoable; the undo restores the old program.
 """
 
 from datetime import date, datetime, timedelta

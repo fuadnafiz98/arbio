@@ -1,4 +1,4 @@
-"""Server-sent events (plan section 24.13), filtered by the caller's claims.
+"""Server-sent events, filtered by the caller's claims.
 
 ``EventSource`` cannot set headers, so in AUTH_MODE=dev the claims may also come as
 ``?dev_actor=<json>``. Resume with ``Last-Event-ID``.

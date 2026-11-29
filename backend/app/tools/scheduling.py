@@ -1,4 +1,4 @@
-"""Agent tools: scheduling (plan section 21).
+"""Agent tools: scheduling.
 
 The agent may schedule ``wake_session`` and ``agent_check`` tasks tied to its own case
 or fault, move or cancel those, and bring a protected check earlier. It can never push

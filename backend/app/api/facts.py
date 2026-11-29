@@ -1,4 +1,4 @@
-"""Facts, knowledge fixes, stay changes and payouts (plan sections 12 and 24.12). Role ``admin``.
+"""Facts, knowledge fixes, stay changes and payouts. Role ``admin``.
 
 Credential values never leave this module: facts and their sources carry handles and
 fingerprint-free statuses only, and a new value sent to ``/facts/{id}/resolve`` goes
@@ -169,7 +169,7 @@ async def list_facts(
 
 @router.get("/facts/vocabulary")
 async def facts_vocabulary(claims: AdminClaims, services: Svc) -> dict:
-    """The core facts and certified ontology predicates a rule may use (plan section 24.10)."""
+    """The core facts and certified ontology predicates a rule may use."""
     from app.ontology import ground as ontology_ground
     from app.rules.vocabulary import vocabulary_list
 
@@ -521,7 +521,7 @@ async def decide_knowledge_fix(
             )
             return jsonable(dict(row or {}))
         text = fix["proposed_text"] if body.decision == "accept" else (body.text or "")
-        # A code typed into an edit is taken out before it is stored (section 5).
+        # A code typed into an edit is taken out before it is stored.
         fact = await tx.get(facts, fix["fact_id"]) if fix["fact_id"] else None
         scope = Scope(
             None, fact["subject"] if fact and fact["subject"].startswith("unt-") else None

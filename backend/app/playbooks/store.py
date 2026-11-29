@@ -16,7 +16,7 @@ from app.db.session import Row, Tx
 from app.playbooks.schema import PlaybookBody, validate_body
 
 SEED_DIR = Path(__file__).parent / "seed"
-# Plan section 15: draft -> active -> retired (the earlier trial stage is replaced by shadow rules).
+# draft -> active -> retired (the earlier trial stage is replaced by shadow rules).
 MOVES = {("draft", "active")}
 
 
@@ -84,7 +84,7 @@ async def active(tx: Tx, playbook_or_situation: str) -> tuple[Row, PlaybookBody]
 
 
 async def active_situation_types(tx: Tx) -> list[str]:
-    """Union of situation_types across all active playbooks (plan section 15)."""
+    """Union of situation_types across all active playbooks."""
     rows = await tx.all(tx.select(playbooks, playbooks.c.active_version_id.isnot(None)))
     out: list[str] = []
     for r in rows:

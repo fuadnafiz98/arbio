@@ -1,4 +1,4 @@
-"""When a vendor can work (plan section 18).
+"""When a vendor can work.
 
 Hours are stored per weekday in local time (Europe/Berlin; Vienna is the same zone).
 Rows with ``worker_id`` NULL are the vendor's hours. Rows with a ``worker_id`` say on

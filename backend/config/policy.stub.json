@@ -1,5 +1,5 @@
 {
-  "_note": "What the permission stub answers from (plan sections 11 and 25.6). Levels: allow, notify, ask, deny. Rules are tried in order; the first whose 'when' holds wins. '{pm_team}' is the Property Management team of the flat's city. Limits are placeholders until Arbio confirms them.",
+  "_note": "What the permission stub answers from. Levels: allow, notify, ask, deny. Rules are tried in order; the first whose 'when' holds wins. '{pm_team}' is the Property Management team of the flat's city. Limits are placeholders until Arbio confirms them.",
   "policy_version": "stub-2026-11-28.1",
   "default": {
     "decision": "allow"

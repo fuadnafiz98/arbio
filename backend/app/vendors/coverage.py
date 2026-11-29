@@ -1,4 +1,4 @@
-"""Which trade has nobody, in which city, in a time range (plan section 18, coverage check).
+"""Which trade has nobody, in which city, in a time range (coverage check).
 
 One row per trade and per city that has flats. ``status`` is ``regular`` when some
 active vendor works regular hours at some point in the range, ``emergency_only`` when

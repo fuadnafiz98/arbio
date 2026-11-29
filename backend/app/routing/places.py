@@ -1,4 +1,4 @@
-"""Resolve unit, building and property names in plain text (plan section 7, step 1).
+"""Resolve unit, building and property names in plain text.
 
 Emails and vendor notes name addresses, flats and buildings in prose ("Lindenhofer
 Str. 38, HH 3. OG", "Vorderhaus", "Top 12"). The most specific match wins: unit, then

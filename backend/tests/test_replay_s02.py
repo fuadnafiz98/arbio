@@ -1,4 +1,4 @@
-"""S02, both branches (plan section 28).
+"""S02, both branches.
 
 Prevented: the startup sweep opens a battery job and a fact check for the key box code,
 both offered to Arbio Field Ops Berlin. Once the job is proven and the code confirmed,

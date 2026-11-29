@@ -1,9 +1,9 @@
 """``commitments``: a staff message that promises contact ("someone will get in touch")
-with nothing after it that keeps it (plan section 21).
+with nothing after it that keeps it.
 
 Each one becomes a ``promises`` row: ``broken`` once the stay has ended, else ``open``
 with a due time. A promise without a time is due one update interval later during the
-stay (section 7: every 60 minutes for a problem in the flat), else two days later.
+stay (every 60 minutes for a problem in the flat), else two days later.
 """
 
 import re

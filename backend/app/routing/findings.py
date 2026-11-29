@@ -1,4 +1,4 @@
-"""Findings from the scheduler become faults and cases (plan sections 17 and 21).
+"""Findings from the scheduler become faults and cases.
 
 A finding about one stay attaches to one case; a second finding of the same situation
 type joins the existing need. A finding about a shared cause (a double booking, a lock,

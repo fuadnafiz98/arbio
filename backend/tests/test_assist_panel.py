@@ -1,4 +1,4 @@
-"""The assist panel and its questions (plan section 20)."""
+"""The assist panel and its questions."""
 
 from datetime import datetime
 

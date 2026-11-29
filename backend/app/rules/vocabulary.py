@@ -1,4 +1,4 @@
-"""The fact vocabulary shared by rules, playbooks, and ranking (plan section 15).
+"""The fact vocabulary shared by rules, playbooks, and ranking.
 
 Core facts are defined here in code. Rules may also test any row of the ``facts`` table
 by attribute and status using ``{"fact_attr": ..., "status": ..., "is": ...}``, and a

@@ -1,7 +1,12 @@
-"""The event queue: an ``events`` table in Postgres and one worker (plan section 3).
+"""The event queue: an ``events`` table in Postgres and one worker.
 
-Every inbound text is scrubbed of credentials before it is stored (section 7).
+Every inbound text is scrubbed of credentials before it is stored.
 A repeated ``dedupe_key`` returns the original event and processes nothing twice.
+
+Design note: the queue is a table in the same Postgres as the records, so an event is
+stored in the caller's transaction and there is no broker to run. The trade is
+throughput: a handful of workers polling a table suits a guest inbox, not a high-volume
+stream.
 """
 
 import hashlib
@@ -177,7 +182,7 @@ async def claim_next(tx: Tx, now: Any, *, queue: str | None = None) -> Row | Non
 
 
 async def claim_burst(tx: Tx, first: Row) -> list[Row]:
-    """Guest messages from one sender within 60 seconds are handled in one turn (section 7)."""
+    """Guest messages from one sender within 60 seconds are handled in one turn."""
     rsv = (first["refs"] or {}).get("reservationResourceId")
     if first["kind"] != "guest_message" or not rsv:
         return []

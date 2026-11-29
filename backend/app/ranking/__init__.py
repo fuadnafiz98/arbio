@@ -1,4 +1,4 @@
-"""Ranking for cases, tickets, and faults (plan section 7)."""
+"""Ranking for cases, tickets, and faults."""
 
 from app.ranking.bands import BAND_LABELS, case_band, ticket_own_band
 from app.ranking.score import (

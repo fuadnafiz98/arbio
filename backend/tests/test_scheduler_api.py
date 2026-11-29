@@ -1,5 +1,5 @@
 """Scheduled tasks, findings and the device report over the API (plan 24.11, 24.12), and
-the one-off override that returns to the base schedule (plan section 28)."""
+the one-off override that returns to the base schedule."""
 
 from datetime import datetime
 

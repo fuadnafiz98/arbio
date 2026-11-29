@@ -1,4 +1,4 @@
-"""Create the decision engine schema (plan section 5)."""
+"""Create the decision engine schema."""
 
 import sqlalchemy as sa
 from alembic import op

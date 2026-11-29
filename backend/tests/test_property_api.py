@@ -1,4 +1,4 @@
-"""Property manager dashboard: scope, privacy and consent in writing (plan sections 24.5, 28)."""
+"""Property manager dashboard: scope, privacy and consent in writing."""
 
 import re
 

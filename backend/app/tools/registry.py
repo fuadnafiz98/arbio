@@ -1,4 +1,4 @@
-"""The tool registry (plan section 10).
+"""The tool registry.
 
 A tool is a name, a Pydantic argument model, a kind (``read`` or ``change``) and an
 async function ``run(ctx, tx, args) -> dict``. Read tools run directly; changing tools
@@ -38,7 +38,7 @@ ANSWER_TOOLS = {"message_guest", "make_promise", "ask_clarifying_question"}
 
 
 class ToolError(Exception):
-    """Returned to the model as a tool result, so it can try another way (section 8)."""
+    """Returned to the model as a tool result, so it can try another way."""
 
 
 @dataclass
@@ -101,7 +101,7 @@ class ToolCtx:
         return self.services.now()
 
     def idem_key(self, tool: str, args: BaseModel) -> str:
-        """Event id + tool + a hash of the arguments (section 8)."""
+        """Event id + tool + a hash of the arguments."""
         body = json.dumps(args.model_dump(mode="json"), sort_keys=True, default=str)
         event_id = self.event["id"] if self.event else "none"
         digest = hashlib.sha256(f"{event_id}|{tool}|{body}".encode()).hexdigest()[:20]

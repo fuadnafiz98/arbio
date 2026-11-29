@@ -1,4 +1,4 @@
-"""Vendor dashboard and vendor directory endpoints (plan section 24.4)."""
+"""Vendor dashboard and vendor directory endpoints."""
 
 import json
 import re

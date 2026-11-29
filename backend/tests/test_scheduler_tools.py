@@ -1,4 +1,4 @@
-"""The agent's scheduling tools and their limits (plan section 21), the session-facing
+"""The agent's scheduling tools and their limits, the session-facing
 handlers (``wake_session``, ``agent_check``), ``fault_impacts`` and the overdue rule."""
 
 from datetime import datetime, timedelta

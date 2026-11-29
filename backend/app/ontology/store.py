@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import sqlalchemy as sa
+from pydantic import ValidationError
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.db.models import (
@@ -626,9 +627,24 @@ async def certify(
 
     updates: dict[str, Any] = {"updated_at": now}
     allowed_patch = PATCHABLE_FIELDS[kind]
+    patched_keys: list[str] = []
     for k, v in (body.patch or {}).items():
         if k in allowed_patch:
             updates[k] = _scrub_obj(services, v)
+            patched_keys.append(k)
+
+    if patched_keys:
+        schema_cls = {"predicate": PredicateIn, "system": SystemIn, "edge": EdgeIn}[kind]
+        candidate = {**dict(row), **updates}
+        try:
+            schema_cls.model_validate(candidate)
+        except ValidationError as exc:
+            first_msg = (
+                exc.errors()[0].get("msg", "invalid patch") if exc.errors() else "invalid patch"
+            )
+            raise OntologyError(
+                "invalid_patch", f"Invalid patch for ontology_{kind}: {first_msg}", status=422
+            ) from exc
 
     if body.action == "certify":
         if row["status"] == "retired":

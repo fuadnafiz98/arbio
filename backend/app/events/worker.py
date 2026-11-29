@@ -1,4 +1,4 @@
-"""The worker: one event at a time, each handed to the sessions it concerns (section 7).
+"""The worker: one event at a time, each handed to the sessions it concerns.
 
 Events are taken with ``SELECT ... FOR UPDATE SKIP LOCKED``. Guest messages from one
 sender within 60 seconds are handled in one turn and get one reply.
@@ -137,7 +137,7 @@ async def drain(services: Any, max_events: int = 2000, *, queue: str | None = No
         while n < max_events and await process_one(services, queue=queue):
             n += 1
     else:
-        # Live events are always drained before background findings (section 7),
+        # Live events are always drained before background findings,
         # while keeping strict FIFO (at, id) within each queue.
         while n < max_events:
             if await process_one(services, queue="live"):

@@ -1,8 +1,8 @@
-"""Scope filters, in one place (plan section 29).
+"""Scope filters, in one place.
 
 Every endpoint that lists or reads something for a non-admin persona builds its query
 through these functions. Something outside the caller's scope is a 404, so ids cannot
-be probed (section 24.1).
+be probed.
 """
 
 from typing import Any

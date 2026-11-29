@@ -1,4 +1,4 @@
-"""The four effects of a correction, fastest first (plan section 23).
+"""The four effects of a correction, fastest first.
 
 1. The case: the correction enters as a ``feedback`` event and the session takes a turn.
 2. The playbook: a precedent is stored and a correction counted on the version the need
@@ -225,7 +225,7 @@ async def rule_effects(
     need: Row | None,
     situation_type: str | None,
 ) -> list[dict[str, Any]]:
-    """Feedback effects on playbook rules and rank rules (plan sections 15 & 23)."""
+    """Feedback effects on playbook rules and rank rules."""
     from app.rules import learn
     from app.rules import store as rule_store
 

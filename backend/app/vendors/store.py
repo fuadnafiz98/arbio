@@ -1,4 +1,4 @@
-"""Reading and changing vendor records (plan sections 5, 18 and 24.4).
+"""Reading and changing vendor records.
 
 The vendor dashboard changes only hours, time off and capacity; trades, areas and
 listed prices change through the admin directory. Pausing a vendor or a period of
@@ -151,7 +151,7 @@ async def replace_hours(
 
 
 def check_listed_prices(current: list[Row], hours: list[dict]) -> list[dict]:
-    """A vendor may change its hours, not its listed prices (section 24.4).
+    """A vendor may change its hours, not its listed prices.
 
     A missing ``callout_eur`` takes the listed one for that mode; a different one is
     refused.
@@ -330,7 +330,7 @@ async def record(tx: Tx, vendor_id: int, now: datetime) -> dict | None:
 
 
 async def profile(tx: Tx, vendor_id: int, now: datetime, *, vendor: Row | None = None) -> dict:
-    """What the vendor sees of itself (section 24.4, ``GET /vendor/profile``)."""
+    """What the vendor sees of itself (``GET /vendor/profile``)."""
     v = vendor or await tx.get(vendors, vendor_id)
     if v is None:
         raise StoreError(404, "not_found", "No such vendor")

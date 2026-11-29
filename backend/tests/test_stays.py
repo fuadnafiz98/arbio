@@ -1,4 +1,4 @@
-"""Availability, moves, cancellations and payouts on the pack (plan sections 10, 11 and 28)."""
+"""Availability, moves, cancellations and payouts on the pack."""
 
 from datetime import date, datetime, time
 from zoneinfo import ZoneInfo

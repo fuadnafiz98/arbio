@@ -1,9 +1,9 @@
 """Work tools: tickets for teams, vendors, property managers and outside parties.
 
 ``open_tickets`` creates one or many tickets in one transaction, under one decision
-record (section 17). A job for a vendor passes the vendor checks: active, does the
-trade, covers the flat's location (section 11). A choice that costs extra, such as a
-weekend call-out, becomes a decision for a person (section 18).
+record. A job for a vendor passes the vendor checks: active, does the
+trade, covers the flat's location. A choice that costs extra, such as a
+weekend call-out, becomes a decision for a person.
 """
 
 import re

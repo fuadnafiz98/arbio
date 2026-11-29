@@ -1,4 +1,4 @@
-"""The simulated clock driving a replay (plan sections 24.15 and 28).
+"""The simulated clock driving a replay.
 
 ``advance`` steps through every moment that matters between now and the target: pack
 events, scheduled task runs and queued engine events. At each moment it sets the
@@ -57,7 +57,7 @@ async def load(
 
 
 async def startup_sweep(services: Any) -> dict[str, Any]:
-    """Every check runs once over the whole pack (section 21)."""
+    """Every check runs once over the whole pack."""
     try:
         from app.scheduler.handlers import startup_sweep as sweep
     except ImportError:

@@ -1,4 +1,4 @@
-"""Filled templates per language for the three templated message kinds (plan section 19).
+"""Filled templates per language for the three templated message kinds.
 
 1. Safety message with the local emergency number (112), worded per kind of danger
 2. Credential delivery (using handles only, never real codes)

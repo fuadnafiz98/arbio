@@ -1,4 +1,4 @@
-"""Code checks and the phrase table, without a database (plan sections 19 and 28)."""
+"""Code checks and the phrase table, without a database."""
 
 import re
 from datetime import datetime

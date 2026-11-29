@@ -1,4 +1,4 @@
-"""Playbook rules, fact vocabulary, snapshots, lanes, backtesting, and learning (plan sections 8, 15)."""
+"""Playbook rules, fact vocabulary, snapshots, lanes, backtesting, and learning."""
 
 from app.rules.evaluator import EvalResult, advance_while_done, evaluate_step, matches
 from app.rules.lanes import Lane, pick_lane

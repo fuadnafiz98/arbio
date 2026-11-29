@@ -1,4 +1,4 @@
-"""The reply pipeline: draft, checks, critic, rewrite, send (plan section 19)."""
+"""The reply pipeline: draft, checks, critic, rewrite, send."""
 
 from datetime import datetime
 

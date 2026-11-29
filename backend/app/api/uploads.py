@@ -3,6 +3,7 @@
 import secrets
 from typing import Annotated, Any
 
+import anyio
 from fastapi import APIRouter, Depends, UploadFile
 from fastapi.responses import FileResponse
 
@@ -105,4 +106,6 @@ async def get_upload(
         row = await tx.get(uploads, token, "token")
     if not row:
         raise ApiError(404, "not_found", "No such upload")
+    if not await anyio.Path(row["path"]).is_file():
+        raise ApiError(404, "not_found", "Upload file is no longer available")
     return FileResponse(row["path"], media_type=row["mime"])

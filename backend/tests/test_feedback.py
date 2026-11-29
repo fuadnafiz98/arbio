@@ -1,4 +1,4 @@
-"""Feedback intake and effects (plan sections 23 and 24.12)."""
+"""Feedback intake and effects."""
 
 import pytest
 

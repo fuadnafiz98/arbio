@@ -1,6 +1,10 @@
-"""Rank scoring for cases, tickets, and faults (plan section 7).
+"""Rank scoring for cases, tickets, and faults.
 
 Rank decides what a person sees first. It never reorders either event queue.
+
+Design note: rank only orders what people see, and both queues stay first in first out,
+so an urgent case reaches the top of the screen without older events being skipped. It
+also means an urgent event is not processed ahead of events already waiting in its queue.
 """
 
 from dataclasses import dataclass, field
@@ -44,7 +48,7 @@ def score_case_snapshot(snap: FactSnapshot, rank_rules: list[dict[str, Any]]) ->
     band, reasons = case_band(snap)
     score = 0
 
-    # Inside band 1, danger comes first, then the longest wait (section 7).
+    # Inside band 1, danger comes first, then the longest wait.
     if band == 1:
         if snap.get("case.danger") is True:
             score += 10_000

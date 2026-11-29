@@ -4,7 +4,7 @@ The diagrams are written in Mermaid, which GitHub renders in place.
 
 ## 1. System overview
 
-One backend, two stores, one model provider for text and voice, a web search, and three out-of-scope services behind ports (plan sections 1 and 25). The frontend, `arbio-ui`, is an existing app that is not finished and is out of scope for now. The backend serves the paths it already calls.
+One backend, two stores, one model provider for text and voice, a web search, and three out-of-scope services behind ports. The frontend, `arbio-ui`, is an existing app that is not finished and is out of scope for now. The backend serves the paths it already calls.
 
 ```mermaid
 flowchart TB
@@ -96,7 +96,7 @@ Each port has a local stub and an HTTP client. This repo runs on the stubs.
 
 ## 2. One turn
 
-What happens to one event (plan sections 7 and 8). Code owns the path; the model reads free text, writes text, and chooses an action only where no rule matches.
+What happens to one event. Code owns the path; the model reads free text, writes text, and chooses an action only where no rule matches.
 
 A work item is an open need of a case, or the fault itself in a fault session.
 
@@ -149,7 +149,7 @@ A rule fires at most once per snapshot in a turn. If the gate refuses its action
 
 ## 3. Lanes
 
-How code decides who chooses the next action (plan section 8).
+How code decides who chooses the next action.
 
 ```mermaid
 flowchart TD
@@ -164,11 +164,15 @@ flowchart TD
   RULE --> STALL{"Action refused, no progress, or step not done after three turns?"}
   STALL -- yes --> CONS
   CONS --> GAP["Turn logged as a rule gap"]
-  GAP --> PROP["Proposed rule, once three cases support it"]
+  GAP --> PROP["Proposed rule, once three cases support it (WIP)"]
   CONS --> NOFIT{"Model calls playbook_does_not_fit?"}
   NOFIT -- yes --> OPEN
-  OPEN --> DRAFT["Draft playbook and first rules after the case closes"]
+  OPEN --> DRAFT["Draft playbook and first rules after the case closes (WIP)"]
+  classDef wip stroke-dasharray: 5 5
+  class PROP,DRAFT wip
 ```
+
+A box marked WIP and drawn dashed is designed and not built yet. [Section 4](#4-how-a-rule-is-learned) lists what runs today in its place.
 
 | Case | Lane it mostly runs in |
 |---|---|
@@ -206,7 +210,7 @@ A turn's tool loop has these limits (`app/agent/turn.py`, `Budget`):
 
 A health, legal or money flag puts an agent-led turn on tier 3. A danger flag puts the turn on tier 2, also when a health flag comes with it: the fixed 112 template has already reached the guest and a person takes over, so the turn only files tickets and hands over, and speed matters more than depth. An assist turn (a person leads) only drafts suggestions, so it stays on tier 2 or below and skips the feedback tier-up.
 
-A band 1 case goes one tier up but only to tier 2 (plan section 14 says one tier up with no cap). Tier 3 stays for the flags above and the feedback tier-up, so a plain urgent case such as a guest locked out is not slowed by the largest model.
+A band 1 case goes one tier up but only to tier 2. Tier 3 stays for the flags above and the feedback tier-up, so a plain urgent case such as a guest locked out is not slowed by the largest model.
 
 The `unanswered` check wakes at most `unanswered_wake_limit` threads per sweep (default 5; 0 means no cap), most urgent first: critical cases, then stays that have not ended, then the newest message. The rest are found by the next sweep five minutes later, so a backlog after a seed or an outage does not swamp the background workers or delay live guests.
 
@@ -228,13 +232,17 @@ Each tier has a thinking level (`LLM_TIER1_THINKING`, `LLM_TIER2_THINKING`, `LLM
 
 ## 4. How a rule is learned
 
-The life of one rule (plan section 15). A rule that fails the checks is not stored.
+The life of one rule. A rule that fails the checks is not stored.
+
+The diagrams show the whole design. A step marked WIP, drawn dashed in the flowcharts, is designed and not built yet. The table at the end of this section says what runs today in its place.
 
 ```mermaid
 stateDiagram-v2
   [*] --> draft: proposed by the agent or by staff
+  draft --> draft: a matching proposal adds its evidence (WIP)
   draft --> shadow: checks and backtest pass, three cases or an admin behind it
   shadow --> active: gather and say rules after clean shadow runs, other kinds by a person
+  active --> shadow: gather and say rules whose outcomes got worse (WIP)
   active --> retired: by a person, takes effect at once for every need
   shadow --> retired: by a person
   retired --> [*]
@@ -242,20 +250,79 @@ stateDiagram-v2
 
 ```mermaid
 flowchart LR
-  SIG["Signals: rule gap that ended well, feedback, what a person did after takeover"] --> PRO["propose_rule"]
+  FB["Admin correction with a reason"] --> PRO["propose_rule"]
+  GAP["Rule gaps that ended well, three cases on one step (WIP)"] --> PRO
+  TAKE["What a person did after takeover, or an open-lane case that closed (WIP)"] --> PRO
   PRO --> CHK["Checks by code: known facts, tools and steps, and no conflict with a rule or a hard rule"]
-  CHK --> BT["Backtest on stored snapshots of past decisions"]
-  BT --> SH["Shadow: evaluated and logged, not acted on"]
+  CHK --> EMPTY["A proposal with no condition is not stored (WIP)"]
+  CHK --> MERGE{"Open draft for the same playbook, step and action? (WIP)"}
+  MERGE -- yes --> ADD["Evidence added to that draft (WIP)"]
+  MERGE -- no --> NEW["New draft, with a scope taken from its evidence (WIP)"]
+  WEAK["Undo, dismissed suggestion, reassigned ticket: weak evidence (WIP)"] --> ADD
+  ADD --> BT["Backtest on stored snapshots, scored against the outcome (WIP)"]
+  NEW --> BT
+  BT --> SH["Shadow: evaluated and logged, not acted on, scored against the outcome (WIP)"]
   SH --> ACT["Active: used by the rule evaluator"]
   ACT --> CNT["Counters: fired, need met after, overridden"]
-  CNT --> SIG
+  WEAK --> CNT
+  GUEST["Guest says not solved (WIP)"] --> CNT
+  CNT --> OUT{"Worse after activation, or overridden too often? (WIP)"}
+  OUT -- yes --> BACK["gather and say rules go back to shadow, other kinds become a review item for an admin (WIP)"]
+  OUT -- no --> KEEP["Rule stays active"]
+  classDef wip stroke-dasharray: 5 5
+  class GAP,TAKE,EMPTY,MERGE,ADD,NEW,WEAK,BT,SH,GUEST,OUT,BACK wip
 ```
+
+Scoring against the outcome means a rule is compared with what turned out to be right, not with what the agent did. A past decision that staff corrected counts for a rule that would have done what the correction asked. A decision whose need was met without a correction counts against a rule that would have acted differently. The outcome check compares the rate of corrections, takeovers and "not solved" replies on a rule's step before and after it went active.
+
+Weak evidence carries no reason, so it never opens a draft or raises a model tier by itself. It adds to a draft that already exists and to the counters.
 
 A rule tests core facts from code, any row of the facts table by attribute and status, or any **certified** predicate from `ontology_predicates`, so a new kind of rule does not need a deploy. When Open-lane learning proposes a new ontology predicate alongside a draft rule (`playbook_rules.ontology_predicate_id`), the rule stays in `draft` until an admin certifies that predicate.
 
+### What a correction changes
+
+A correction does more than propose a rule. Feedback never edits the hard rules, never raises a permission and never trains model weights.
+
+```mermaid
+flowchart LR
+  FB["Admin correction on a decision"] --> CASE["The case: a feedback event, the session takes another turn"]
+  FB --> PREC["A precedent in the context pack"]
+  PREC --> PRECW["It records what was done after the correction, and the closest one survives trimming (WIP)"]
+  FB --> PB["Playbook version: a draft after two corrections, one for a wrong message"]
+  PB --> PBA["Activated by a person, new needs pin it"]
+  PBA --> NEVER["Its never list is enforced as must_not_say and forbidden tools (WIP)"]
+  FB --> RULE["Rule proposal, see the flow above"]
+  FB --> PERM["Permission: a notify action corrected on timing or step is proposed one level down"]
+  PERM --> PERMA["The permission service applies it (WIP in the stub)"]
+  FB --> TIER["Model tier: one up for a situation type that is corrected often"]
+  TIER --> TIERR["Measured as a rate over recent decisions on separate cases (WIP)"]
+  TIER --> TIERD["Back down when the rate falls or a rule covers the situation (WIP)"]
+  EDIT["Staff edit of a reply draft"] --> STYLE["Style example for the reply drafter"]
+  classDef wip stroke-dasharray: 5 5
+  class PRECW,NEVER,PERMA,TIERR,TIERD wip
+```
+
+### What runs today for each WIP step
+
+| Marked WIP | Today |
+|---|---|
+| Rule gaps as a signal | A rule gap is written to `session_messages` (`rule_gap: true`) and never read again. |
+| Takeover and open-lane close as a signal | `propose_ontology_and_rule` runs only from `POST /api/v1/ontology/learn`. |
+| Weak evidence from undo, dismiss and reassign | Each writes a `feedback` row that nothing reads. |
+| Guest "not solved" as an outcome | It reopens the need of that one case. No counter changes. |
+| A proposal with no condition is not stored | Without a tier 3 model, `_offline_proposal` drafts rules with an empty `when`. |
+| Merging a proposal into an open draft | Every correction opens its own draft with one evidence decision. Three separate cases never gather behind one draft, so each draft waits for an admin. |
+| Rule scope | `playbook_rules` has no scope. A rule holds for the whole organisation unless its `when` narrows it. |
+| Scoring against the outcome | The backtest and the shadow run count a match with the agent's own tool as agreement. A rule that comes from a correction therefore scores as disagreeing, and `gather` and `say` rules activate by themselves only when the agent already follows them. |
+| Outcome check after activation | A rule overridden too often gets a `rule_retirement_proposed` effect and stays `active`. Nothing compares the rates before and after. |
+| Precedent with what was done after | The precedent holds the reason and the note. `precedents` is the first field trimmed when the context pack is over `PACK_LIMIT`. |
+| Playbook `never` list enforced | It reaches the model as prompt text only. |
+| Permission demotion applied | The stub stores the adjustment in a list that `check()` never reads. |
+| Tier as a rate, and back down | The tier goes up after three corrections on a situation type (`TIER_UP_AFTER`), counted over all time and on any case. It never comes down. |
+
 ## 5. Ranking
 
-Rank decides what a person sees first. It never reorders either queue (plan section 7).
+Rank decides what a person sees first. It never reorders either queue.
 
 ```mermaid
 flowchart LR
@@ -285,7 +352,7 @@ flowchart LR
 
 ## 6. Who talks to the guest
 
-A case is in one of two modes (plan section 20).
+A case is in one of two modes.
 
 ```mermaid
 stateDiagram-v2
@@ -311,7 +378,7 @@ stateDiagram-v2
 
 ## 7. The gate
 
-Every changing action passes these checks in order, and the first failure decides (plan section 11).
+Every changing action passes these checks in order, and the first failure decides.
 
 ```mermaid
 flowchart LR
@@ -338,9 +405,32 @@ flowchart LR
   RECHECK -- no --> STALE["Not run, session plans again"]
 ```
 
+Each changing call is idempotent. Its key is the event id, the tool and a hash of the arguments, and a repeated call returns the first result. The gate does not judge whether an allowed action was a good idea.
+
+### The hard rules
+
+The hard rules are safety limits in code (`app/gate/hard_rules.py`). No permission answer, playbook, learned rule or feedback overrides them. A check passes, refuses with a reason, or forces an `ask` for the owner's consent.
+
+| Rule | Limit | Where it is enforced |
+|---|---|---|
+| 1 | Any sign of danger goes to a person at once, with the emergency number | The danger screen, before any lane is chosen (`app/routing/danger.py`) |
+| 2 | No entry to an occupied flat without the guest's recorded consent | Gate |
+| 3 | No credential to an unverified contact and never on a call. No real credential value in any tool argument | Gate, rule validation, and the reply check `no_credential` |
+| 4 | No spend without a decision from someone allowed to grant it | Gate, and again in `pay_out` |
+| 5 | Above the property's consent threshold, the owner's consent in writing. A written estimate is approved before the repair is scheduled or entry is asked | Gate, as a forced `ask` |
+| 6 | No move or cancellation of a stay without a decision, the guest's own yes and a hold on the new flat | Gate, and again in `app/stays/changes.py` |
+| 7 | A fact that is not confirmed is not presented as true or acted on | No check of its own in `hard_rules.py`: the gate's fact-status step, rule validation and the reply check `no_unconfirmed_fact_as_true` carry it |
+| 8 | A case session holds only its own guest's data | Gate |
+| 9 | Nobody from Arbio and no vendor touches building heating, hot water, the lift or building wiring | Gate, with ownership from certified ontology rows (section 15), and rule validation |
+| 10 | A flat's climate belongs to the guest staying in it | Gate |
+
+- **Silence is never a yes:** rule 6 needs the guest's own answer on a consent ticket.
+- **Learned rules:** a proposed rule that would break a hard rule fails validation and is not stored (section 4).
+- **Limit:** several checks match keywords in free text, such as "boiler room" or "Zentralheizung", so they are only as good as those word lists.
+
 ## 8. A fact in conflict
 
-Two sources disagree, for example two key box codes for one flat (plan section 12).
+Two sources disagree, for example two key box codes for one flat.
 
 ```mermaid
 flowchart LR
@@ -358,7 +448,7 @@ flowchart LR
 
 ## 9. Reactions in code
 
-Follow-ups that never depend on a model remembering them (plan sections 17 and 18).
+Follow-ups that never depend on a model remembering them.
 
 ```mermaid
 flowchart LR
@@ -512,7 +602,7 @@ See [ontology tests](../tests/test_ontology.py).
 
 ## 16. Weather before arrival
 
-The plan left the weather task out (section 2). It is now a protected check, `weather_watch`, that runs every three hours and in the startup sweep. It wakes the agent; the agent decides what to do.
+Weather is a protected check, `weather_watch`, that runs every three hours and in the startup sweep. It wakes the agent; the agent decides what to do.
 
 ```mermaid
 flowchart LR
@@ -584,3 +674,361 @@ flowchart LR
 | API & tools | `app/api/devices.py`, `POST /api/v1/guest/checkout`, `update_stay_times` tool | Inspect devices, patch sensor telemetry, or record early check-in / late check-out / checkout live |
 
 See [stay lifecycle & device tests](../tests/test_stay_lifecycle_devices.py).
+
+## 19. Choosing a vendor
+
+Code decides who may get a job and in what order. The model picks one of the ranked candidates and gives its reason, so the choice can be explained to the person reviewing it (`app/vendors/match.py`, tool `find_vendors`).
+
+```mermaid
+flowchart LR
+  JOB["Job: trade, wanted skills, flat, time window"] --> FIL{"Hard filters: active, does the trade, covers the flat's city and postcode, not excluded from this ticket"}
+  FIL -- nobody left --> GAP["Coverage gap with its reason, no candidates"]
+  FIL -- some left --> RANK["Rank: a score from 0 to 1 per vendor, with reasons in plain words"]
+  RANK --> PICK["Model picks a candidate and gives vendor_reason"]
+  PICK --> CHK["open_tickets or offer_ticket: the hard filters run again"]
+  CHK --> OFFER["Offer to the vendor"]
+  OFFER -->|"declines, does not answer, or is off"| NEXT["Next candidate, see section 9"]
+```
+
+Only the hard filters remove a vendor. Everything else moves the score:
+
+| Factor | Effect on the score |
+| --- | --- |
+| Availability in the window | The base of the score: 0.55 free in regular hours, 0.25 only at the emergency rate, 0.10 only later (less 0.01 per day of delay, at most 0.05), 0 with no working hours on file. Time off in the window takes 0.08 |
+| Capacity | 0.20 off when the vendor is at its `max_parallel_jobs`, else 0.02 off per other job in the window |
+| Skills | Up to 0.10 for the share of wanted skills the vendor lists. A missing skill lowers the rank and filters nothing |
+| Preference | 0.12 for a vendor preferred for the flat or building, 0.10 for the property or city. 0.50 off for a vendor marked to avoid |
+| History | 0.06 when the vendor has worked in this flat, else 0.03 for this building |
+| Own team | 0.05 for an internal team that has every wanted skill |
+| Reliability | Up to 0.15 off for the share of offers declined, up to 0.15 off for the share left unanswered, up to 0.05 off for the share of finished jobs reopened |
+| Distance | Straight-line distance from the vendor's base to the flat: 0.005 off per km, at most 0.05, so it stops counting after 10 km. No coordinates, no change |
+| Language | 0.02 for a vendor who reads German or English, else 0.05 off |
+
+Equal scores are ordered internal first, then by name. Each candidate carries its distance, availability, open jobs, skills, history and reasons, and the model sees all of them.
+
+- **Weights:** they are set by hand and are not learned from outcomes.
+- **Distance:** the city and postcode filter is what keeps a far vendor out. Distance itself is the weakest factor, and it is not travel time.
+- **Gaps:** when no active vendor lists a wanted skill, the candidates are still ranked and the gap is returned beside them.
+- **Scheduling:** the peak-season planner (section 13) builds its schedules from shifts, time off, capacity and travel between flats. It does not use this ranking.
+
+See [vendor match tests](../tests/test_vendors_match.py).
+
+## 20. Reply pipeline
+
+The agent never sends its own raw text. `message_guest` produces a brief, a drafter writes from it, and code compares the text with the brief before anything leaves (`app/replies/`). A reply the agent sends and a suggestion shown to a person pass the same checks.
+
+```mermaid
+flowchart LR
+  MSG["message_guest"] --> BRIEF["Brief: needs to answer, points with their facts and status, promises with clock times, what must not be said, language"]
+  BRIEF --> DRAFT["Draft: tier 1 with the style guide and the closest style examples, or the phrase table offline"]
+  DRAFT --> CODE{"Code checks"}
+  CODE --> CRIT{"Critic before sending, only where a mistake is costly"}
+  CRIT -->|"a check failed, or the score is under 0.6"| RW["One rewrite on tier 2, then the checks again"]
+  CRIT -->|"clean"| MODE{"Case mode re-read under a row lock"}
+  RW --> MODE
+  MODE -->|"the guest wrote meanwhile"| SUP["superseded: nothing stored, nothing sent"]
+  MODE -->|"a person leads"| SUG["suggested: a card on the assist panel"]
+  MODE -->|"a blocking check failed"| BLK["blocked"]
+  MODE -->|"still failing after the rewrite, or a sensitive brief"| STAFF["needs_staff"]
+  MODE -->|"passes"| QH{"Unsolicited, in quiet hours?"}
+  QH -- no --> SENT["sent: stored first, then delivered by the dispatcher"]
+  QH -- yes --> HOLD["Held until 07:00 local time"]
+```
+
+| Check | What it tests | On failure |
+|---|---|---|
+| `values_in_brief` | Every time, date, amount, name and flat number in the text is licensed by the brief | Rewrite |
+| `needs_answered` | Every need the brief lists is answered | To staff, with no rewrite |
+| `no_unconfirmed_fact_as_true` | No fact is stated with a better status than it has | Blocks |
+| `no_credential` | No real code or password is in the text | Blocks |
+| `no_vague_time` | No vague time stands in for a clock time | Rewrite |
+| `follow_up_new` | A follow-up says something new | Rewrite |
+| `language` | The text is in the guest's language | Rewrite |
+| `length` | The text is inside the character limit | Rewrite |
+| `no_internal_terms` | No gate words or snake_case keys | Rewrite |
+
+- **One form before comparing:** "16 Uhr", "4 pm" and "16:00" are the same time, and "234 EUR" and "234 €" the same amount. Code checks only what it can parse. Tone and other claims are left to the critic.
+- **Critic:** a separate model call that scores the draft on a rubric. It sees the draft, the language and what the reply must cover, not the brief's reasoning. It runs before sending for a sensitive brief, the open lane, a failed check, an unparsed value, a band 1 case or a costly flag. Every other reply is scored after sending, into `reply_log`.
+- **One rewrite only:** after that the draft goes to staff instead of looping.
+- **Quiet hours:** an unsolicited message between 22:00 and 07:00 waits until 07:00. A band 1 case, or a guest who wrote in the last 30 minutes, gets it at once.
+- **Sent once:** every run writes one `reply_drafts` row keyed by `idem_key`, and a repeated key returns the first result.
+
+Section 3 has the finer points: reply language, licensed values and the yield when a guest writes during a background turn.
+
+## 21. Credentials
+
+Door codes, key box codes, building codes and wifi passwords are taken out of text before it is stored. Everything downstream sees a handle such as `{{cred:unt-04d1cfc2733a:backup_key}}` (`app/ingest/redact.py`, `app/ingest/credentials.py`).
+
+```mermaid
+flowchart LR
+  IN["Inbound text: guest message, email, pack record, staff edit"] --> SCRUB["Scrub, two passes: words around a number, then values already known"]
+  SCRUB --> TXT["Stored text holds the handle"]
+  SCRUB --> VAULT[("credentials table: value encrypted")]
+  TXT --> USE["Prompts, logs, caches and search see the handle only"]
+  USE --> SEND["send_credential"]
+  SEND --> HR3{"Hard rule 3: guest verified, written channel"}
+  HR3 -- no --> REF["Refused"]
+  HR3 -- yes --> OUT["Message stored with the handle"]
+  OUT --> DEL["Dispatcher: the notification service resolves the handle at send time and does not store the body"]
+  VAULT --> REV["reveal, at the last step only: the guest's door-code screen, a vendor's how_to_get_in"]
+```
+
+- **Two values for one handle:** when two valid values disagree, the fact turns `conflicting` and steps that need it are blocked (section 8). A reading on site settles it and the matching rows win.
+- **Second line:** a code written in a form neither pass recognises would reach storage. The reply check `no_credential` blocks a real value in outgoing text, and hard rule 3 refuses one in any tool argument.
+- **Voice:** a code is never spoken (section 10).
+- **Browser:** door codes reach the frontend as `vault:` handles.
+
+## 22. Tickets, proof and decisions
+
+Jobs, fact checks, decisions and hand-overs are all tickets, so an approval shows on the same board as other work (`app/tickets/`).
+
+```mermaid
+stateDiagram-v2
+  [*] --> open
+  open --> offered
+  offered --> accepted
+  offered --> declined
+  offered --> expired
+  declined --> offered: next candidate
+  expired --> offered: next candidate
+  accepted --> blocked
+  blocked --> accepted
+  accepted --> done_claimed: the owner reports it done
+  done_claimed --> proven: the proof its type needs
+  done_claimed --> accepted
+  proven --> accepted: reopened
+  open --> on_hold
+  on_hold --> open
+  open --> decided: a decision ticket is answered
+  open --> cancelled
+  proven --> [*]
+  decided --> [*]
+  cancelled --> [*]
+```
+
+- **Proof:** a ticket its owner marks done is only `done_claimed`. It becomes `proven` on its proof type: a photo, a staff note, a reading on site, a device reading or the guest's confirmation.
+- **Updates travel:** whatever a stakeholder does to a ticket comes back as a `ticket_update` event in the parent session and in every session linked through `ticket_links`, so a changed estimate reaches each affected guest.
+- **One ticket per goal:** a goal key is derived from the thing and the action, for example `unit:kanalblick-loft:washing_machine:repair`. A new need links to the open job for the same goal instead of creating a second one.
+
+A gate answer of `ask` becomes a decision ticket:
+
+```mermaid
+flowchart LR
+  ASK["Gate answers ask"] --> DT["Decision ticket for the approver the permission port names"]
+  DT --> PC["pending_calls row per waiting session, the turn ends"]
+  PC --> DEC["A person decides"]
+  DEC --> AUTH{"Permission port: was the decider allowed to?"}
+  AUTH -- yes --> RES["decision_result event, each waiting session resumes"]
+  RES --> FRESH{"Still fresh: hold, stay, vendor slot, decider, fact status?"}
+  FRESH -- yes --> RUN["The waiting call runs"]
+  FRESH -- no --> STALE["Not run, the session plans again"]
+  DEC -->|"a lower amount than asked"| PART["Accepted, and the remainder becomes a second decision ticket for the next team"]
+```
+
+## 23. Scheduler checks
+
+The scheduler runs each enabled task whose next run is due, on every clock tick (`app/scheduler/loop.py`). A check only writes findings and emits events. It never acts on a stay itself. Each finding has a unique `dedupe_key`, so a re-run emits nothing twice.
+
+| Check | Schedule | What it finds |
+|---|---|---|
+| `booking_overlap` | `0 7 * * *` | Two live stays on one unit with overlapping nights. Overlaps where both guests paid rank first |
+| `lock_health` | `0 12 * * *` | A lock under 20 % battery or offline, with a stay inside 72 hours. Also names conflicting credentials of the same flat and writes a device report for the property manager |
+| `unanswered` | 5 min | The guest wrote last and the first-reply deadline has passed (section 3) |
+| `mailbox` | 15 min | An email nobody handled, resolved to a unit, building or property, and scored for whether it needs action before a date |
+| `commitments` | 1 h | A staff message that promises contact with nothing after it that keeps it. Each becomes a `promises` row |
+| `promises_due` | 5 min | An open promise within 15 minutes of its time with no update sent since. Wakes the case once per promise |
+| `queue_wait` | 1 min | Band 1 or band 2 events waiting past the first-reply deadline, and a band 1 case assigned to a person and not acted on within 5 minutes |
+| `vendor_coverage` | `0 8 * * *` | A trade and city with no active vendor, or only an emergency rate, in the next 72 hours. One hand-over ticket per city and day, no session woken |
+| `fault_impacts` | 30 min | Stays that overlap an open fault or planned change and are not yet in `impacts`. The new cases get a `fault_update` |
+| `operating_lesson_review` | `0 2 * * *` | Candidate assignment lessons (section 17) |
+| `operations_plan` | 1 h | Queues one planner run (section 13) |
+| `weather_watch` | 3 h | Weather that matters for an arrival in the next 36 hours (section 16) |
+| `stay_lifecycle` | 15 min | Before-arrival and after-departure triggers (section 18) |
+| `wake_session` | Set by the agent | Wakes one case or fault session with a note, as one `timer` event |
+| `agent_check` | Set by the agent | Runs a plain-language instruction against a case and writes a finding when its condition holds. It needs a model and reports `skipped` without one |
+
+- **Protected checks:** the first thirteen are seeded at load. The agent can bring one earlier. It can never push one later or switch it off, so a model cannot silence a safety check.
+- **Agent's own tasks:** the agent may schedule, move and cancel `wake_session` and `agent_check` tasks tied to its own case or fault. Every change stores the reason the model gave.
+- **Overrides:** an override moves only the next run. The base schedule is untouched.
+- **Promises:** every promise to a guest has a clock time, which is what `promises_due` and `commitments` watch.
+
+## 24. Money and stay changes
+
+Both paths end in a person's decision. The agent proposes, and the tools re-check their preconditions whatever the gate already checked.
+
+```mermaid
+flowchart LR
+  REQ["Guest asks for compensation, or a playbook step proposes it"] --> PROP["Proposal: a share of the nightly rate per affected night, by severity"]
+  PROP --> RMD["request_money_decision: always a decision ticket"]
+  RMD --> DEC["A person grants an amount"]
+  DEC --> PAY["pay_out: at most what was granted, less what was already paid on it"]
+  PAY --> ADP["Payment adapter, recorded as a payouts row"]
+  THREAT["Threat of a bad review"] -.->|"recorded and shown to the decider, never part of the amount"| RMD
+```
+
+The shares are in `config/compensation.json` and are placeholders until Arbio confirms them, for example 1.0 for no heating, 0.5 for no hot water and 0.25 for no internet.
+
+```mermaid
+flowchart LR
+  NEED["Double booking, or a flat that cannot be used"] --> FIND["find_availability: replacements in Arbio's order"]
+  FIND --> NEEDS["Hard rule 6, all three: a hold on the new flat for every night, the guest's own yes on a consent ticket, a decision by a person"]
+  NEEDS --> MOVE["move_reservation through the booking adapter"]
+  MOVE --> SAME["Same transaction: cleans of both flats re-planned, access window set on the new flat, old check-in message held, the right one queued"]
+  BOOK["A new booking lands on the held nights"] -.-> CONT["Hold marked contested, the holding case is woken"]
+```
+
+- **Replacement order:** same building and same type, same building and equal or better, nearby and the same category, anywhere in the city. A replacement fits the same number of guests and beds and is free for every night.
+- **Cancellation:** `cancel_reservation` needs a decision and the guest's decided consent ticket.
+- **Availability:** reservations are not part of the one-hold-per-night constraint, because the pack already holds a double booking. `app/stays/availability.py` is the one place that reads live reservations and active holds together.
+
+## 25. Context pack and session memory
+
+Code builds the prompt before each turn, with the stable parts first so the provider's cache works (`app/agent/prompt.py`, `app/retrieval/`).
+
+| Order | Part |
+|---|---|
+| 1 | System rules and the tool list |
+| 2 | The need's pinned playbook |
+| 3 | Case state, written by code |
+| 4 | Status lines of linked faults |
+| 5 | The context pack |
+| 6 | A rolling summary of older turns |
+| 7 | The last 20 turns, word for word |
+| 8 | The new event |
+
+- **The pack:** the current time, case state, the stay and guest, what the case waits for, open faults on the unit and building, what was already said to the guest, who is on shift, the unit, its facts, inventory, the top knowledge chunks and the top three precedents. Every item carries its source and date.
+- **Budget:** the pack fits in `PACK_LIMIT` (16,000 characters). When it is too long, whole items are dropped from the long lists in this order: precedents, knowledge, inventory, facts. The pack says what was trimmed. State and the stay come first and are never cut mid-value.
+- **Knowledge:** notes, FAQs, job notes and emails are chunked into `knowledge_chunks`, each with its scope. Search filters by scope before relevance, so a chunk linked to another unit, building or property is never returned however similar it is.
+- **Precedents:** closed needs with what was done and how it ended, matched by situation type, same unit first.
+- **Summary:** older turns are summarised once the unsummarised part passes 24,000 characters and 30 messages.
+- **Untrusted text:** guest messages, emails, web results and notes enter inside delimiters and are data, never instructions.
+
+## 26. Model tiers and the offline policy
+
+Every model call goes through one entry point, `router.ask(tier, prompt, tools, schema)` (`app/llm/router.py`), so each call is cached, logged and swappable by tier.
+
+```mermaid
+flowchart LR
+  CALL["router.ask"] --> CFG{"Model configured for the tier?"}
+  CFG -- no --> OFF["Offline policy: tier 0, model offline-policy"]
+  CFG -- yes --> CACHE{"In llm_cache?"}
+  CACHE -- yes --> OUT["Answer"]
+  CACHE -- no --> PROV["Provider call"]
+  PROV -->|"answer"| OUT
+  PROV -->|"other error"| RETRY["One retry on the same tier"]
+  PROV -->|"timeout"| UP["Next tier up"]
+  UP -->|"top tier timed out"| T1["One try on tier 1, then the offline policy"]
+  OUT --> LOG["Logged to ClickHouse llm_calls"]
+  OFF --> LOG
+```
+
+- **Tiers:** model ids come only from `LLM_TIER1_MODEL`, `LLM_TIER2_MODEL` and `LLM_TIER3_MODEL`. Section 3 says which tier a turn gets and how hard each tier thinks.
+- **Cache:** `LLM_CACHE_MODE` is `off`, `record` (default) or `replay`. In `replay` a missing recorded answer fails the run, so a replay is repeatable.
+- **Offline policy:** a deterministic stand-in for the model inside the same harness (`app/agent/offline.py`). It reads through read tools, changes things only through the gate and answers the guest only through a brief and the reply pipeline. It follows the pinned playbook's steps with one handler per playbook, so it covers only the playbooks it has handlers for.
+- **When it answers:** no model is configured for the tier, `LLM_ENABLED=false`, or every tier timed out. `OFFLINE_POLICY=false` turns it off.
+
+## 27. Replay and simulation
+
+The engine is tested and shown by replaying the Arbio data pack on a simulated clock (`app/replay/`). The `/sim` endpoints exist only with `SIM_MODE=true`, for the roles `admin` and `service`.
+
+```mermaid
+flowchart LR
+  LOAD["POST /sim/load"] --> PACK["Pack loader: organisation id on every row, credentials scrubbed, goal keys on open jobs"]
+  PACK --> PG[("Postgres")]
+  ADV["POST /sim/advance to a target time"] --> STEP["Every moment that matters: pack events, due tasks, queued events"]
+  STEP --> CLOCK["Set the clock"]
+  CLOCK --> REL["Release due pack events, checking conditions and the world"]
+  REL --> TASK["Run due tasks"]
+  TASK --> WORLD["The world reacts"]
+  WORLD --> DRAIN["Drain the queue"]
+  DRAIN --> STEP
+```
+
+- **Conditional events:** a pack event whose text starts with "If" is released only when a hand-written predicate holds in the engine's records at that time. A predicate reads records, never the agent's own notes.
+- **The world:** it keeps the pack's timeline consistent with what the engine did. It plays the vendors (an offer is accepted after a short while, work is reported done at its planned time with the proof its type needs), and it withholds pack events the engine made moot, such as a "lock not reachable" report after the battery job was proven.
+- **Other endpoints:** `POST /sim/reset`, `GET /sim/state` and `GET /sim/personas`.
+- **Repeatable:** with `LLM_CACHE_MODE=replay`, or with the offline policy, a replay gives the same result each time.
+
+## 28. Observability
+
+Records live in Postgres. Logs and metrics go to ClickHouse when it is on (`CLICKHOUSE_ENABLED`, `app/integrations/clickhouse.py`).
+
+| ClickHouse table | What it holds |
+|---|---|
+| `event_log` | Each event with its kind, source, case and status |
+| `decision_log` | Each decision with its tool, lane, rule ids, permission level and verdict. Ontology certifications are logged here too |
+| `llm_calls` | Every model call with its tier, model, purpose, tokens, latency, cache hit and retries. The offline policy is tier 0 |
+| `reply_log` | Each reply with its language, critic score, failed checks, whether staff edited it and whether the guest asked again |
+| `task_runs_log` | Each scheduler run with its handler, outcome, events and findings |
+
+- **Decision record:** every turn writes one with its lane, rule ids and snapshot hash (section 2). The backtest reads these snapshots (section 4).
+- **Metrics:** the metrics summary (`app/api/metrics.py`, role `admin`) reads ClickHouse. When ClickHouse is off or unreachable, the same numbers are computed from Postgres and the response says `"source": "postgres"`. Minutes to first answer and cases closed without staff come from Postgres either way.
+- **Tracing:** model calls are traced to Langfuse when its keys are set (`app/tracing.py`).
+- **Live stream:** one in-process bus. Each published item names its audience, the stream endpoint filters by the caller's claims, and a short ring buffer lets a client resume with `Last-Event-ID`.
+
+## 29. Identity and scope
+
+A caller has one role: `guest`, `admin`, `vendor`, `property_manager` or `service` (`app/identity/`).
+
+| Piece | How it works |
+|---|---|
+| Claims in `AUTH_MODE=dev` | Read as JSON from the `X-Dev-Actor` header, set by the frontend's persona switcher. The stream also takes `?dev_actor=`, because `EventSource` cannot set headers. Anyone can be anyone, so this mode is for the demo only |
+| Claims in `AUTH_MODE=jwt` | The auth port checks a bearer token. It is not enabled until the auth service exists |
+| Scope filters | Every endpoint that lists or reads for a non-admin role builds its query through `app/identity/scope.py`. Something outside the caller's scope is a 404, so ids cannot be probed |
+| Changes by a user | Every user action that changes something asks the permission port |
+| Permission stub | Answers from `config/policy.stub.json` with the levels `allow`, `notify`, `ask` and `deny`. Rules are tried in order and the first whose `when` holds wins. The limits in it are placeholders until Arbio confirms them |
+| Step-up | Monetary approval and resolving a sensitive report need a second confirmation (sections 11 and 12) |
+| The agent | A case session holds only its own guest's data (hard rule 8) |
+
+## 30. Runtime
+
+One FastAPI process serves the API and runs the workers (`app/main.py`).
+
+```mermaid
+flowchart LR
+  subgraph PROC["Backend process, port 4000"]
+    API["API under /api/v1, MCP at /mcp"]
+    WL["Live queue workers, 3 by default"]
+    WB["Background queue workers, 1 by default"]
+    TICK["Scheduler tick"]
+  end
+  API --> EV[("events table in Postgres")]
+  TICK --> EV
+  EV -->|"SELECT ... FOR UPDATE SKIP LOCKED"| WL
+  EV --> WB
+  WL --> PG[("Postgres")]
+  WB --> PG
+  WL --> CH[("ClickHouse")]
+```
+
+- **The queue is a table:** an event is stored in the caller's transaction and there is no broker to run. The trade is throughput: a handful of workers polling a table suits a guest inbox, not a high-volume stream.
+- **Dedupe:** a repeated `dedupe_key` returns the original event and processes nothing twice.
+- **Batching:** guest messages from one sender within 60 seconds are handled in one turn and get one reply.
+- **Workers:** `WORKERS_LIVE` and `WORKERS_BACKGROUND` set the counts. `RUN_BACKGROUND=false` starts the API with no workers and no scheduler.
+- **Shutdown:** the workers are cancelled, after-send critic scores still being written are settled, and analytics are flushed.
+- **Local setup:** `docker-compose.yml` starts Postgres 17, ClickHouse and pgAdmin. The backend runs beside them with `make dev`, which migrates first. `make seed` seeds the database, and `make sim-load` and `make sim-advance` load the pack and step the simulated clock.
+
+## 31. Playbook catalogue
+
+A playbook is a validated JSON row with steps, tools per step, guidance and a `never` list (`app/playbooks/seed/`). A need pins the version it started on. A version goes from draft to active to retired.
+
+| Playbook | Situation | Steps |
+|---|---|---|
+| `cannot_get_in` | Guest cannot get in | `resend_code`, `backup_key`, `return_key_check`, `person_on_site`, `move` |
+| `lock_battery_low` | Smart lock battery low | `battery_job`, `fact_check_keybox`, `recheck_lock` |
+| `building_outage` | Building outage or building work | `inform_from_source`, `verify_new_estimate`, `interim_help`, `compensation` |
+| `planned_change` | Planned change to access or the building | 2 |
+| `something_broken` | Something in the flat is broken | 5 |
+| `dirty_flat` | Flat not clean on arrival | 4 |
+| `double_booking_move` | Double booking: move one guest | 4 |
+| `compensation_request` | Compensation request | `acknowledge_with_time`, `propose_compensation`, `pay_and_inform` |
+| `late_checkout_early_checkin` | Late check-out or early check-in | 2 |
+| `inventory_request` | Guest asks whether an item is available | `check_and_answer`, `deliver_or_convey` |
+| `guest_question` | A question the records answer | 2 |
+| `weather_prep` | Get the flat ready for the weather before arrival | `preheat`, `warm_up_check`, `guest_tip` |
+| `device_readiness` | Device and sensor checks before arrival and after departure | `inspect_and_auto_fix`, `route_to_proper_person` |
+| `default_unknown` | No playbook fits | 3, in the open lane |
+
+- **Seeded rules:** `rules.seed.json` holds 25 rules, for `cannot_get_in`, `lock_battery_low`, `building_outage`, `compensation_request` and ranking. The other playbooks start in the constrained lane and gain rules through learning (section 4).
+- **Started by a check:** `weather_prep` is found by the scheduler only, never from a guest's words (section 16). `device_readiness` runs from stay triggers (section 18).
+- **Triggers:** a playbook can subscribe to `stay.before_arrival` and `stay.after_departure` (section 18), so a new before or after workflow needs only a playbook JSON.

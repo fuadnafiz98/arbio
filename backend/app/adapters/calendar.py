@@ -2,7 +2,7 @@
 
 The guide is built from the unit, its building and property, with credential handles
 in place of codes. Scheduled guides are rows in ``messages`` with ``scheduled_for``,
-so the engine can hold and replace them (section 25.6).
+so the engine can hold and replace them.
 """
 
 from datetime import date, datetime, time, timedelta

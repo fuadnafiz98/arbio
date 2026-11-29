@@ -1,4 +1,4 @@
-"""Tavily web search for ``look_up_outside`` (plan section 27).
+"""Tavily web search for ``look_up_outside``.
 
 Results are claimed facts with their URL; they inform a plan and are never policy.
 Without TAVILY_API_KEY nothing is searched and the tool says so.

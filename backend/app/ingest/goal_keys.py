@@ -1,4 +1,4 @@
-"""Goal keys: one open ticket per goal (plan sections 5 and 17).
+"""Goal keys: one open ticket per goal.
 
 A key is derived from the thing and the action, for example
 ``unit:kanalblick-loft:washing_machine:repair``, so a new need links to an open job

@@ -1,4 +1,4 @@
-"""The harness, gate and routing mechanisms most likely to go wrong (plan section 28)."""
+"""The harness, gate and routing mechanisms most likely to go wrong."""
 
 from datetime import UTC, datetime, timedelta
 
