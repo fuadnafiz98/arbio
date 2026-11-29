@@ -24,6 +24,19 @@ PermFn = Callable[["ToolCtx", Tx, Any], Awaitable[tuple[dict[str, Any], dict[str
 DecisionFn = Callable[["ToolCtx", Tx, Any, Any], Awaitable[dict[str, Any]]]
 
 
+# Reads every constrained step may use: they answer what guests ask most often.
+SAFE_READS = {
+    "get_stay",
+    "get_unit",
+    "get_facts",
+    "search_knowledge",
+    "get_jobs",
+    "find_availability",
+}
+# How a case turn answers its guest, whatever the step.
+ANSWER_TOOLS = {"message_guest", "make_promise", "ask_clarifying_question"}
+
+
 class ToolError(Exception):
     """Returned to the model as a tool result, so it can try another way (section 8)."""
 
@@ -144,15 +157,29 @@ class Registry:
         lane: str | None = None,
         step_tools: list[str] | None = None,
         forbidden: set[str] | None = None,
+        last_step: bool = False,
     ) -> list[Tool]:
-        """In person mode the conversation is read-only; constrained lane offers only step tools."""
+        """The tools one model call may use.
+
+        In person mode the conversation is read-only. The constrained lane offers the
+        step's tools, the safe reads and, in a case, the tools that answer the guest: a
+        step must never be a dead end where the model can neither look nor reply. The
+        last step of a turn offers no reads, so the call acts or replies.
+        """
         tools = list(self.tools.values())
+        guest_facing = {"message_guest", "ask_clarifying_question", "send_credential"}
         if mode == "assist":
-            guest_facing = {"message_guest", "ask_clarifying_question", "send_credential"}
             tools = [t for t in tools if t.name not in guest_facing]
         if lane == "constrained" and step_tools is not None:
-            allowed = set(step_tools) | {"finish_turn", "playbook_does_not_fit"}
+            allowed = set(step_tools) | SAFE_READS | {"finish_turn", "playbook_does_not_fit"}
+            if subject_type == "case":
+                allowed |= ANSWER_TOOLS
             tools = [t for t in tools if t.name in allowed]
+        if last_step:
+            tools = [t for t in tools if t.kind != "read" and t.name != "playbook_does_not_fit"]
+            if subject_type == "case" and mode != "assist":
+                names = {t.name for t in tools}
+                tools += [self.tools[n] for n in sorted(ANSWER_TOOLS - names) if n in self.tools]
         if forbidden:
             tools = [t for t in tools if t.name not in forbidden]
         return tools
@@ -167,7 +194,9 @@ registry = Registry()
 def load_all() -> Registry:
     """Import every tool module so each registers itself."""
     from app.tools import (  # noqa: F401
+        climate,
         guest,
+        inventory,
         knowledge,
         money,
         playbook,

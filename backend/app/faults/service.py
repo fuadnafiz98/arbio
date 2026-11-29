@@ -108,6 +108,16 @@ async def open_fault(
 
     await ensure(tx, "fault", row["id"])
     await rank_fault(tx, services, row["id"])
+    if family:
+        from app.ontology import ground as ontology_ground
+
+        await ontology_ground.run_cascades(
+            tx,
+            services,
+            from_key=f"fault:{family}",
+            unit_id=scope_id if scope == "unit" else None,
+            fault_id=int(row["id"]),
+        )
     services.bus.publish(
         "case.updated", row["id"], f"fault opened: {symptom}", now, Audience(), fault=True
     )

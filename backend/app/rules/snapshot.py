@@ -475,4 +475,14 @@ async def build_snapshot(
             f["lock.reachable"] = False
             f["guest.at_door"] = True
 
+    # Append all CERTIFIED ontology predicates (Tier-0 in-memory cache, zero LLM cost)
+    from app.ontology import ground as ontology_ground
+
+    ont_values = await ontology_ground.resolve_predicates(
+        tx, unit=unit, rsv_id=rsv_id, db_facts=db_f, observations=observations
+    )
+    for slug, val in ont_values.items():
+        if slug not in f:
+            f[slug] = val
+
     return FactSnapshot(facts=f, db_facts=db_f, meta=meta)

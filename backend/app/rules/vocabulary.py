@@ -107,16 +107,23 @@ CORE_FACTS: tuple[FactDef, ...] = (
 VOCABULARY: dict[str, FactDef] = {f.name: f for f in CORE_FACTS}
 
 
-def is_known_fact(name: str, extra_observations: dict[str, list[Any]] | None = None) -> bool:
+def is_known_fact(
+    name: str,
+    extra_observations: dict[str, list[Any]] | None = None,
+    ontology_predicates: dict[str, Any] | set[str] | None = None,
+) -> bool:
     if name in VOCABULARY:
         return True
     if extra_observations and name in extra_observations:
+        return True
+    if ontology_predicates and name in ontology_predicates:
         return True
     return False
 
 
 def observation_facts(
     extra_observations: dict[str, list[Any]] | None = None,
+    ontology_predicates: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, list[Any]]:
     out: dict[str, list[Any]] = {
         f.name: list(f.allowed_values)
@@ -126,8 +133,35 @@ def observation_facts(
     if extra_observations:
         for k, vals in extra_observations.items():
             out[k] = list(vals)
+    if ontology_predicates:
+        for slug, pred in ontology_predicates.items():
+            if pred.get("resolver_kind") == "observation_enum":
+                vals = pred.get("allowed_values")
+                if vals:
+                    out[slug] = list(vals)
+                elif pred.get("value_type") == "bool":
+                    out[slug] = [True, False]
     return out
 
 
-def vocabulary_list() -> list[dict[str, Any]]:
-    return [f.as_dict() for f in CORE_FACTS]
+def vocabulary_list(
+    ontology_predicates: dict[str, dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    items = [f.as_dict() for f in CORE_FACTS]
+    if ontology_predicates:
+        seen = {i["name"] for i in items}
+        for slug, pred in sorted(ontology_predicates.items()):
+            if slug in seen:
+                continue
+            items.append(
+                {
+                    "name": slug,
+                    "type": pred.get("value_type", "text"),
+                    "allowed_values": pred.get("allowed_values"),
+                    "source": f"ontology:{pred.get('resolver_kind', 'fact_store')}",
+                    "observation": pred.get("resolver_kind") == "observation_enum",
+                    "ontology_id": pred.get("id"),
+                    "status": pred.get("status", "certified"),
+                }
+            )
+    return items

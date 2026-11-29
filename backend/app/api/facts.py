@@ -168,11 +168,14 @@ async def list_facts(
 
 
 @router.get("/facts/vocabulary")
-async def facts_vocabulary(claims: AdminClaims) -> dict:
-    """The core facts a rule may use (plan section 24.10)."""
+async def facts_vocabulary(claims: AdminClaims, services: Svc) -> dict:
+    """The core facts and certified ontology predicates a rule may use (plan section 24.10)."""
+    from app.ontology import ground as ontology_ground
     from app.rules.vocabulary import vocabulary_list
 
-    return {"items": vocabulary_list()}
+    async with services.db.tx() as tx:
+        certified = await ontology_ground.certified_predicates(tx)
+    return jsonable({"items": vocabulary_list(certified)})
 
 
 @router.get("/facts/{fact_id}")

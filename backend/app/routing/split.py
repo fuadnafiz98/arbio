@@ -100,7 +100,7 @@ LANG_WORDS = {
 
 
 # Found by the scheduler, never started from a guest's words.
-FAULT_ONLY = {"lock_battery_low", "double_booking_move"}
+FAULT_ONLY = {"lock_battery_low", "double_booking_move", "weather_prep"}
 
 
 def language_of(text: str, default: str = "en") -> str:
@@ -173,7 +173,9 @@ def extract_observations(text: str, flags: list[str] | None = None) -> dict[str,
     ):
         obs["guest.says_fixed"] = True
     if re.search(
-        r"speak to (a |someone )?(human|person|agent|manager)|real person|mit einem menschen|mitarbeiter sprechen",
+        r"(speak|talk) (to|with) (a |an |someone |somebody )?(real )?(human|person|agent|manager)|"
+        r"real (person|human)|(talk|speak|chat) (to|with) a (ro)?bot|"
+        r"mit einem menschen|mitarbeiter sprechen",
         low,
     ):
         obs["guest.asks_for_person"] = True
@@ -200,8 +202,9 @@ def offline_split(text: str, playbooks: list[PlaybookBody]) -> list[NeedDraft]:
         "double_booking_move": 4,
         "planned_change": 5,
         "late_checkout_early_checkin": 6,
-        "compensation_request": 7,
-        "guest_question": 8,
+        "inventory_request": 7,
+        "compensation_request": 8,
+        "guest_question": 9,
     }
     for pb in sorted(playbooks, key=lambda p: order.get(p.id, 50)):
         if pb.id in FAULT_ONLY:
@@ -229,6 +232,76 @@ def offline_split(text: str, playbooks: list[PlaybookBody]) -> list[NeedDraft]:
         and drafts["something_broken"].thing in ("door", "lock_battery", None)
     ):
         drafts.pop("something_broken")
+    if "dirty_flat" in drafts and "inventory_request" in drafts:
+        dirty_hits = set(drafts["dirty_flat"].matched)
+        # Asking for extra/more towels without any cleanliness complaint is an inventory request, not a dirty flat.
+        if dirty_hits == {"towels"} and not re.search(
+            r"\bonly\s+\d+\s+towels|\btoo few towels|\bno towels|\bmissing towels", low
+        ):
+            drafts.pop("dirty_flat")
+        else:
+            drafts.pop("inventory_request")
+    if "inventory_request" in drafts and any(
+        k in drafts
+        for k in (
+            "cannot_get_in",
+            "building_outage",
+            "something_broken",
+            "late_checkout_early_checkin",
+            "double_booking_move",
+            "planned_change",
+        )
+    ):
+        drafts.pop("inventory_request")
+    if "inventory_request" in drafts and "guest_question" in drafts:
+        generic_inv = {
+            "do you have",
+            "is there a ",
+            "is there an ",
+            "can we get",
+            "could we get",
+            "could we have",
+            "can i have",
+            "can i get",
+            "haben sie noch",
+            "haben sie ein",
+            "haben sie eine",
+            "gibt es ein",
+            "gibt es eine",
+        }
+        inv_hits = set(drafts["inventory_request"].matched)
+        gq_hits = set(drafts["guest_question"].matched)
+        # Keep guest_question for non-inventory topics (wifi, parking, luggage, pets, late arrival, garage).
+        if inv_hits <= generic_inv or (
+            gq_hits
+            & {
+                "wifi password",
+                "wlan passwort",
+                "what is the wifi",
+                "password",
+                "check-out time",
+                "check out time",
+                "parking",
+                "parken",
+                "pets",
+                "dog",
+                "hund",
+                "late arrival",
+                "arrive late",
+                "arriving late",
+                "flight",
+                "delayed",
+                "verspätet",
+                "spät ankommen",
+                "ritardo",
+                "arriveremo",
+                "remote",
+                "garage",
+            }
+        ):
+            drafts.pop("inventory_request")
+        else:
+            drafts.pop("guest_question")
     if "guest_question" in drafts and len(drafts) > 1:
         drafts.pop("guest_question")
     if (
@@ -322,17 +395,23 @@ async def read_message(
         )
 
     situation_map: dict[str, str] = {}
+    titles: dict[str, str] = {}
     for pb in playbooks:
+        if pb.id in FAULT_ONLY:
+            continue  # found by the scheduler, never started from a guest's words
         for st in pb.effective_situation_types():
             situation_map[st] = pb.id
+            titles[st] = pb.title
 
     images = load_attachment_images(services, attachments)
     prompt = Prompt(
         system=(
             "Read the guest's message once. Return JSON with: language (ISO code), flags from ["
             + ", ".join(FLAGS)
-            + "], needs (each: summary, situation_type from ["
-            + ", ".join(sorted(situation_map))
+            + "], needs (each: summary, situation_type as one of these ids, each given with "
+            "what it covers ["
+            # A bare id invites a forced fit: "planned_change" reads like any change to a booking.
+            + "; ".join(f"{st} = {titles[st]}" for st in sorted(situation_map))
             + "], confidence 0..1, optional thing), and observations (a dict using only these "
             "keys and allowed values: "
             + ", ".join(f"{k}={v}" for k, v in sorted(obs_spec.items()))

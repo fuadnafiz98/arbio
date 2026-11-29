@@ -299,6 +299,10 @@ async def undo(decision_id: int, body: UndoBody, services: Svc, claims: Admin) -
             await tx.set(messages, mid, held=False, delivery_status="scheduled")
         for rid in u.get("delete_access_codes", []):
             await tx.execute(tx.delete(access_codes, access_codes.c.resource_id == rid))
+        for previous in u.get("restore_climate", []):
+            from app.adapters import climate as climate_adapter
+
+            await climate_adapter.restore(tx, previous, now)
         # Cancel any delayed outbound delivery waiting inside the undo window (section 5).
         cancelled = await tx.execute(
             tx.update(

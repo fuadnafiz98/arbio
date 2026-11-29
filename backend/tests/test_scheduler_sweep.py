@@ -28,6 +28,7 @@ SEEDED = {
     "vendor_coverage",
     "fault_impacts",
     "operations_plan",
+    "weather_watch",
 }
 
 

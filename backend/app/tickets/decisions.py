@@ -268,12 +268,15 @@ def _granted(kind: str, body: dict[str, Any], ticket: Row) -> dict[str, Any]:
         answer = body.get("answer") or ("yes" if body.get("how") == "call" else None)
         if answer not in ("yes", "no", "call_me"):
             raise DecisionRefused("bad_answer", "answer is yes, no or call_me", 422)
-        return {
+        out_consent: dict[str, Any] = {
             "answer": answer,
             "option_id": body.get("option_id"),
             "how": body.get("how", "dashboard"),
             "quote": body.get("quote"),
         }
+        if body.get("approved_quantity") is not None:
+            out_consent["approved_quantity"] = int(body["approved_quantity"])
+        return out_consent
     raise DecisionRefused("bad_kind", f"Unknown kind {kind}", 422)
 
 
@@ -390,6 +393,17 @@ async def decide(
         await _apply_repair_quote(tx, services, decided, job, result, claims.sub)
     if is_entry:
         await _publish_entry_answer(tx, services, decided, job, granted, claims.sub)
+    # If an owner declined an extra-inventory approval, release the held stock immediately.
+    if kind == "owner_consent" and granted["answer"] == "no" and dec.get("allocation_id"):
+        from app.inventory import service as inv_service
+
+        await inv_service.release_for_decision(
+            tx,
+            ticket_id,
+            new_status="rejected",
+            reason=body.get("note") or "declined by property owner",
+            now=now,
+        )
     second = None
     if remainder and body.get("escalate_remainder", True):
         nxt = getattr(services.permission, "next_team", lambda t: None)(ticket["owner_ref"])
@@ -454,6 +468,12 @@ async def resume(tx: Tx, services: Any, ticket: Row) -> tuple[list[int], str | N
             stale = await gate.check_resume_freshness(tx, services, p["tool"], args, ticket)
         if stale:
             stale_reason = stale
+            if p["tool"] == "request_extra_inventory":
+                from app.inventory import service as inv_service
+
+                await inv_service.release_for_decision(
+                    tx, ticket["id"], new_status="expired", reason=stale, now=now
+                )
             await tx.set(
                 pending_calls,
                 p["id"],

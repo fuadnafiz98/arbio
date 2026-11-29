@@ -9,15 +9,17 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from typing import Any
 from uuid import UUID
 
 import sqlalchemy as sa
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
 Row = RowMapping
+ENGINE_ACTIVITY_LOCK = 0x41524249  # "ARBI", scoped to this PostgreSQL database
 log = logging.getLogger(__name__)
 
 
@@ -118,6 +120,30 @@ class Database:
     def __init__(self, engine: AsyncEngine, organisation_id: UUID):
         self.engine = engine
         self.org = organisation_id
+        # Waiting for maintenance must not occupy connections needed by active turns.
+        self._activity_engine = create_async_engine(engine.url, pool_pre_ping=True)
+        self._activity_mode: ContextVar[bool | None] = ContextVar("engine_activity", default=None)
+
+    async def close_activity(self) -> None:
+        await self._activity_engine.dispose()
+
+    @asynccontextmanager
+    async def activity(self, *, exclusive: bool = False) -> AsyncIterator[None]:
+        """Let active turns finish before a seed/reset can replace their database rows."""
+        current = self._activity_mode.get()
+        if current is not None:
+            if exclusive and not current:
+                raise RuntimeError("Cannot reset the engine during a shared operation")
+            yield
+            return
+        lock = sa.func.pg_advisory_xact_lock if exclusive else sa.func.pg_advisory_xact_lock_shared
+        async with self._activity_engine.begin() as conn:
+            await conn.execute(sa.select(lock(ENGINE_ACTIVITY_LOCK, 1)))
+            token = self._activity_mode.set(exclusive)
+            try:
+                yield
+            finally:
+                self._activity_mode.reset(token)
 
     @asynccontextmanager
     async def tx(self) -> AsyncIterator[Tx]:

@@ -27,7 +27,7 @@ async def test_the_harness_runs_a_models_tool_calls_through_the_gate(app_client,
     services.settings.llm_tier2_model = "gemini-tier-2"
     prompts = []
 
-    async def scripted(api_key, model, tier, prompt, tools, schema, *, force_tool, seed):
+    async def scripted(api_key, model, tier, prompt, tools, schema, *, force_tool, seed, **_):
         prompts.append((model, prompt, tools, schema))
         if schema is not None:  # the split step
             data = schema.model_validate(

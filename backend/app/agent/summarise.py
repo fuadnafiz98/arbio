@@ -12,6 +12,8 @@ BUDGET_CHARS = 24000
 async def maybe_summarise(services: Any, session_id: int) -> None:
     async with services.db.tx() as tx:
         s = await tx.get(agent_sessions, session_id)
+        if s is None:
+            return
         rows = await transcript(tx, session_id, after_seq=s["summary_upto_seq"], limit=500)
     text = "\n".join(
         f"[{r['seq']}] {r['role']}{(' ' + r['tool']) if r['tool'] else ''}: {r['text'] or ''}"

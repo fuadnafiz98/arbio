@@ -21,7 +21,7 @@ STAY = "rsv-03585cf0370c"  # The building manages heating, not this flat's tap.
 REQUEST = "The outside tap for our flat is leaking. Can someone repair it?"
 
 
-async def repair_model(api_key, model, tier, prompt, tools, schema, *, force_tool, seed):
+async def repair_model(api_key, model, tier, prompt, tools, schema, *, force_tool, seed, **_):
     """Choose a directory result and recover from a refused, unsupported price."""
     if schema is SplitResult:
         data = SplitResult.model_validate(

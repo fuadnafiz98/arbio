@@ -9,10 +9,15 @@ import sqlalchemy as sa
 
 from app.api.ui.schema import BootstrapPayload
 from app.db.models import (
+    INVENTORY_CATEGORIES,
+    INVENTORY_DELIVERY_MODES,
+    INVENTORY_STATUSES,
+    INVENTORY_TYPES,
     assist_items,
     cases,
     faults,
     impacts,
+    inventory_items,
     knowledge_fixes,
     needs,
     precedents,
@@ -162,6 +167,21 @@ def test_seed_json_references_valid_pack_ids_and_has_no_raw_codes():
         assert pref["scope_id"] in valid_scopes
         assert pref["vendor_name"] in vendors
 
+    inv_keys: set[tuple[str, str, str, str]] = set()
+    for inv in seed.get("inventory_items") or []:
+        assert inv["scope_type"] in ("unit", "building", "property")
+        assert inv["scope_id"] in valid_scopes
+        assert inv["inventory_type"] in INVENTORY_TYPES
+        assert inv.get("category", "reusable") in INVENTORY_CATEGORIES
+        assert inv.get("status", "available") in INVENTORY_STATUSES
+        assert inv.get("delivery_mode", "staff_delivery") in INVENTORY_DELIVERY_MODES
+        total = int(inv.get("quantity_total", 1))
+        avail = int(inv.get("quantity_available", total))
+        assert 0 <= avail <= total
+        key = (inv["scope_type"], inv["scope_id"], inv["slug"], inv["inventory_type"])
+        assert key not in inv_keys
+        inv_keys.add(key)
+
 
 @pytest.mark.anyio
 async def test_seed_database_is_idempotent_and_hydrates_bootstrap(app_client):
@@ -181,6 +201,10 @@ async def test_seed_database_is_idempotent_and_hydrates_bootstrap(app_client):
         assert await tx.count(precedents) == first["seed_counts"]["precedents"]
         assert await tx.count(knowledge_fixes) == first["seed_counts"]["knowledge_fixes"]
         assert await tx.count(vendor_preferences) == first["seed_counts"]["vendor_preferences"]
+        assert (
+            await tx.count(inventory_items, inventory_items.c.source == "seed")
+            == first["seed_counts"]["inventory_items"]
+        )
         assert (
             await tx.count(tickets, tickets.c.type == "decision", tickets.c.source == "seed")
             == first["seed_counts"]["owner_approvals"]

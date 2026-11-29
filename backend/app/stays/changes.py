@@ -663,6 +663,16 @@ async def move_reservation(
         reason=f"Stay moved to {to_unit['name']}",
         category="checkin_guide",
     )
+    from app.ontology import ground as ontology_ground
+
+    cascades = await ontology_ground.run_cascades(
+        tx,
+        services,
+        from_key="stay_change:move",
+        unit_id=to_unit_id,
+        reservation_id=reservation_id,
+        case_id=case_id,
+    )
     guide = await queue_checkin_guide(tx, services, moved, to_unit, case_id)
     await request_replan(
         tx, services, [rsv["unit_id"], to_unit_id], "booking_moved", key=f"move:{change['id']}"
@@ -681,6 +691,7 @@ async def move_reservation(
         cleans=cleans,
         access_codes=access,
         held_message_ids=held,
+        ontology_cascades=cascades,
         checkin_guide=guide,
         repeated=False,
     )
@@ -755,6 +766,9 @@ async def cancel_reservation(
             holds, holds.c.for_reservation == reservation_id, holds.c.status == "active"
         ).values(status="released", released_at=now, reason="stay cancelled")
     )
+    from app.inventory import service as inv_service
+
+    await inv_service.return_stay_reusables(tx, reservation_id, now=now)
     await request_replan(
         tx, services, [rsv["unit_id"]], "booking_cancelled", key=f"cancel:{change['id']}"
     )

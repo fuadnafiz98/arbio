@@ -53,28 +53,61 @@ log = logging.getLogger(__name__)
 
 @dataclass
 class Budget:
-    """At most 12 changing calls per turn (section 8); reads are cheap and capped apart."""
+    """One turn's limits (section 8): at most 12 changing calls, reads capped apart.
+
+    The tool loop is bounded by model calls and wall-clock time. Every call re-sends the
+    growing prompt, so a sum of input tokens only counts calls; ``tokens`` stays as a
+    ceiling against a runaway prompt. The limits decide whether the model is asked again.
+    What it already answered runs: only the cap on changing calls can skip a call.
+    """
 
     tool_calls: int = 12
     reads: int = 24
-    tokens: int = 80_000
+    model_calls: int = 5
+    tokens: int = 250_000
     seconds: float = 90.0
     used_calls: int = 0
     used_reads: int = 0
+    used_model_calls: int = 0
     used_tokens: int = 0
     started: float = field(default_factory=time.monotonic)
+    stopped: float | None = None
+    # How the tool loop ended: "done" (the model finished) or "cut" (a limit ended it).
+    outcome: str | None = None
+    # A turn started by a scheduler check alone: nobody is waiting on it.
+    background: bool = False
+
+    def elapsed(self) -> float:
+        return (self.stopped if self.stopped is not None else time.monotonic()) - self.started
 
     def ok(self) -> bool:
         return (
             self.used_calls < self.tool_calls
             and self.used_reads < self.reads
+            and self.used_model_calls < self.model_calls
             and self.used_tokens < self.tokens
-            and time.monotonic() - self.started < self.seconds
+            and self.elapsed() < self.seconds
         )
 
     @property
     def exceeded(self) -> bool:
+        """The turn ran out before the work was finished."""
+        if self.outcome is not None:
+            return self.outcome == "cut"
         return not self.ok()
+
+    @property
+    def last_step(self) -> bool:
+        """The next model call is the last one: one call left, or most of the time gone."""
+        return self.used_model_calls >= self.model_calls - 1 or self.elapsed() >= 0.6 * self.seconds
+
+    def stop(self) -> None:
+        """Freeze the clock when the tool loop ends; writing the reply is not loop time."""
+        if self.stopped is None:
+            self.stopped = time.monotonic()
+
+
+FACT_ANSWERS = {"guest_question"}
 
 
 def pick_tier(
@@ -88,6 +121,9 @@ def pick_tier(
     if flags & {"health", "legal", "money", "danger"}:
         return 3
     tier = 2
+    # A question the records answer needs a look-up, not deliberation: the small, fast tier.
+    if need is not None and need["situation_type"] in FACT_ANSWERS and lane is not Lane.OPEN:
+        tier = 1
     # Plan section 14: one tier higher for a band 1 case.
     if case is not None and int(case.get("rank_band") or 3) == 1:
         tier = min(3, tier + 1)
@@ -262,6 +298,10 @@ async def _evaluate_item_rules(
             return Lane.OPEN, None, None, set(), [], False, snap
         _, body = got
         all_rules = await rule_store.active_rules_for(tx, pb_id, ruleset_seq=seq)
+        # "This playbook does not fit" holds for the need, not just for the turn that said it.
+        not_fit = ctx.marked_not_fit or (
+            item_type == "need" and await _marked_not_fit(tx, item["id"])
+        )
 
     step_ids = [s.step_id(i) for i, s in enumerate(body.steps)]
     steps_by_id = {s.step_id(i): s for i, s in enumerate(body.steps)}
@@ -287,7 +327,6 @@ async def _evaluate_item_rules(
             last_lane = Lane.RULE
             handled = True
             break
-        step_obj = steps_by_id.get(cur_step)
         step_rules = [r for r in all_rules if r.get("step") == cur_step]
 
         lane = lanes.pick_lane(
@@ -298,7 +337,7 @@ async def _evaluate_item_rules(
             step_turns=step_turns,
             confidence=confidence,
             min_confidence=min_conf,
-            marked_not_fit=ctx.marked_not_fit,
+            marked_not_fit=not_fit,
         )
         last_lane = lane
         ev_res = evaluator.evaluate_step(step_rules, snap, skip=set_aside)
@@ -354,8 +393,11 @@ async def _evaluate_item_rules(
                     await tx.set(needs, item["id"], waiting_on=ev_res.waiting_for)
             if act.then.get("action") == "start_verification" and ctx.reservation_id:
                 try:
+                    # Started by the agent, so it waits until the guest verifies.
                     await ctx.services.auth.start_verification(
-                        ctx.reservation_id, "release_credentials"
+                        ctx.reservation_id,
+                        "agent_request",
+                        f"verify:{ctx.reservation_id}:rule:{act.rule_id}",
                     )
                 except Exception:
                     log.warning("start_verification failed in require rule", exc_info=True)
@@ -468,9 +510,43 @@ async def _evaluate_item_rules(
                 lane=last_lane.value,
             )
 
-    step_obj = steps_by_id.get(cur_step)
-    step_tools = list(step_obj.tools) if step_obj else None
+    step_tools = _step_tools(body.steps, step_ids, cur_step, all_rules)
     return last_lane, cur_step, step_tools, forbidden, fired_ids, handled, snap
+
+
+# Rule kinds that move a need through its steps.
+_DRIVING_KINDS = {"do", "gather", "done", "require", "escalate", "wait"}
+
+
+def _step_tools(
+    steps: list[Any], step_ids: list[str], cur_step: str, rules: list[dict[str, Any]]
+) -> list[str] | None:
+    """The tools the constrained lane offers at ``cur_step``.
+
+    A step that rules drive keeps to its own tools. A step no rule can move would hold
+    the need there for good (only a ``done`` rule advances a step), so it also offers
+    the tools of the steps after it: the playbook is then the boundary, not the step.
+    """
+    if cur_step not in step_ids:
+        return None
+    at = step_ids.index(cur_step)
+    tools = list(steps[at].tools)
+    if not any(r.get("step") == cur_step and r.get("kind") in _DRIVING_KINDS for r in rules):
+        for later in steps[at + 1 :]:
+            tools += [t for t in later.tools if t not in tools]
+    return tools
+
+
+async def _marked_not_fit(tx: Any, need_id: int) -> bool:
+    from app.db.models import feedback
+
+    return bool(
+        await tx.count(
+            feedback,
+            feedback.c.reason == "wrong_playbook",
+            feedback.c.effects.contains([{"kind": "lane_drop", "need_id": need_id}]),
+        )
+    )
 
 
 async def _hydrate_args(
@@ -553,12 +629,17 @@ async def run_turn(
     note: str | None = None,
     observations: dict[str, Any] | None = None,
     confidence: float = 1.0,
+    need_ids: list[int] | None = None,
 ) -> dict[str, Any]:
     from app.agent.offline import OfflinePolicy
     from app.agent.rules import apply_without_model, end_of_turn, request_missing_entry_consent
 
     async with sessions.lease(services, session_id):
         s, case, fault, open_needs = await _load(services, session_id)
+        # The needs this event is about come first: the turn works on them, not on
+        # whichever need happens to be the oldest one still open.
+        focus = set(need_ids or []) | await _event_need_ids(services, batch)
+        open_needs.sort(key=lambda n: (n["id"] not in focus, n["id"]))
         need = open_needs[0] if open_needs else None
         if (
             case
@@ -617,6 +698,15 @@ async def run_turn(
 
         snap, case, intake_acknowledged = await retry_deadlock(snapshot_and_rank)
 
+        # A guest who asks for a person gets one: code decides that, not the model. The
+        # turn still does its work and replies; the case changes hands when it ends.
+        asks_person = (
+            "The guest asks for a person"
+            if case is not None
+            and any(e["kind"] in GUEST_EVENTS for e in batch)
+            and snap.get("guest.asks_for_person") is True
+            else None
+        )
         turn_reply = TurnReply(
             reservation_id=case["reservation_id"] if case else None,
             language=(case["language"] if case and case["language"] else "en"),
@@ -649,11 +739,19 @@ async def run_turn(
         changed_before = await _changes(services, session_id)
         if await apply_without_model(ctx, batch, resumed):
             await end_of_turn(
-                ctx, Budget(), changed=await _changes(services, session_id) > changed_before
+                ctx,
+                Budget(),
+                changed=await _changes(services, session_id) > changed_before,
+                handover=asks_person,
             )
             return {"model": False}
 
-        budget = Budget(tool_calls=4 if any(e["kind"] == "voice_turn" for e in batch) else 12)
+        budget = Budget(
+            tool_calls=4 if any(e["kind"] == "voice_turn" for e in batch) else 12,
+            model_calls=int(getattr(services.settings, "turn_model_calls", 5)),
+            seconds=float(getattr(services.settings, "turn_seconds", 90.0)),
+            background=all(e["kind"] == "finding" for e in batch),
+        )
 
         # Phase A: Run rules per work item (all open needs for a case, or the fault itself).
         active_lane = Lane.CONSTRAINED
@@ -712,6 +810,9 @@ async def run_turn(
         skip_model = bool(work_items) and not unhandled_items and active_lane is Lane.RULE
         last_tool_name: str | None = None
         if not skip_model:
+            from app.llm.gemini import model_turn
+            from app.llm.types import Prompt, Turn
+
             policy = OfflinePolicy(ctx, batch, resumed)
             tier = pick_tier(batch, case, ctx.need, lane=active_lane)
             if ctx.situation_type and tier < 3 and await _tier_up(services, ctx.situation_type):
@@ -728,36 +829,46 @@ async def run_turn(
                 await end_of_turn(ctx, budget, changed=False)
                 return {"model": False, "unavailable": True}
 
-            prompt = None
-            if services.llm.available(tier):
-                prompt = await _prompt(services, ctx, batch)
+            # A check whose whole plan is written in code runs without the model.
+            code_only = services.settings.offline_policy and _code_only(case, open_needs, batch)
+            use_model = services.llm.available(tier) and not code_only
+            prompt = await _prompt(services, ctx, batch) if use_model else None
             last_results: list[dict[str, Any]] = []
+            told_last_step = False
             while budget.ok():
 
                 async def offline(results: list[dict[str, Any]] = last_results) -> ModelOutput:
                     return await policy.next(results)
 
                 if prompt is None:
-                    from app.llm.types import Prompt
-
                     prompt = Prompt(system="offline", turns=[])
+                # The last call of a turn is for the guest: no more reads, reply now.
+                last_step = use_model and budget.used_model_calls > 0 and budget.last_step
+                if last_step and not told_last_step:
+                    prompt.turns.append(Turn(role="user", text=LAST_STEP[mode == "assist"]))
+                    told_last_step = True
                 allowed_tools = registry.for_session(
                     mode,
-                    lane=active_lane.value if services.llm.available(tier) else None,
-                    step_tools=step_tools if services.llm.available(tier) else None,
+                    "case" if case is not None else "fault",
+                    lane=active_lane.value if use_model else None,
+                    step_tools=step_tools if use_model else None,
                     forbidden=forbidden_tools,
+                    last_step=last_step,
                 )
                 out = await services.llm.ask(
                     tier,
                     prompt,
                     tools=allowed_tools,
-                    force_tool=services.llm.available(tier),
+                    force_tool=use_model,
                     offline=offline,
                     session_id=session_id,
                     case_id=case["id"] if case else 0,
                     lane=active_lane.value,
+                    code_only=code_only,
                 )
                 budget.used_tokens += out.tokens_in + out.tokens_out
+                if not out.offline:
+                    budget.used_model_calls += 1
                 await sessions.append(
                     services,
                     session_id,
@@ -772,32 +883,37 @@ async def run_turn(
                     tokens_in=out.tokens_in,
                     tokens_out=out.tokens_out,
                 )
-                if not out.tool_calls:
+                # ``finish_turn`` ends the turn after the calls that came with it have run.
+                calls = [c for c in out.tool_calls if c.name != "finish_turn"]
+                finishing = len(calls) != len(out.tool_calls)
+                if not calls:
+                    budget.outcome = "done"
                     break
-                if any(c.name == "finish_turn" for c in out.tool_calls):
-                    break
-                last_tool_name = out.tool_calls[0].name
-                last_results = await _run_calls(ctx, out.tool_calls, budget)
+                last_tool_name = calls[0].name
+                last_results = await _run_calls(ctx, calls, budget)
                 if ctx.marked_not_fit:
                     active_lane = Lane.OPEN
                     ctx.lane = Lane.OPEN.value
                     ctx.force_ask = True
-                if not out.offline:
-                    from app.llm.gemini import model_turn
-                    from app.llm.types import Turn
-
-                    prompt.turns.append(model_turn(out))
-                    for call, res in zip(out.tool_calls, last_results, strict=False):
-                        prompt.turns.append(
-                            Turn(
-                                role="tool",
-                                tool_name=call.name,
-                                tool_call_id=call.id or None,
-                                tool_result=res,
-                            )
+                if out.offline:
+                    continue
+                if finishing or _ends_turn(calls, last_results):
+                    skipped = any(r.get("status") == "skipped" for r in last_results)
+                    budget.outcome = "cut" if skipped else "done"
+                    break
+                prompt.turns.append(model_turn(out))
+                for call, res in zip(calls, last_results, strict=False):
+                    prompt.turns.append(
+                        Turn(
+                            role="tool",
+                            tool_name=call.name,
+                            tool_call_id=call.id or None,
+                            tool_result=res,
                         )
-                    if any(r.get("status") == "pending_approval" for r in last_results):
-                        break  # a turn never blocks; the decision wakes the session later
+                    )
+            else:
+                budget.outcome = "cut"  # a limit ended the loop, not the model
+        budget.stop()
 
         # Shadow rule evaluation (plan section 15): log agreement without acting.
         if ctx.situation_type and current_step_id:
@@ -816,17 +932,91 @@ async def run_turn(
         # Phase B: send ONE merged reply from the staged brief (re-checks cases.mode under row lock).
         await request_missing_entry_consent(ctx)
         ctx.staged_reply = None
-        if turn_reply.has_content:
-            await _flush_staged_reply(ctx, turn_reply)
+        if turn_reply.has_content and case is not None:
+            # A fault session has no guest of its own: its news reaches each affected
+            # stay through that stay's case, never through a reply staged here.
+            try:
+                await _flush_staged_reply(ctx, turn_reply)
+            except ToolError as exc:
+                await sessions.append(
+                    services,
+                    session_id,
+                    "tool_result",
+                    tool="message_guest",
+                    verdict="refused",
+                    raw={"status": "refused", "reason": str(exc)},
+                    text=f"reply not sent: {exc}",
+                    event_id=batch[-1]["id"],
+                )
 
         changed = await _changes(services, session_id) > changed_before
-        await end_of_turn(ctx, budget, changed=changed)
+        await end_of_turn(ctx, budget, changed=changed, handover=asks_person)
         if services.llm.available(1):
             # Older turns are summarised once they pass the budget (section 9).
             from app.agent.summarise import maybe_summarise
 
             await maybe_summarise(services, session_id)
         return {"model": not skip_model, "calls": budget.used_calls, "lane": active_lane.value}
+
+
+# Playbooks a scheduler check starts and whose plan is fully written as a code handler.
+CODE_FIRST = {"weather_prep"}
+GUEST_EVENTS = {"guest_message", "voice_turn"}
+# A reply through one of these answers the guest: the turn ends with it.
+REPLY_TOOLS = {"message_guest", "ask_clarifying_question", "ask_guest_consent", "send_credential"}
+LAST_STEP = {
+    False: (
+        "This is the last step of this turn. Do not read anything else. Call message_guest "
+        "now with what you know and what happens next (a clock time for the next update), "
+        "together with any last action you still need."
+    ),
+    True: (
+        "This is the last step of this turn. Do not read anything else. Make the last "
+        "calls you still need for the colleague who holds this case."
+    ),
+}
+
+
+def _code_only(case: Row | None, open_needs: list[Row], batch: list[Row]) -> bool:
+    return (
+        case is not None
+        and bool(open_needs)
+        and all(n["situation_type"] in CODE_FIRST for n in open_needs)
+        and not any(e["kind"] in GUEST_EVENTS for e in batch)
+    )
+
+
+def _ends_turn(calls: list[ToolCall], results: list[dict[str, Any]]) -> bool:
+    """The guest has their reply, or a person now decides: asking the model again adds nothing."""
+    if any(r.get("status") == "pending_approval" for r in results):
+        return True  # a turn never blocks; the decision wakes the session later
+    replied = any(
+        c.name in REPLY_TOOLS and r.get("status") == "done"
+        for c, r in zip(calls, results, strict=False)
+    )
+    failed = any(r.get("status") in ("refused", "error", "skipped") for r in results)
+    return replied and not failed
+
+
+async def _event_need_ids(services: Any, batch: list[Row]) -> set[int]:
+    """Needs an event names itself: directly, or through the ticket it is about."""
+    out: set[int] = set()
+    ticket_ids: set[int] = set()
+    for ev in batch:
+        refs = ev["refs"] or {}
+        try:
+            if refs.get("need_id"):
+                out.add(int(refs["need_id"]))
+            if ev["kind"] in ("decision_result", "ticket_update") and refs.get("ticket_id"):
+                ticket_ids.add(int(refs["ticket_id"]))
+        except (TypeError, ValueError):
+            continue
+    if ticket_ids:
+        async with services.db.tx() as tx:
+            for t in await tx.all(tx.select(tickets, tickets.c.id.in_(ticket_ids))):
+                if t["need_id"]:
+                    out.add(int(t["need_id"]))
+    return out
 
 
 async def _tier_up(services: Any, situation_type: str) -> bool:
@@ -886,8 +1076,18 @@ async def _run_calls(ctx: ToolCtx, calls: list[ToolCall], budget: Budget) -> lis
     for i, call in enumerate(calls):
         if results[i] is not None:
             continue
-        if not budget.ok():
-            results[i] = {"status": "skipped", "reason": "turn budget spent"}
+        if budget.used_calls >= budget.tool_calls:
+            # Written down, so the next turn and the hand-over card show what was planned.
+            results[i] = {"status": "skipped", "reason": "turn limit on changing calls reached"}
+            await sessions.append(
+                ctx.services,
+                ctx.session_id,
+                "tool_result",
+                tool=call.name,
+                verdict="skipped",
+                raw={**results[i], "args": call.args},
+                text=f"{call.name} not run: {results[i]['reason']}",
+            )
             continue
         tool = registry.get(call.name)
         args = registry.validate(call.name, call.args)
