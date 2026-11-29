@@ -1084,7 +1084,8 @@ async def _owed_reply(ctx: ToolCtx, *, handing_over: bool = False) -> None:
             return
         # A receipt already went out for this message; it only needs a follow-up when
         # the case now goes to a person, so the guest knows who has it and until when.
-        if ctx.intake_acknowledged and not handing_over:
+        # Also when this turn's real reply was held back for staff.
+        if ctx.intake_acknowledged and not handing_over and not ctx.reply_held:
             return
         sent_since = await tx.count(
             messages,

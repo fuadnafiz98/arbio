@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from app.llm.types import ModelOutput, Prompt, Turn
 from app.replies.brief import Brief
 from app.replies.checks import parse_times
+from app.replies.phrases import point_text_en
 
 BAR = 0.6
 RUBRIC = (
@@ -88,7 +89,8 @@ async def critique(
             text=data.model_dump_json(), tool_calls=[], model="offline-rubric", tier=0, data=data
         )
 
-    covers = [p.text_en or p.key for p in brief.points]
+    now = services.now()
+    covers = [point_text_en(p, now, brief.must_not_say) or p.key for p in brief.points]
     turn = {"language": brief.language, "the_reply_must_cover": covers, "reply": text}
     prompt = Prompt(
         system=RUBRIC, turns=[Turn(role="user", text=json.dumps(turn, ensure_ascii=False))]

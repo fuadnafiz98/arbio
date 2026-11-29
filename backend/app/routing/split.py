@@ -28,6 +28,17 @@ FLAGS: dict[str, str] = {
     "review_threat": r"review|bewertung|open a case with airbnb|airbnb case|stars?\b",
     "arbio_mistake": r"you told us|you said|ihr habt gesagt|sie haben gesagt|was promised|wurde versprochen|nobody did|never (heard|got)",
     "angry": r"!!|\?\?|not ok|unacceptable|inakzeptabel|ridiculous|frech",
+    # A standard item the flat should have had: restocked at once, no owner approval.
+    "missing_item": (
+        r"\b(?:no|missing|without|not any|aren't any|isn't any) (?:clean |fresh )?"
+        r"(?:towels?|bed ?linen|bed sheets|sheets|bedding)\b"
+        r"|\b(?:towels?|bed ?linen|bed sheets|sheets|bedding)\b[^.!?\n]{0,30}\b(?:are|is) missing\b"
+        r"|\bkeine (?:frischen )?(?:handtücher|bettwäsche|laken)\b"
+        r"|\b(?:handtücher|bettwäsche|laken)\b[^.!?\n]{0,30}\bfehl"
+        r"|\bfehl(?:en|t)\b[^.!?\n]{0,30}\b(?:handtücher|bettwäsche|laken)\b"
+        r"|\b(?:mancano|non ci sono) (?:gli |le |i |degli |delle )?(?:asciugamani|lenzuola)\b"
+        r"|\b(?:asciugamani|lenzuola)\b[^.!?\n]{0,30}\bmancan"
+    ),
 }
 
 LANG_WORDS = {
@@ -133,6 +144,8 @@ class SplitOutcome:
     language: str
     flags: list[str]
     observations: dict[str, Any] = field(default_factory=dict)
+    # Set only when the guest asks to be answered in another language.
+    reply_language: str | None = None
 
     @property
     def min_confidence(self) -> float:
@@ -152,6 +165,7 @@ class SplitResult(BaseModel):
     flags: list[str]
     needs: list[SplitNeed]
     observations: dict[str, Any] = {}
+    reply_language: str | None = None
 
 
 def extract_observations(text: str, flags: list[str] | None = None) -> dict[str, Any]:
@@ -463,7 +477,9 @@ async def read_message(
             + "], confidence 0..1, optional thing and source_excerpt), and observations (a dict using only these "
             "keys and allowed values: "
             + ", ".join(f"{k}={v}" for k, v in sorted(obs_spec.items()))
-            + "). Use default_unknown when nothing fits. Keep separate repair issues as separate needs even "
+            + "), reply_language (ISO code) only if the guest explicitly asks to be answered "
+            "in another language, else null. Use default_unknown when nothing fits. Keep separate "
+            "repair issues as separate needs even "
             "if they use the same situation type. For a hardware lock fault, use something_broken and "
             "set thing to interior_lock for a room door inside the flat, exterior_lock for an outside "
             "or common entrance, or unknown_lock when the location is unclear. Give a literal "
@@ -505,6 +521,7 @@ async def read_message(
         language=result.language or language,
         flags=merged_flags,
         observations=merged_obs,
+        reply_language=(result.reply_language or "")[:2].lower() or None,
     )
 
 

@@ -78,6 +78,8 @@ class ToolCtx:
     staged_reply: Any = None
     intake_acknowledged: bool = False
     marked_not_fit: bool = False
+    # The turn's reply was blocked or sent to staff: the guest has not heard it.
+    reply_held: bool = False
 
     @property
     def session_id(self) -> int:

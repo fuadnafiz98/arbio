@@ -63,18 +63,28 @@ class Settings(BaseSettings):
     llm_tier1_thinking: ThinkingLevel = "low"
     llm_tier2_thinking: ThinkingLevel = "low"
     llm_tier3_thinking: ThinkingLevel = "medium"
-    # A provider call that takes longer than this is abandoned and retried.
+    # A provider call that takes longer than this is abandoned; the next tier up gets it.
     llm_timeout_seconds: float = Field(default=60.0, gt=0)
+    # Inside a turn a call gets the time left in the turn, but at least this long.
+    llm_min_call_seconds: float = Field(default=8.0, gt=0)
     # The first draft of a guest reply; a rewrite after failed checks uses tier 2.
     llm_reply_draft_tier: int = Field(default=1, ge=1, le=3)
     # One agent turn: model calls, and wall-clock seconds for the tool loop (not the reply).
     turn_model_calls: int = Field(default=5, ge=1, le=20)
     turn_seconds: float = Field(default=90.0, gt=0)
+    # An assist turn only prepares suggestions for the person who leads: a smaller budget.
+    assist_turn_model_calls: int = Field(default=3, ge=1, le=20)
+    assist_turn_seconds: float = Field(default=45.0, gt=0)
     classify_min_confidence: float = Field(default=0.6, ge=0.0, le=1.0)
     # The deterministic policy that answers when no model is configured. Off means
     # "the model is switched off": nothing is drafted and deadlines are left to the checks.
     offline_policy: bool = True
+    # A guest question on a disputed fact gets an answer promised this many minutes later.
+    disputed_answer_minutes: int = Field(default=120, ge=5, le=1440)
 
+    # The unanswered check wakes at most this many threads per sweep, most urgent first;
+    # the rest wait for the next sweep. Keeps a backlog from swamping the workers. 0 = no cap.
+    unanswered_wake_limit: int = Field(default=5, ge=0, le=500)
     workers_live: int = Field(default=3, ge=1, le=32)
     workers_background: int = Field(default=1, ge=1, le=16)
 

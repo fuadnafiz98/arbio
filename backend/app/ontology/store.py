@@ -11,6 +11,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.db.models import (
+    OPEN_TICKET_STATUSES,
     facts,
     knowledge_fixes,
     ontology_edges,
@@ -321,6 +322,113 @@ async def upsert_edge(
     return row
 
 
+async def _settle_waiting_cases(
+    tx: Tx,
+    services: Any,
+    pred_id: int,
+    fact_ids: list[int],
+    note: str | None,
+    *,
+    by: str,
+    now: datetime,
+) -> list[int]:
+    """Wake the cases that told a guest "we are finding out" about a now settled fact.
+
+    Each gets a staff note in its session, its hand-overs for those needs cancelled and
+    a background turn to answer from the confirmed fact.
+    """
+    from app.agent import session as sessions
+    from app.api.facts import units_for_subject
+    from app.db.models import cases, reply_drafts, tickets
+    from app.events.envelope import internal
+    from app.events.queue import enqueue
+    from app.tickets import service as ticket_service
+
+    settled: list[int] = []
+    for fact_id in fact_ids:
+        fact = await tx.get(facts, fact_id)
+        if fact is None:
+            continue
+        unit_ids = await units_for_subject(tx, fact["subject"])
+        conds = [cases.c.unit_id.in_(unit_ids)] if unit_ids else []
+        if fact["subject"].startswith("rsv-"):
+            conds.append(cases.c.reservation_id == fact["subject"])
+        if not conds:
+            continue
+        open_cases = await tx.all(tx.select(cases, cases.c.status == "open", sa.or_(*conds)))
+        value = "(stored securely)" if fact["is_credential"] else fact["value"]
+        text = (
+            f"Settled by property management: {fact['attribute']} = {value}. "
+            + (f"{note.strip().rstrip('.')}. " if note and note.strip() else "")
+            + "Earlier 'finding out' replies, promises and hand-overs on this are answered by "
+            "this confirmed fact."
+        )
+        for case in open_cases:
+            if case["id"] in settled:
+                continue
+            drafts = await tx.all(
+                tx.select(
+                    reply_drafts,
+                    reply_drafts.c.case_id == case["id"],
+                    reply_drafts.c.audience == "guest",
+                    reply_drafts.c.status == "sent",
+                )
+            )
+            need_ids: set[int] = set()
+            waiting = False
+            for d in drafts:
+                brief = d["brief"] or {}
+                points = [p for p in brief.get("points") or [] if isinstance(p, dict)]
+                finding = [p for p in points if p.get("key") == "unknown_finding_out"]
+                if not finding:
+                    continue
+                waiting = True
+                # The needs the "finding out" points answer; a one-need brief answers that one.
+                ids = {int(p["need_id"]) for p in finding if p.get("need_id") is not None}
+                if not ids and len(brief.get("need_ids") or []) == 1:
+                    ids = {int(brief["need_ids"][0])}
+                need_ids |= ids
+            if not waiting:
+                continue
+            settled.append(case["id"])
+            session = await sessions.ensure(tx, "case", case["id"])
+            await sessions.append(services, session["id"], "staff", text=text, tx=tx)
+            if need_ids:
+                for t in await tx.all(
+                    tx.select(
+                        tickets,
+                        tickets.c.case_id == case["id"],
+                        tickets.c.type == "handover",
+                        tickets.c.need_id.in_(need_ids),
+                        tickets.c.status.in_(OPEN_TICKET_STATUSES),
+                    )
+                ):
+                    try:
+                        await ticket_service.transition(tx, services, t, "cancelled", by=by)
+                    except ticket_service.TicketError:
+                        continue
+                    await ticket_service.add_update(
+                        tx, t["id"], by=by, kind="note", body={"text": text}, at=now
+                    )
+            await enqueue(
+                tx,
+                services,
+                internal(
+                    "timer",
+                    now,
+                    {
+                        "case_id": case["id"],
+                        "reservation_id": case["reservation_id"],
+                        "note": "fact certified",
+                    },
+                    text + " If the guest was already told, finish_turn.",
+                    queue="background",
+                    dedupe=f"certified:{pred_id}:{case['id']}",
+                ),
+            )
+    return settled
+
+
 async def _resolve_disputed_predicate_facts(
     tx: Tx,
     services: Any,
@@ -550,6 +658,10 @@ async def certify(
             resolved_fact_ids, knowledge_fix_ids = await _resolve_disputed_predicate_facts(
                 tx, services, updated, body, by=by, now=now
             )
+            if was_disputed and resolved_fact_ids:
+                await _settle_waiting_cases(
+                    tx, services, item_id, resolved_fact_ids, body.note, by=by, now=now
+                )
         unblocked_rule_ids = await _unblock_paired_rules(tx, item_id)
 
     # Audit log to ClickHouse decision_log

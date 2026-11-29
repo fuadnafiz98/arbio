@@ -23,6 +23,24 @@ from app.db.session import Row, Tx
 from app.ingest.goal_keys import slugify
 from app.inventory.seed import aliases_for
 
+# Items of the standard set a flat must have. Missing ones are restocked at once through
+# the cleaning partner, without owner approval (HOW_WE_WORK 5.3 and 5.4). Only towels are
+# seeded today; a bed linen item would get the slug below.
+ESSENTIAL_SLUGS = {"extra_towels", "extra_bed_linen"}
+MISSING_FLAG = "missing_item"
+
+
+def is_restock(need: Row | dict[str, Any] | None, item: Row | dict[str, Any] | None) -> bool:
+    """The guest says a standard item is missing and the match is its extra stock."""
+    return bool(
+        need
+        and item
+        and MISSING_FLAG in (need["flags"] or [])
+        and item["slug"] in ESSENTIAL_SLUGS
+        and item["inventory_type"] == "extra"
+    )
+
+
 _STOP_WORDS = {
     "a",
     "an",
@@ -477,7 +495,8 @@ async def check_inventory(
         match_status = "out_of_order"
     else:
         chosen_row, chosen_qty = all_sorted[0][2], all_sorted[0][3]
-        match_status = "out_of_stock"
+        # A fixed feature the flat does not have (for example no lift) is not "out of stock".
+        match_status = "unavailable" if chosen_row["status"] == "unavailable" else "out_of_stock"
 
     matches = [{**item_view(r, effective_qty=q), "score": s} for s, _, r, q in all_sorted[:6]]
     return {

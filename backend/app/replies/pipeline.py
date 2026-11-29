@@ -27,6 +27,7 @@ from app.db.models import (
     vendors,
 )
 from app.db.session import Row, Tx
+from app.events.queue import guest_event_pending
 from app.events.stream import Audience
 from app.ingest.credentials import known_values
 from app.messages.store import conversation_for, send_outbound
@@ -306,6 +307,7 @@ async def run_pipeline(
     conversation: Row | None = None,
     sender_name: str = AGENT_SENDER,
     lane: str | None = None,
+    yield_to_guest: bool = False,
 ) -> dict[str, Any]:
     existing = await tx.first(tx.select(reply_drafts, reply_drafts.c.idem_key == idem_key))
     if existing:
@@ -342,8 +344,10 @@ async def run_pipeline(
     else:
         verdict = {"score": 1.0, "notes": [], "deferred": True}
     rewritten = False
+    # A rewrite cannot fix a missing need answer: that alone goes to staff unchanged.
+    rewrite_for = [c for c in failed(checks) if c["name"] != "needs_answered"]
     if not blocking_failed(checks) and (
-        failed(checks) or (pre_critic and verdict["score"] < critic_mod.BAR)
+        rewrite_for or (pre_critic and verdict["score"] < critic_mod.BAR)
     ):
         feedback = [f"{c['name']}: {c['detail']}" for c in failed(checks)] + verdict["notes"]
         draft = await draft_mod.write(
@@ -377,6 +381,26 @@ async def run_pipeline(
         locked_case = await tx.first(tx.select(cases, cases.c.id == case_id).with_for_update())
         if locked_case is not None and locked_case["mode"] == "person":
             effective_mode = "assist"
+
+    # A background-only turn yields when the guest wrote while the reply was being drafted:
+    # nothing is stored or sent, so the retried turn can answer the guest first (F32).
+    if (
+        yield_to_guest
+        and effective_mode == "agent"
+        and brief.audience == "guest"
+        and reservation_id
+        and await guest_event_pending(tx, reservation_id, now=services.now())
+    ):
+        return {
+            "status": "superseded",
+            "draft_id": None,
+            "message_id": None,
+            "assist_item_id": None,
+            "checks": checks,
+            "critic": verdict,
+            "text": draft.text,
+            "translation_en": draft.translation_en,
+        }
 
     critic_failed = (pre_critic or rewritten) and verdict.get("score", 1.0) < critic_mod.BAR
     if blocking_failed(checks):

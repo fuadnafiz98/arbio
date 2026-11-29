@@ -288,6 +288,16 @@ PHRASES: dict[str, dict[str, list[str]]] = {
             "Leider ist {item} derzeit nicht vorrätig.",
         ],
     },
+    "inventory_restock": {
+        "en": [
+            "We are sorry, the {item} should have been in the apartment. We are bringing a fresh set to you by {by}.",
+            "We are sorry, the {item} should have been in the apartment. We are bringing a fresh set to you.",
+        ],
+        "de": [
+            "Entschuldigung, das hätte in der Wohnung sein sollen ({item}). Wir bringen Ihnen bis {by} einen frischen Satz vorbei.",
+            "Entschuldigung, das hätte in der Wohnung sein sollen ({item}). Wir bringen Ihnen einen frischen Satz vorbei.",
+        ],
+    },
     "tip": {"en": ["{text}"], "de": ["{text}"]},
     "custom": {"en": ["{text}"], "de": ["{text}"]},
 }
@@ -642,6 +652,14 @@ def render_point(point: Point, lang: str, now: datetime, must_not_say: list[str]
             return ""
         text = GENERIC_HEDGE[lang]
     return text
+
+
+def point_text_en(point: Point, now: datetime, must_not_say: list[str]) -> str:
+    """What a point says in English: its own text, else the phrase table's.
+
+    A model reading a bare key paraphrases it ("pending approval"); this gives it words.
+    """
+    return point.text_en or render_point(point, "en", now, must_not_say)
 
 
 def greeting(brief: Brief, lang: str) -> str:

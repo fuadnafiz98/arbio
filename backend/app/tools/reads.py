@@ -42,6 +42,22 @@ def _unit_of(ctx: ToolCtx, unit_id: str | None) -> str | None:
     return None
 
 
+async def _case_view(
+    ctx: ToolCtx, tx: Tx, rows: list[dict[str, Any]] | None = None
+) -> fact_store.AgentView:
+    """Facts as the agent may read them, scoped to the case's flat and paid extras.
+
+    Without ``rows`` it reads the flat's own facts, to learn what is disputed or withheld.
+    """
+    uid = _unit_of(ctx, None)
+    unit = await tx.get(units, uid) if uid else None
+    scope = fact_store.scope_chain(unit) or ([uid] if uid else [])
+    rsv = await tx.get(reservations, ctx.reservation_id) if ctx.reservation_id else None
+    if rows is None:
+        rows = await fact_store.facts_for(tx, scope)
+    return await fact_store.agent_view(tx, rows, scope, paid=fact_store.paid_extras(rsv))
+
+
 class GetStay(BaseModel):
     reservation_id: str | None = Field(None, description="Defaults to this case's stay")
 
@@ -307,7 +323,7 @@ async def get_facts(ctx: ToolCtx, tx: Tx, args: GetFacts) -> dict[str, Any]:
             subjects.append(ctx.case["reservation_id"])
         if ctx.fault:
             subjects.append(f"fault:{ctx.fault['id']}")
-    rows = await fact_store.facts_for(tx, subjects)
+    rows = (await _case_view(ctx, tx, await fact_store.facts_for(tx, subjects))).facts
     if args.attributes:
         rows = [
             r
@@ -343,6 +359,8 @@ class SearchKnowledge(BaseModel):
 )
 async def search_knowledge(ctx: ToolCtx, tx: Tx, args: SearchKnowledge) -> dict[str, Any]:
     items = await search(tx, args.query, unit_id=_unit_of(ctx, args.unit_id))
+    # Disputed sources are tagged; lines with withheld values are left out.
+    items = (await _case_view(ctx, tx)).knowledge(items)
     ctx.context_items += [{"source_ref": i["source_ref"], "kind": i["source_type"]} for i in items]
     return {"results": items}
 

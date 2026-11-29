@@ -16,6 +16,7 @@ from app.db.models import (
     facts,
     knowledge_fixes,
     messages,
+    ontology_predicates,
     playbook_rules,
     tickets,
 )
@@ -449,6 +450,64 @@ async def test_open_lane_paired_learning_blocks_rule_until_predicate_certified(a
         assert row is not None and row["ontology_predicate_id"] == pred["id"]
 
 
+@pytest.mark.parametrize("when_names_slug", [False, True])
+async def test_learn_falls_back_whole_when_the_model_proposes_a_bad_rule(
+    app_client, monkeypatch, when_names_slug
+):
+    from app.llm.types import ModelOutput
+    from app.ontology.schema import PairedLearnProposal
+
+    client, services = app_client
+    slug = "case.guest_refused_solo_entry"
+    # Wrong grammar: "all"/"eq" and then.target_team. The second variant names the slug
+    # correctly, so the predicate is written inside the savepoint before the rule fails.
+    when = {"fact": slug, "is": True} if when_names_slug else {"all": [{"eq": [slug, True]}]}
+    bad = PairedLearnProposal.model_validate(
+        {
+            "predicate": {
+                "slug": slug,
+                "value_type": "bool",
+                "allowed_values": [True, False],
+                "resolver_kind": "observation_enum",
+                "scope_level": "case",
+                "visibility": "admin",
+                "status": "draft",
+            },
+            "rule": {
+                "playbook_id": "something_broken",
+                "kind": "escalate",
+                "when": when,
+                "then": {"target_team": "property_management_de"},
+            },
+        }
+    )
+
+    async def ask(*args, **kwargs):
+        return ModelOutput(bad.model_dump_json(), [], "gemini-test", 3, 1, 1, data=bad)
+
+    monkeypatch.setattr(services.llm, "ask", ask)
+    r = await client.post(
+        "/api/v1/ontology/learn",
+        json={
+            "playbook_id": "something_broken",
+            "situation_type": "something_broken",
+            "reason": "staff_takeover",
+            "note": "Guest found bed bugs and refused to let the pest control in alone.",
+        },
+        headers=ADMIN_PM,
+    )
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["model"] == "offline-ontology-learn" and body["rejected"]
+    assert body["predicate"]["slug"] == "pest.bed_bugs_suspected"
+    assert body["rule"]["status"] == "draft"
+    assert body["rule"]["ontology_predicate_id"] == body["predicate"]["id"]
+    async with services.db.tx() as tx:
+        assert not await tx.first(
+            tx.select(ontology_predicates, ontology_predicates.c.slug == slug)
+        )
+
+
 async def test_readonly_mcp_endpoint(app_client):
     client, _ = app_client
     init = await client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"})
@@ -489,3 +548,146 @@ async def test_readonly_mcp_endpoint(app_client):
         },
     )
     assert len(disp.json()["result"]["structuredContent"]["predicates"]) >= 4
+
+
+async def _pets_seen(services, rid: str = "rsv-56d7e9131edb"):
+    """Pets facts as the context pack and get_facts show them for a stay."""
+    from app.retrieval import context_pack
+    from app.tools.registry import registry
+    from tests.test_engine import ctx_for
+
+    ctx = await ctx_for(services, rid)
+    async with services.db.tx() as tx:
+        pack = await context_pack.build(
+            services,
+            tx,
+            case=ctx.case,
+            fault=None,
+            query="dog pets",
+            session_id=ctx.session_id,
+            situation_type="guest_question",
+        )
+        tool = registry.get("get_facts")
+        read = await tool.run(ctx, tx, tool.args(attributes=["pets_allowed"]))
+    in_pack = [f for f in pack["facts"] if f["attribute"] == "pets_allowed"]
+    in_read = [f for f in read["facts"] if f["attribute"] == "pets_allowed"]
+    return in_pack, in_read
+
+
+async def test_disputed_pets_read_conflicting_until_certified(app_client):
+    client, services = app_client
+    in_pack, in_read = await _pets_seen(services)
+    assert len(in_pack) == 2 and len(in_read) == 2  # flat record and property knowledge
+    for f in in_pack + in_read:
+        assert f["status"] == "conflicting" and f["value"] is None
+        assert f["disputed"]["predicate"] == "property.pets_allowed"
+    assert all(s["value"] is None for f in in_read for s in f["sources"])
+
+    preds = (
+        await client.get("/api/v1/ontology/predicates?status=disputed", headers=ADMIN_GC)
+    ).json()["items"]
+    pets = next(p for p in preds if p["slug"] == "property.pets_allowed")
+    r = await client.post(
+        f"/api/v1/ontology/predicate/{pets['id']}/certify",
+        json={"action": "certify", "winning_value": "no", "winning_source_ref": "kne-c8bca49063ac"},
+        headers=ADMIN_PM,
+    )
+    assert r.status_code == 200, r.text
+    in_pack, in_read = await _pets_seen(services)
+    for f in in_pack + in_read:
+        assert f["status"] == "confirmed" and f["value"] == "no" and "disputed" not in f
+
+
+async def test_certifying_a_disputed_fact_settles_cases_that_were_finding_out(app_client):
+    from app.agent import session as sessions
+    from app.db.models import events, needs, session_messages
+    from app.playbooks import store as playbook_store
+    from app.replies.brief import Brief, Point
+    from app.tickets import service as ticket_service
+    from app.tools.guest import send_brief
+    from tests.test_engine import ctx_for
+
+    client, services = app_client
+    andreas = "rsv-56d7e9131edb"  # Lindenhof Studio 11; property.pets_allowed is disputed
+    ctx = await ctx_for(services, andreas)
+    async with services.db.tx() as tx:
+        version, playbook = await playbook_store.active(tx, "guest_question")
+        need = await tx.insert(
+            needs,
+            {
+                "case_id": ctx.case_id,
+                "summary": "May we bring our dog?",
+                "situation_type": playbook.id,
+                "playbook_id": playbook.id,
+                "playbook_version_id": version["id"],
+                "proof": playbook.proof.model_dump(exclude_none=True),
+            },
+        )
+        fact = await tx.first(
+            tx.select(
+                facts,
+                facts.c.subject == ctx.case["unit_id"],
+                facts.c.attribute == "pets_allowed",
+            )
+        )
+        brief = Brief(
+            reservation_id=andreas,
+            need_ids=[need["id"]],
+            points=[
+                Point(
+                    key="fact_answer",
+                    params={"label": "Pets", "value": "not allowed"},
+                    source=f"fact:{fact['id']}",
+                    need_id=need["id"],
+                )
+            ],
+        )
+        sent = await send_brief(ctx, tx, brief, idem_key="t:pets-finding-out")
+        handover, _ = await ticket_service.create(
+            tx,
+            services,
+            type="handover",
+            title="Confirm the pets policy",
+            owner_type="team",
+            owner_ref="property_management_de",
+            case_id=ctx.case_id,
+            need_id=need["id"],
+        )
+    assert sent["status"] == "sent", sent["checks"]
+
+    preds = (
+        await client.get("/api/v1/ontology/predicates?status=disputed", headers=ADMIN_GC)
+    ).json()["items"]
+    pets = next(p for p in preds if p["slug"] == "property.pets_allowed")
+    r = await client.post(
+        f"/api/v1/ontology/predicate/{pets['id']}/certify",
+        json={
+            "action": "certify",
+            "winning_value": "no",
+            "winning_source_ref": "kne-c8bca49063ac",
+            "note": "Owner lease forbids pets",
+        },
+        headers=ADMIN_PM,
+    )
+    assert r.status_code == 200, r.text
+    async with services.db.tx() as tx:
+        session = await sessions.for_subject(tx, "case", ctx.case_id)
+        notes = await tx.all(
+            tx.select(
+                session_messages,
+                session_messages.c.session_id == session["id"],
+                session_messages.c.role == "staff",
+            )
+        )
+        ticket = await tx.get(tickets, handover["id"])
+        timers = await tx.all(
+            tx.select(
+                events,
+                events.c.kind == "timer",
+                events.c.dedupe_key == f"certified:{pets['id']}:{ctx.case_id}",
+            )
+        )
+    assert any("Settled by property management: pets_allowed = no" in n["text"] for n in notes)
+    assert ticket["status"] == "cancelled"
+    assert len(timers) == 1 and timers[0]["queue"] == "background"
+    assert timers[0]["refs"]["case_id"] == ctx.case_id

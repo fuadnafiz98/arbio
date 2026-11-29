@@ -112,23 +112,36 @@ FACT_ANSWERS = {"guest_question"}
 
 
 def pick_tier(
-    batch: list[Row], case: Row | None, need: Row | None, *, lane: Lane | None = None
+    batch: list[Row],
+    case: Row | None,
+    need: Row | None,
+    *,
+    lane: Lane | None = None,
+    assist: bool = False,
 ) -> int:
+    """An assist turn (a person leads) stays at tier 2 or below: it only drafts suggestions."""
     if any(e["kind"] == "voice_turn" for e in batch):
         return 1
     flags = set((case["flags"] if case else None) or []) | set(
         (need["flags"] if need else None) or []
     )
-    if flags & {"health", "legal", "money", "danger"}:
+    # Danger: the fixed 112 template has already reached the guest and a person takes
+    # over, so the turn only files tickets and hands over. Speed matters more than depth:
+    # tier 2, even when a health flag comes with it.
+    if "danger" in flags:
+        return 2
+    if flags & {"health", "legal", "money"} and not assist:
         return 3
     tier = 2
     # A question the records answer needs a look-up, not deliberation: the small, fast tier.
     if need is not None and need["situation_type"] in FACT_ANSWERS and lane is not Lane.OPEN:
         tier = 1
-    # Plan section 14: one tier higher for a band 1 case.
+    # Plan section 14 says one tier higher for a band 1 case. We stop at tier 2: tier 3 is
+    # for health, legal, money and danger (returned above) or _tier_up feedback, so an
+    # urgent but plain case (a guest locked out) is not slowed by the largest model.
     if case is not None and int(case.get("rank_band") or 3) == 1:
-        tier = min(3, tier + 1)
-    return tier
+        tier = min(2, tier + 1)
+    return min(tier, 2) if assist else tier
 
 
 async def _load(services: Any, session_id: int) -> tuple[Row, Row | None, Row | None, list[Row]]:
@@ -604,8 +617,14 @@ async def _hydrate_args(
     return args
 
 
-async def _flush_staged_reply(ctx: ToolCtx, reply: TurnReply) -> None:
-    """Phase B: send one merged reply from all work items through the reply pipeline (section 8)."""
+async def _flush_staged_reply(
+    ctx: ToolCtx, reply: TurnReply, *, yield_to_guest: bool = False
+) -> None:
+    """Phase B: send one merged reply from all work items through the reply pipeline (section 8).
+
+    With ``yield_to_guest`` (a background-only turn) the pipeline checks again right before
+    sending whether the guest wrote meanwhile; if so nothing is sent and the turn yields.
+    """
     brief = reply.build()
     if brief is None:
         return
@@ -618,7 +637,63 @@ async def _flush_staged_reply(ctx: ToolCtx, reply: TurnReply) -> None:
 
     async with ctx.services.db.tx() as tx:
         ev_id = ctx.event["id"] if ctx.event else "none"
-        await send_brief(ctx, tx, brief, idem_key=f"turn_reply:s{ctx.session_id}:e{ev_id}")
+        result = await send_brief(
+            ctx,
+            tx,
+            brief,
+            idem_key=f"turn_reply:s{ctx.session_id}:e{ev_id}",
+            yield_to_guest=yield_to_guest,
+        )
+    status = result.get("status")
+    if status == "superseded" and ctx.event is not None:
+        await _yield_to_guest(
+            ctx.services,
+            ctx.session_id,
+            [ctx.event],
+            note="yielded: guest wrote; staged reply not sent",
+        )
+    if status in ("blocked", "needs_staff"):
+        # The guest did not get this reply; end_of_turn sends a holding message instead.
+        ctx.reply_held = True
+        await sessions.append(
+            ctx.services,
+            ctx.session_id,
+            "tool_result",
+            tool="message_guest",
+            verdict="held",
+            raw=result,
+            text=f"reply held ({status}); draft {result.get('draft_id')}",
+            event_id=ctx.event["id"] if ctx.event else None,
+        )
+
+
+def _background_only(batch: list[Row], case: Row | None) -> bool:
+    """A turn on a stay's case whose events all come from the background queue."""
+    if case is None or not case["reservation_id"] or not batch:
+        return False
+    return all(e.get("queue") == "background" for e in batch)
+
+
+async def _guest_wrote(services: Any, batch: list[Row], case: Row | None) -> bool:
+    """A background turn whose guest has written a message that is not answered yet."""
+    if case is None or not _background_only(batch, case):
+        return False
+    from app.events.queue import guest_event_pending
+
+    async with services.db.tx() as tx:
+        return await guest_event_pending(tx, case["reservation_id"], now=services.now())
+
+
+async def _yield_to_guest(
+    services: Any, session_id: int, batch: list[Row], *, note: str = "yielded: guest wrote"
+) -> None:
+    """Stop a background turn before it sends anything; the worker queues its events again.
+
+    The live turn answers the guest first. The staged reply is dropped with this turn;
+    calls already made stay in the session history and tickets dedupe on their goal_key.
+    """
+    await sessions.append(services, session_id, "summary", text=note, event_id=batch[-1]["id"])
+    raise sessions.SessionBusy(str(session_id))
 
 
 async def run_turn(
@@ -637,6 +712,8 @@ async def run_turn(
 
     async with sessions.lease(services, session_id):
         s, case, fault, open_needs = await _load(services, session_id)
+        if await _guest_wrote(services, batch, case):
+            await _yield_to_guest(services, session_id, batch)
         # The needs this event is about come first: the turn works on them, not on
         # whichever need happens to be the oldest one still open.
         focus = set(need_ids or []) | await _event_need_ids(services, batch)
@@ -747,10 +824,19 @@ async def run_turn(
             )
             return {"model": False}
 
+        assist = mode == "assist"
         budget = Budget(
             tool_calls=4 if any(e["kind"] == "voice_turn" for e in batch) else 12,
-            model_calls=int(getattr(services.settings, "turn_model_calls", 5)),
-            seconds=float(getattr(services.settings, "turn_seconds", 90.0)),
+            model_calls=int(
+                getattr(services.settings, "assist_turn_model_calls", 3)
+                if assist
+                else getattr(services.settings, "turn_model_calls", 5)
+            ),
+            seconds=float(
+                getattr(services.settings, "assist_turn_seconds", 45.0)
+                if assist
+                else getattr(services.settings, "turn_seconds", 90.0)
+            ),
             background=all(e["kind"] == "finding" for e in batch),
         )
 
@@ -810,13 +896,20 @@ async def run_turn(
 
         skip_model = bool(work_items) and not unhandled_items and active_lane is Lane.RULE
         last_tool_name: str | None = None
+        last_calls: list[ToolCall] = []
+        last_results: list[dict[str, Any]] = []
         if not skip_model:
             from app.llm.gemini import model_turn
             from app.llm.types import Prompt, Turn
 
             policy = OfflinePolicy(ctx, batch, resumed)
-            tier = pick_tier(batch, case, ctx.need, lane=active_lane)
-            if ctx.situation_type and tier < 3 and await _tier_up(services, ctx.situation_type):
+            tier = pick_tier(batch, case, ctx.need, lane=active_lane, assist=assist)
+            if (
+                not assist
+                and ctx.situation_type
+                and tier < 3
+                and await _tier_up(services, ctx.situation_type)
+            ):
                 tier += (
                     1  # feedback: the smaller model keeps getting this situation wrong (section 23)
                 )
@@ -834,9 +927,10 @@ async def run_turn(
             code_only = services.settings.offline_policy and _code_only(case, open_needs, batch)
             use_model = services.llm.available(tier) and not code_only
             prompt = await _prompt(services, ctx, batch) if use_model else None
-            last_results: list[dict[str, Any]] = []
             told_last_step = False
             while budget.ok():
+                if await _guest_wrote(services, batch, case):
+                    await _yield_to_guest(services, session_id, batch)
 
                 async def offline(results: list[dict[str, Any]] = last_results) -> ModelOutput:
                     return await policy.next(results)
@@ -877,6 +971,8 @@ async def run_turn(
                     case_id=case["id"] if case else 0,
                     lane=active_lane.value,
                     code_only=code_only,
+                    deadline=budget.started + budget.seconds,
+                    step_down=True,
                 )
                 budget.used_tokens += out.tokens_in + out.tokens_out
                 if not out.offline:
@@ -902,6 +998,7 @@ async def run_turn(
                     budget.outcome = "done"
                     break
                 last_tool_name = calls[0].name
+                last_calls = calls
                 last_results = await _run_calls(ctx, calls, budget)
                 if ctx.marked_not_fit:
                     active_lane = Lane.OPEN
@@ -926,6 +1023,8 @@ async def run_turn(
             else:
                 budget.outcome = "cut"  # a limit ended the loop, not the model
         budget.stop()
+        if mode == "agent" and case is not None and not turn_reply.has_content:
+            await _stage_pending_inventory(ctx, batch, turn_reply, last_calls, last_results)
 
         # Shadow rule evaluation (plan section 15): log agreement without acting.
         if ctx.situation_type and current_step_id:
@@ -942,13 +1041,18 @@ async def run_turn(
                 )
 
         # Phase B: send ONE merged reply from the staged brief (re-checks cases.mode under row lock).
+        if await _guest_wrote(services, batch, case):
+            ctx.staged_reply = None
+            await _yield_to_guest(services, session_id, batch)
         await request_missing_entry_consent(ctx)
         ctx.staged_reply = None
         if turn_reply.has_content and case is not None:
             # A fault session has no guest of its own: its news reaches each affected
             # stay through that stay's case, never through a reply staged here.
             try:
-                await _flush_staged_reply(ctx, turn_reply)
+                await _flush_staged_reply(
+                    ctx, turn_reply, yield_to_guest=_background_only(batch, case)
+                )
             except ToolError as exc:
                 await sessions.append(
                     services,
@@ -987,6 +1091,78 @@ LAST_STEP = {
         "calls you still need for the colleague who holds this case."
     ),
 }
+
+
+def _answers_guest(batch: list[Row]) -> bool:
+    """The batch is a guest's message, or a finding that one went unanswered."""
+    return any(
+        e["kind"] in GUEST_EVENTS
+        or (e["kind"] == "finding" and (e["refs"] or {}).get("check") == "unanswered")
+        for e in batch
+    )
+
+
+async def _stage_pending_inventory(
+    ctx: ToolCtx,
+    batch: list[Row],
+    turn_reply: TurnReply,
+    calls: list[ToolCall],
+    results: list[dict[str, Any]],
+) -> None:
+    """An item request now waits for the owner: the guest hears it and when they hear back.
+
+    The model often ends its turn on the pending call without a reply; the offline
+    policy stages the same point.
+    """
+    if not _answers_guest(batch):
+        return
+    pending = next(
+        (
+            (c, r)
+            for c, r in zip(calls, results, strict=False)
+            if r.get("status") == "pending_approval" and r.get("allocation_id")
+        ),
+        None,
+    )
+    if pending is None:
+        return
+    from datetime import datetime
+
+    from app.agent.offline import _extra_label
+    from app.db.models import inventory_allocations, inventory_items
+    from app.replies.brief import Brief, BriefPromise, Point
+    from app.timeutil import DEFAULT_ZONE
+
+    call, res = pending
+    async with ctx.services.db.tx() as tx:
+        alloc = await tx.get(inventory_allocations, int(res["allocation_id"]))
+        item_id = (alloc["item_id"] if alloc else None) or call.args.get("item_id")
+        item = await tx.get(inventory_items, int(item_id)) if item_id else None
+    label = _extra_label(item["name"] if item else "item")
+    by_raw = res.get("decide_by")
+    by = datetime.fromisoformat(by_raw) if by_raw else ctx.now() + timedelta(hours=2)
+    need_id = (alloc["need_id"] if alloc else None) or (ctx.need["id"] if ctx.need else None)
+    turn_reply.add_brief(
+        Brief(
+            kind="update",
+            need_ids=[need_id] if need_id else [],
+            points=[
+                Point(
+                    key="inventory_pending_approval",
+                    params={"item": label, "by": by.isoformat()},
+                    text_en=(
+                        f"We have {label} available on request and are checking with the "
+                        f"property owner for approval. We will update you by "
+                        f"{by.astimezone(DEFAULT_ZONE):%H:%M}."
+                    ),
+                    need_id=need_id,
+                    fact_status="unknown",
+                )
+            ],
+            promises=[BriefPromise(text=f"Update on {label}", due_at=by)],
+            next_update_at=by,
+        )
+    )
 
 
 def _code_only(case: Row | None, open_needs: list[Row], batch: list[Row]) -> bool:

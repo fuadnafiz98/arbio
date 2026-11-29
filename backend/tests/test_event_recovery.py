@@ -118,3 +118,49 @@ async def test_seed_retries_when_a_reader_holds_a_table_lock(app_client):
 async def test_missing_session_skips_summary(app_client):
     _, services = app_client
     await maybe_summarise(services, 0)
+
+
+async def test_background_work_on_a_stay_waits_for_its_guest_message(app_client):
+    from datetime import timedelta
+
+    from app.events.envelope import EventIn, internal
+    from app.events.queue import claim_next, enqueue
+
+    _, services = app_client
+    now = services.now()
+    async with services.db.tx() as tx:
+        guest, _ = await enqueue(
+            tx,
+            services,
+            EventIn(
+                kind="guest_message",
+                at=now,
+                source="guest",
+                refs={"reservationResourceId": RESERVATION},
+                text="I am locked out",
+                dedupe_key="t:guest-first",
+            ),
+        )
+        # Older than anything else, so it is the next background event once it may run.
+        finding, _ = await enqueue(
+            tx,
+            services,
+            internal(
+                "finding",
+                now - timedelta(days=3650),
+                {"reservation_id": RESERVATION},
+                "unanswered",
+                queue="background",
+                dedupe="t:finding-after",
+            ),
+        )
+    async with services.db.tx() as tx:
+        first = await claim_next(tx, now, queue="background")
+        assert first is None or first["id"] != finding
+        if first is not None:
+            await tx.set(events, first["id"], status="queued")
+    async with services.db.tx() as tx:
+        await tx.set(events, guest, status="done")
+    async with services.db.tx() as tx:
+        got = await claim_next(tx, now, queue="background")
+    assert got is not None and got["id"] == finding

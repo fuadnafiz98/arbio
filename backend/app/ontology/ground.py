@@ -342,6 +342,26 @@ async def effective_unit_graph(tx: Tx, unit_id: str) -> dict[str, Any] | None:
     }
 
 
+async def disputed_fact_attrs(tx: Tx, scope_ids: list[str] | set[str]) -> dict[str, dict[str, Any]]:
+    """Fact attributes whose ontology predicate is disputed for this scope chain.
+
+    Only fact_store predicates count, and only when they name no subject or one in
+    ``scope_ids``. Returns {attribute: predicate}.
+    """
+    cache = await get_cache(tx)
+    scopes = set(scope_ids)
+    out: dict[str, dict[str, Any]] = {}
+    for p in cache.disputed_predicates:
+        if (p.get("resolver_kind") or "fact_store") != "fact_store":
+            continue
+        spec = p.get("resolver_spec") or {}
+        subj = spec.get("subject")
+        if subj and subj not in scopes:
+            continue
+        out[spec.get("attribute") or p["slug"].split(".")[-1]] = p
+    return out
+
+
 async def _scope_unit_ids(tx: Tx, unit: Row | None, target_scope: str) -> list[str]:
     if unit is None:
         return []

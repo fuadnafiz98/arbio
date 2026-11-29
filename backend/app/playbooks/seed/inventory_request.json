@@ -45,7 +45,7 @@
     "föhn",
     "bügeleisen"
   ],
-  "guidance": "Always call check_inventory first. If match_status is 'in_room_available', answer directly with the item's location. If 'extra_available', call request_extra_inventory so stock is held and property owner approval is requested when required; tell the guest we are checking with the property owner and give an update time. After approval, convey the pickup location or delivery plan (asking entry consent if the flat is occupied). If 'out_of_order' or 'out_of_stock', answer honestly. If 'not_found', do not guess: tell the guest we are finding out and open a handover ticket.",
+  "guidance": "Always call check_inventory first. If match_status is 'in_room_available', answer directly with the item's location. If 'extra_available', call request_extra_inventory so stock is held and property owner approval is requested when required; tell the guest we are checking with the property owner and give an update time. After approval, convey the pickup location or delivery plan (asking entry consent if the flat is occupied). Items missing from the standard set (towels, bed linen) are restocked without approval: when match_status is 'missing_restock', call request_extra_inventory, apologise and give the time the cleaning partner brings them. If 'out_of_order' or 'out_of_stock', answer honestly. If 'not_found', do not guess: tell the guest we are finding out and open a handover ticket.",
   "gather": [
     "get_stay",
     "check_inventory"

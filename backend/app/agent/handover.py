@@ -10,12 +10,10 @@ from typing import Any
 from app.db.models import cases, tickets
 from app.db.session import Row, Tx
 from app.events.stream import Audience
-from app.messages.store import conversation_for, send_outbound
+from app.replies.templates import SAFETY_TEMPLATES, render_safety
 
-EMERGENCY = {
-    "en": "If anyone is in danger, call the emergency number 112 now. We have marked your report as urgent.",
-    "de": "Wenn jemand in Gefahr ist, rufen Sie sofort den Notruf 112. Wir haben Ihre Meldung als dringend markiert.",
-}
+# The generic safety message (112), one source with the danger screen's templates.
+EMERGENCY = {lang: render_safety(lang) for lang in SAFETY_TEMPLATES}
 GUEST_SUPPORT_TEAM = "guest_comm_de_at"
 
 
@@ -44,7 +42,11 @@ async def hand_over(
         due_at=due_at,
         goal_key=f"handover:case:{case['id']}",
     )
-    if not created and due_at is not None and (ticket["due_at"] is None or due_at < ticket["due_at"]):
+    if (
+        not created
+        and due_at is not None
+        and (ticket["due_at"] is None or due_at < ticket["due_at"])
+    ):
         await tx.set(tickets, ticket["id"], due_at=due_at, updated_at=services.now())
     if case["mode"] == "person" and "needs_person" in (case["flags"] or []):
         return case
@@ -61,37 +63,4 @@ async def hand_over(
     services.bus.publish(
         "case.updated", case["id"], f"handed to a person: {reason}", services.now(), Audience()
     )
-    return row
-
-
-async def emergency(tx: Tx, services: Any, case: Row, text: str) -> Row:
-    """The emergency number goes out at once, by code, and a person leads."""
-    lang = case["language"] if case["language"] in EMERGENCY else "en"
-    conv = await conversation_for(
-        tx, reservation_id=case["reservation_id"], counterpart_ref=case["sender_ref"]
-    )
-    await send_outbound(
-        tx,
-        services,
-        conversation=conv,
-        text=EMERGENCY[lang],
-        sender_type="agent",
-        sender_name="Arbio assistant (automated)",
-        source="engine",
-        at=services.now(),
-        language=lang,
-        case_id=case["id"],
-        category="alert",
-        priority="urgent",
-        idem_key=f"emergency:{case['id']}:{services.now().isoformat()}",
-    )
-    row = await hand_over(tx, services, case, "Possible danger: " + text[:150])
-    row = await tx.set(
-        cases,
-        case["id"],
-        priority="critical",
-        priority_rank=10,
-        flags=sorted(set(row["flags"] or []) | {"danger"}),
-    )
-    assert row is not None
     return row

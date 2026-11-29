@@ -278,3 +278,66 @@ async def test_checks_return_to_their_base_schedule_after_the_sweep(app_client, 
     assert tasks["lock_health"]["next_run_at"].isoformat() == "2026-11-28T11:00:00+00:00"
     assert tasks["booking_overlap"]["next_run_at"].isoformat() == "2026-11-29T06:00:00+00:00"
     assert all(t["run_count"] == 1 and t["enabled"] for t in tasks.values())
+
+
+@pytest.mark.parametrize("background", [False, True])
+async def test_advance_can_leave_background_findings_to_their_workers(app_client, background):
+    from app.events.envelope import EventIn
+    from app.events.queue import enqueue
+    from app.replay import sim
+    from tests.conftest import actor
+
+    client, services = app_client
+    r = await client.post(
+        "/api/v1/guest/messages",
+        json={"text": "What time is check-in?"},
+        headers=actor("guest", "g", reservation_ids=["rsv-03585cf0370c"]),
+    )
+    assert r.status_code == 202, r.text
+    async with services.db.tx() as tx:
+        finding, _ = await enqueue(
+            tx,
+            services,
+            EventIn(kind="finding", refs={}, text="sweep", dedupe_key=f"sweep:{background}"),
+        )
+    if background:
+        await sim.advance(services, by_minutes=1)  # the default drains both queues
+    else:
+        await sim.advance(services, by_minutes=1, background=False)
+    async with services.db.tx() as tx:
+        guest = await tx.get(events, r.json()["event_id"])
+        left = await tx.get(events, finding)
+    assert guest["status"] == "done", guest["error"]
+    assert (left["status"] == "queued") is not background
+
+
+async def test_unanswered_waits_while_the_live_turn_is_still_working(app_client):
+    from app.db.models import scheduled_tasks
+    from app.events.envelope import EventIn
+    from app.events.queue import enqueue
+    from app.scheduler.handlers import HANDLERS
+
+    _, services = app_client
+    henrik = "rsv-c3c3c18f9dec"  # wrote last and is past his reply deadline
+    async with services.db.tx() as tx:
+        eid, _ = await enqueue(
+            tx,
+            services,
+            EventIn(
+                kind="guest_message",
+                at=services.now(),
+                source="guest",
+                refs={"reservationResourceId": henrik},
+                text="Hello? Anyone there?",
+                dedupe_key="t:henrik-live",
+            ),
+        )
+        await tx.set(events, eid, status="processing")
+        task = await tx.first(tx.select(scheduled_tasks, scheduled_tasks.c.name == "unanswered"))
+    await HANDLERS["unanswered"](services, task)
+    mine = [
+        r
+        for r in await _rows(services, findings, findings.c.check == "unanswered")
+        if r["affected_stays"] == [henrik]
+    ]
+    assert len(mine) == 0
