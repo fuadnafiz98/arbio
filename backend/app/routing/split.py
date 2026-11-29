@@ -1,4 +1,4 @@
-"""Split a message into needs, with language and flags (plan section 7, step 2).
+"""Split a message into needs, with language and flags.
 
 The small model does this when one is configured; otherwise code matches each
 playbook's ``signals`` (playbooks are data, so a new playbook is routable without a
@@ -467,7 +467,7 @@ async def read_message(
     attachments: list[dict[str, Any]] | None = None,
     assignment_keys: frozenset[str] | None = None,
 ) -> SplitOutcome:
-    """Single read-the-message call: needs (with confidence), language, flags, and observations (section 7)."""
+    """Single read-the-message call: needs (with confidence), language, flags, and observations."""
     from app.api.uploads import load_attachment_images
     from app.rules.vocabulary import observation_facts
 

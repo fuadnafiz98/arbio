@@ -1,4 +1,4 @@
-"""Scoped full-text search over ``knowledge_chunks`` (plan section 13).
+"""Scoped full-text search over ``knowledge_chunks``.
 
 Scope before relevance: a chunk linked to another unit, building or property is never
 returned, however similar. Every item carries its source, date and staleness.

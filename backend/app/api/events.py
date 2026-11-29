@@ -1,4 +1,4 @@
-"""Events in (plan section 24.2): everything the agent reacts to passes through here."""
+"""Events in: everything the agent reacts to passes through here."""
 
 import hashlib
 import hmac

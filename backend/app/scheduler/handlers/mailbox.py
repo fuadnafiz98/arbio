@@ -1,5 +1,5 @@
 """``mailbox``: an email nobody handled, resolved to a unit, building or property, and
-scored for whether it needs action before a date (plan section 21).
+scored for whether it needs action before a date.
 
 Offline rules cover what the ops mailbox gets: planned building work (no heating or
 hot water on a date), a new access code from a date, a quote for the owner to decide,

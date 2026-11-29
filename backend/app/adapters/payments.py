@@ -1,4 +1,4 @@
-"""Mock payment adapter (plan section 10).
+"""Mock payment adapter.
 
 The real one would refund through the booking platform or the payment provider. Here a
 payment is only acknowledged with a reference; the ``payouts`` row is the record.

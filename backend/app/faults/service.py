@@ -1,4 +1,4 @@
-"""Faults, their impacts and fault updates (plan sections 5 and 17).
+"""Faults, their impacts and fault updates.
 
 A fault keeps its owner team until the repair is proven, whoever checks out in the
 meantime. When its status or estimate changes, a ``fault_update`` event goes to the
@@ -62,7 +62,7 @@ async def open_fault(
     if existing:
         return existing, False
     now = services.now()
-    # Pin a playbook and ruleset_seq on the fault so it runs through the same loop as a need (section 8).
+    # Pin a playbook and ruleset_seq on the fault so it runs through the same loop as a need.
     from app.playbooks import store as pb_store
     from app.rules import store as rule_store
 

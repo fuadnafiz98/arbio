@@ -1,4 +1,4 @@
-"""All API routers, mounted under /api/v1 (plan section 24)."""
+"""All API routers, mounted under /api/v1."""
 
 from fastapi import APIRouter
 

@@ -1,5 +1,5 @@
 """``fault_impacts``: for every open fault or planned change, the stays that overlap it
-and are not yet in ``impacts`` (plan sections 17 and 21). Adds them as ``possible`` and
+and are not yet in ``impacts``. Adds them as ``possible`` and
 sends a ``fault_update`` to just the new cases, so a stay that begins while the fault is
 open is told before arrival."""
 

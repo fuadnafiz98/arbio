@@ -1,4 +1,4 @@
-"""The context pack built by code before each agent turn (plan section 13).
+"""The context pack built by code before each agent turn.
 
 Inside a budget: the stay and guest, the resolved unit, open faults on the unit and
 building, what was already said to the guest, the top knowledge chunks, the top three

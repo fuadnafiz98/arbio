@@ -1,4 +1,4 @@
-"""Notification port: delivery beyond the app (plan section 25.4)."""
+"""Notification port: delivery beyond the app."""
 
 from typing import Any, Protocol
 

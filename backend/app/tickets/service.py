@@ -1,4 +1,4 @@
-"""Creating, assigning, accepting, reporting and proving tickets (plan sections 5 and 17).
+"""Creating, assigning, accepting, reporting and proving tickets.
 
 Whatever a stakeholder does to a ticket comes back to the agent as a ``ticket_update``
 event in the parent session and in every session linked through ``ticket_links``, so

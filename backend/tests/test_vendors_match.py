@@ -1,4 +1,4 @@
-"""Vendor choice on the pack (plan sections 18 and 28): filters, ranking, gaps, coverage."""
+"""Vendor choice on the pack: filters, ranking, gaps, coverage."""
 
 from datetime import datetime, timedelta
 

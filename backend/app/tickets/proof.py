@@ -1,4 +1,4 @@
-"""When a ticket's proof is satisfied (plan section 5).
+"""When a ticket's proof is satisfied.
 
 A ticket its owner marks done is ``done_claimed``. It becomes ``proven`` only on its
 proof type: a device reading, a photo, a staff note or the guest's confirmation.

@@ -1,4 +1,4 @@
-"""Claims of the caller (plan section 24.1).
+"""Claims of the caller.
 
 ``AUTH_MODE=dev`` reads them as JSON from the ``X-Dev-Actor`` header, set by the
 frontend's persona switcher. Anyone can be anyone in this mode; it is for the demo

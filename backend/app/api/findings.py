@@ -1,4 +1,4 @@
-"""What the scheduler found, and every lock's health (plan section 24.12). Role ``admin``."""
+"""What the scheduler found, and every lock's health. Role ``admin``."""
 
 from datetime import datetime
 from typing import Annotated, Any

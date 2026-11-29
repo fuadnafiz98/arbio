@@ -1,4 +1,4 @@
-"""Scheduled tasks (plan sections 21 and 24.11). Role ``admin``.
+"""Scheduled tasks. Role ``admin``.
 
 An admin may create, edit, enable or disable any task. ``PATCH`` changes the base
 schedule for all future runs; ``POST /tasks/{id}/next-run`` moves only the next run.

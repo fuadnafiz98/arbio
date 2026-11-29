@@ -303,7 +303,7 @@ async def undo(decision_id: int, body: UndoBody, services: Svc, claims: Admin) -
             from app.adapters import climate as climate_adapter
 
             await climate_adapter.restore(tx, previous, now)
-        # Cancel any delayed outbound delivery waiting inside the undo window (section 5).
+        # Cancel any delayed outbound delivery waiting inside the undo window.
         cancelled = await tx.execute(
             tx.update(
                 outbound_calls,

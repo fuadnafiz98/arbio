@@ -1,4 +1,4 @@
-"""Permission port: who may do what (plan section 25.3)."""
+"""Permission port: who may do what."""
 
 from typing import Any, Literal, Protocol
 

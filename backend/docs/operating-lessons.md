@@ -28,6 +28,12 @@ Approval and rejection apply to pending candidates. To replace an approved route
 
 The replay action compares these decisions without assigning the ticket. Replay against a later case checks coverage at the time of replay. The review list keeps the original comparison and shows when the current source evidence is blocked.
 
+## Browser verification
+
+A rehearsal at Lindenhof produced three proven human assignments for a bedroom window fault. Repeating the first guest’s report kept the count at one. Approval stayed unavailable at one and two independent stays. A lead classified a paraphrased report that intake had missed, assigned it, and recorded proof. After a lead approved the lesson, a later guest’s matching report went directly to Property Management DE. The stored route cited all three source tickets and checked current staff coverage. The same wording at Kanalblick held for Central Ops.
+
+A separate dishwasher rehearsal used the one-stay simulator setting. A second booking used the approved handover lesson while the original vendor estimate remained a separate ticket. These checks measured team routing in the rehearsals.
+
 ## API
 
 | Method and path under `/api/v1` | Operation |

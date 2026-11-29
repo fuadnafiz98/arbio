@@ -1,5 +1,5 @@
 """``wake_session``: wakes one case or fault session with a note, such as "check whether
-Sophie accepted" (plan section 21). Emits one ``timer`` event per run."""
+Sophie accepted". Emits one ``timer`` event per run."""
 
 from typing import Any
 
@@ -15,7 +15,7 @@ async def run(services: Any, task: Any) -> dict[str, Any]:
     fault_id = params.get("fault_id") or task["fault_id"]
     note = params.get("note") or task["reason"] or task["name"]
     async with services.db.tx() as tx:
-        # Tasks end with their case or fault (section 21): a closed one is not woken.
+        # Tasks end with their case or fault: a closed one is not woken.
         if case_id:
             case = await tx.get(cases, int(case_id))
             if case is None or case["status"] == "closed":

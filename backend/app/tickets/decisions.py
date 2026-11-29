@@ -1,4 +1,4 @@
-"""Decision tickets and resuming the tool call that waits for them (plan section 11).
+"""Decision tickets and resuming the tool call that waits for them.
 
 An ``ask`` becomes a ticket of type ``decision`` assigned to the approver the permission
 port named. The engine stores a ``pending_calls`` row per waiting session and ends the
@@ -6,6 +6,11 @@ turn. When the ticket is decided, the engine asks the permission port whether th
 decider was allowed to, then emits ``decision_result`` so each waiting session resumes.
 A lower amount than requested is accepted and the remainder becomes a second decision
 ticket for the next team.
+
+Design note: an approval is a ticket with an assigned approver, so it shows on the same
+board as other work, and the waiting tool call resumes from its ``pending_calls`` row
+when the ticket is decided. The call is checked for freshness again on resume, because
+the situation may have changed while it waited; a stale one is not run.
 """
 
 from datetime import UTC, datetime, timedelta
@@ -463,7 +468,7 @@ async def decide(
 
 
 async def resume(tx: Tx, services: Any, ticket: Row) -> tuple[list[int], str | None]:
-    """Emit one ``decision_result`` per waiting session; re-checks freshness first (section 11)."""
+    """Emit one ``decision_result`` per waiting session; re-checks freshness first."""
     from app.gate import gate
 
     rows = await tx.all(

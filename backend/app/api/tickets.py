@@ -1,4 +1,4 @@
-"""Tickets and decisions for admins (plan section 24.8)."""
+"""Tickets and decisions for admins."""
 
 from typing import Annotated, Any, Literal
 

@@ -1,4 +1,4 @@
-"""Reply drafts (plan section 24.9).
+"""Reply drafts.
 
 For drafts the reply pipeline did not send by itself, and for updates to a property
 manager. Edited text runs through the code checks again: failures come back as ``409``

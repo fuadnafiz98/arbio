@@ -1,4 +1,4 @@
-"""HTTP client for the auth service (plan section 25.2)."""
+"""HTTP client for the auth service."""
 
 from typing import Any
 
@@ -22,7 +22,7 @@ class AuthHttp:
 
     async def claims_from_token(self, token: str) -> dict:
         # Signature checking against the JWKS belongs with the real auth service's key
-        # format; until it exists AUTH_MODE=jwt is not enabled (section 24.1).
+        # format; until it exists AUTH_MODE=jwt is not enabled.
         raise PermissionError("JWT validation is not configured")
 
     async def start_verification(

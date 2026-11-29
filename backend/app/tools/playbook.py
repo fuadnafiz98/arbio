@@ -1,6 +1,6 @@
-"""Playbook and rule tools (plan section 10).
+"""Playbook and rule tools.
 
-The model cannot start, advance or switch a playbook; code owns the path (section 8).
+The model cannot start, advance or switch a playbook; code owns the path.
 Proposals only create drafts for review and backtesting.
 """
 

@@ -1,4 +1,4 @@
-"""Load the data pack into Postgres (plan sections 5 and 30, phase B1).
+"""Load the data pack into Postgres.
 
 Three things happen before anything is indexed or shown to a model:
 

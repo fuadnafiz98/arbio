@@ -39,7 +39,9 @@ async def send_audio(
 async def receive_transcript(session: AsyncSession, input_ended: asyncio.Event) -> str:
     fragments: list[str] = []
     while True:
+        received_any = False
         async for message in session.receive():
+            received_any = True
             content = message.server_content
             transcript = content.input_transcription if content else None
             if transcript and transcript.text:
@@ -49,6 +51,8 @@ async def receive_transcript(session: AsyncSession, input_ended: asyncio.Event) 
                 or (content and content.turn_complete and fragments)
             ):
                 return "".join(fragments).strip()
+        if not received_any:
+            return "".join(fragments).strip()
 
 
 class LiveTranscriber:

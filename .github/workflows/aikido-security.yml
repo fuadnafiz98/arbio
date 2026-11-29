@@ -1,0 +1,50 @@
+name: Aikido Security Scan
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: aikido-security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  aikido-scan:
+    name: Aikido Release Gate
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - name: Set up Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: "22"
+
+      - name: Install Aikido CI API client
+        run: npm install --global @aikidosec/ci-api-client
+
+      - name: Run Aikido security scan
+        env:
+          AIKIDO_CLIENT_API_KEY: ${{ secrets.AIKIDO_CLIENT_API_KEY }}
+          REPO_NAME: ${{ github.event.repository.name }}
+          COMMIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if [ -z "$AIKIDO_CLIENT_API_KEY" ]; then
+            echo "::error::AIKIDO_CLIENT_API_KEY secret is not configured. Add it in GitHub Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+          aikido-api-client scan-release \
+            "$REPO_NAME" \
+            "$COMMIT_SHA" \
+            --apikey "$AIKIDO_CLIENT_API_KEY" \
+            --fail-on-sast-scan \
+            --fail-on-iac-scan \
+            --fail-on-secrets-scan \
+            --minimum-severity-level HIGH

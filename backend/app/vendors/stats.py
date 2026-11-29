@@ -1,4 +1,4 @@
-"""How past jobs went, per vendor (the ``vendor_stats`` view of plan section 5, in code).
+"""How past jobs went, per vendor (the ``vendor_stats`` view, in code).
 
 Counted from ``tickets`` and ``ticket_updates``:
 

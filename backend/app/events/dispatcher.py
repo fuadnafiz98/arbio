@@ -1,7 +1,7 @@
-"""Sends ``outbound_calls`` rows after commit, with retries (plan section 8).
+"""Sends ``outbound_calls`` rows after commit, with retries.
 
 Credential handles stay handles; the notification service resolves them from
-``secrets`` at send time and must not store the resolved body (section 25.4).
+``secrets`` at send time and must not store the resolved body.
 """
 
 import logging

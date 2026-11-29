@@ -1,4 +1,4 @@
-"""Refunds, compensation and vouchers (plan sections 10 and 11, hard rule 4).
+"""Refunds, compensation and vouchers (hard rule 4).
 
 ``pay_out`` needs a decided decision ticket and pays at most what that decision granted,
 minus what was already paid on it. The payment goes through the payment adapter and is

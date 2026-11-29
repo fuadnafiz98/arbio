@@ -1,4 +1,4 @@
-"""Rule schema and code validation (plan section 15).
+"""Rule schema and code validation.
 
 A condition is ``all_of``, ``any_of`` or ``not`` over leaf terms of the form:
 - ``{"fact": "...", "is"|"in"|"lt"|"gt"|"lte"|"gte": ...}``
@@ -176,7 +176,7 @@ def _conflicts_hard_rule(rule: RuleIn) -> list[str]:
                 "hard rule 9: rule cannot dispatch a vendor or colleague to building systems"
             )
 
-    # Ranking bands cannot be changed by rules (section 7 & 15).
+    # Ranking bands cannot be changed by rules.
     if rule.kind == "rank":
         if "band" in then or "rank_band" in then:
             errors.append("ranking bands are fixed in code and cannot be changed by a rank rule")
@@ -202,7 +202,7 @@ def validate_rule(
     extra_observations: dict[str, list[Any]] | None = None,
     ontology_predicates: dict[str, Any] | set[str] | None = None,
 ) -> tuple[RuleIn | None, list[str]]:
-    """Return ``(parsed_rule, errors)`` checking every constraint in section 15."""
+    """Return ``(parsed_rule, errors)`` checking every constraint."""
     errors: list[str] = []
     try:
         parsed = rule if isinstance(rule, RuleIn) else RuleIn.model_validate(rule)

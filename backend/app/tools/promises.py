@@ -1,4 +1,4 @@
-"""Promises: every promise has a clock time (plan section 10)."""
+"""Promises: every promise has a clock time."""
 
 from datetime import datetime
 from typing import Any

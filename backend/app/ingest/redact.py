@@ -1,10 +1,15 @@
-"""Take credentials out of text before it is stored (plan sections 5 and 7).
+"""Take credentials out of text before it is stored.
 
 Door codes, key box codes, building codes and wifi passwords are replaced by a
 handle such as ``{{cred:unt-04d1cfc2733a:backup_key}}``. The real value is kept only
 in the ``credentials`` table, encrypted. Two passes find values: patterns that read
 the words around a number ("code 1937", "Passwort: X"), and a list of values already
 known from structured fields, so a known code is removed wherever it appears.
+
+Design note: values are replaced before the text is stored, so prompts, logs and caches
+downstream see the handle and not the code. A code written in a form neither pass
+recognises would get through; the reply checks block credentials in outgoing text as a
+second line.
 """
 
 import base64

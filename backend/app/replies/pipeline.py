@@ -1,4 +1,4 @@
-"""The reply pipeline: brief, draft, code checks, critic, one rewrite, send (section 19).
+"""The reply pipeline: brief, draft, code checks, critic, one rewrite, send.
 
 ``run_pipeline`` always writes one ``reply_drafts`` row, keyed by ``idem_key``: a repeated
 key returns the first result and sends nothing twice. In ``agent`` mode a draft that
@@ -6,6 +6,10 @@ passes every check is sent through ``send_outbound``; a blocking failure stores 
 as ``blocked``; any other failure after the rewrite, or a sensitive brief, goes to staff
 as ``needs_staff``. In ``assist`` mode (a person is in charge) it becomes a suggested
 reply on the assist panel and is never sent.
+
+Design note: agent mode and assist mode share this pipeline, so a suggestion shown to a
+person has passed the same checks as a reply the agent sends itself. A draft gets one
+rewrite only; after that it goes to staff instead of looping.
 """
 
 import asyncio
@@ -53,7 +57,7 @@ def quiet_hours_release_at(
     last_guest_message_at: datetime | None = None,
     unsolicited: bool = False,
 ) -> datetime | None:
-    """Hold unsolicited messages between 22:00 and 07:00 local time until 07:00 (section 11).
+    """Hold unsolicited messages between 22:00 and 07:00 local time until 07:00.
 
     Goes out at once if band == 1 or if the guest wrote in the last 30 minutes.
     """
@@ -76,7 +80,7 @@ def quiet_hours_release_at(
 def _needs_pre_send_critic(
     case: Row | None, lane: str | None, checks: list[dict[str, Any]], brief: Brief
 ) -> bool:
-    """Run critic before sending only where a mistake is costly (section 19)."""
+    """Run critic before sending only where a mistake is costly."""
     if brief.sensitive or lane == "open":
         return True
     if failed(checks) or any(c.get("unparsed") for c in checks):
@@ -373,7 +377,7 @@ async def run_pipeline(
 
     checks.extend(await _repair_proof_checks(tx, case_id, brief))
 
-    # Section 8 step 11 & section 20: re-read cases.mode under a row lock right before sending.
+    # Re-read cases.mode under a row lock right before sending.
     # If a person took over while the turn was running, convert the reply to a suggestion!
     effective_mode = mode
     locked_case = case
@@ -478,7 +482,7 @@ async def run_pipeline(
             scheduled_for=scheduled_for,
         )
         message_id = int(msg["id"])
-        # For non-costly replies, score with the critic after sending and record to reply_log (section 19).
+        # For non-costly replies, score with the critic after sending and record to reply_log.
         if not pre_critic and services.llm.tiers_from(1):
             # A model scores it once the message is committed: the guest does not wait
             # for a mark, and the case row is not held locked during a model call.

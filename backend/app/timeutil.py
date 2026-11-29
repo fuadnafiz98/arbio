@@ -1,4 +1,4 @@
-"""UTC inside, local time at the edges (plan section 5).
+"""UTC inside, local time at the edges.
 
 Every stored and computed instant is UTC. Three kinds of value stay local because they
 are not instants: dates (arrival, departure, hold nights), wall-clock times (check-in,
@@ -60,7 +60,7 @@ def combine_local(day: date, clock: time, tz_name: str | None = None) -> datetim
 
 
 def format_utc(dt: datetime | None) -> str | None:
-    """ISO 8601 in UTC ending in ``Z`` (plan section 24.1)."""
+    """ISO 8601 in UTC ending in ``Z``."""
     if dt is None:
         return None
     u = dt.astimezone(UTC) if dt.tzinfo is not None else dt.replace(tzinfo=UTC)

@@ -6,6 +6,7 @@ from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import Range
+from sqlalchemy.exc import IntegrityError
 
 from app.db.models import (
     ACTIVE_ALLOCATION_STATUSES,
@@ -793,30 +794,36 @@ async def create_item(tx: Tx, data: dict[str, Any], *, now: datetime) -> Row:
             f"Inventory item '{name}' ({inv_type}) already exists for {data['scope_type']}:{data['scope_id']}"
         )
 
-    return await tx.insert(
-        inventory_items,
-        {
-            "scope_type": data["scope_type"],
-            "scope_id": data["scope_id"],
-            "inventory_type": inv_type,
-            "name": name,
-            "slug": slug,
-            "aliases": merged_aliases,
-            "category": category,
-            "quantity_total": total,
-            "quantity_available": available,
-            "status": status,
-            "location": data.get("location"),
-            "instructions": data.get("instructions"),
-            "delivery_mode": delivery_mode,
-            "requires_approval": req_approval,
-            "fee_eur": data.get("fee_eur"),
-            "notes": data.get("notes"),
-            "source": data.get("source") or "manual",
-            "created_at": now,
-            "updated_at": now,
-        },
-    )
+    try:
+        async with tx.conn.begin_nested():
+            return await tx.insert(
+                inventory_items,
+                {
+                    "scope_type": data["scope_type"],
+                    "scope_id": data["scope_id"],
+                    "inventory_type": inv_type,
+                    "name": name,
+                    "slug": slug,
+                    "aliases": merged_aliases,
+                    "category": category,
+                    "quantity_total": total,
+                    "quantity_available": available,
+                    "status": status,
+                    "location": data.get("location"),
+                    "instructions": data.get("instructions"),
+                    "delivery_mode": delivery_mode,
+                    "requires_approval": req_approval,
+                    "fee_eur": data.get("fee_eur"),
+                    "notes": data.get("notes"),
+                    "source": data.get("source") or "manual",
+                    "created_at": now,
+                    "updated_at": now,
+                },
+            )
+    except IntegrityError as exc:
+        raise InventoryError(
+            f"Inventory item '{name}' ({inv_type}) already exists for {data['scope_type']}:{data['scope_id']}"
+        ) from exc
 
 
 async def update_item(tx: Tx, item_id: int, patch: dict[str, Any], *, now: datetime) -> Row | None:
@@ -869,4 +876,10 @@ async def update_item(tx: Tx, item_id: int, patch: dict[str, Any], *, now: datet
         raise InventoryError("quantity_available must be between 0 and quantity_total")
     updates["quantity_total"] = total
     updates["quantity_available"] = avail
-    return await tx.set(inventory_items, item_id, **updates)
+    try:
+        async with tx.conn.begin_nested():
+            return await tx.set(inventory_items, item_id, **updates)
+    except IntegrityError as exc:
+        raise InventoryError(
+            "An inventory item with that scope, slug, and inventory_type already exists"
+        ) from exc

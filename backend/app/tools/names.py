@@ -1,4 +1,4 @@
-"""The closed list of agent tools (plan section 10). The registry must match it."""
+"""The closed list of agent tools. The registry must match it."""
 
 READ_TOOLS = (
     "get_stay",
@@ -49,7 +49,7 @@ CHANGE_TOOLS = (
     "pay_out",
     # Promises
     "make_promise",
-    # Playbook and rules (model cannot start, advance or switch a playbook; code does — section 10)
+    # Playbook and rules (model cannot start, advance or switch a playbook; code does)
     "propose_rule",
     "propose_playbook_change",
     "playbook_does_not_fit",

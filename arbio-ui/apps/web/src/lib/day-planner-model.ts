@@ -759,6 +759,11 @@ function buildReadinessSummary(params: {
   return "No same-day arrival"
 }
 
+/**
+ * Design note: the planner view is computed by this one function from the records
+ * passed in, with no fetching or component state, so its labels can be tested directly.
+ * The grid is only as fresh as the records the caller last loaded.
+ */
 export function buildDayPlannerModel(input: DayPlannerModelInput): DayPlannerModel {
   const units = Array.isArray(input?.units) ? input.units : []
   const reservations = Array.isArray(input?.reservations) ? input.reservations : []

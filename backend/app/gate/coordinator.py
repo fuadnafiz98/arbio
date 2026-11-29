@@ -1,4 +1,4 @@
-"""The coordinator for unit-nights (plan section 11).
+"""The coordinator for unit-nights.
 
 Before any tool call that claims unit-nights, it inserts a hold. A constraint violation
 means another case holds those nights; the coordinator then creates one joint choice

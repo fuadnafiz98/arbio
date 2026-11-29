@@ -1,4 +1,4 @@
-"""Metrics summary (plan sections 6 and 24.12). Role ``admin``.
+"""Metrics summary. Role ``admin``.
 
 Read from ClickHouse (``llm_calls``, ``reply_log``, ``task_runs_log``) when it answers.
 When ClickHouse is off or unreachable, the same numbers are computed from Postgres

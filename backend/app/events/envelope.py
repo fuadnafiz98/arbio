@@ -1,4 +1,4 @@
-"""The event envelope (plan section 7)."""
+"""The event envelope."""
 
 from datetime import datetime
 from typing import Any, Literal
@@ -69,7 +69,7 @@ class EventIn(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _map_webhook_kind(cls, data: Any) -> Any:
-        """Map dot-separated webhook names from section 25.5 to internal event kinds."""
+        """Map dot-separated webhook names to internal event kinds."""
         if not isinstance(data, dict):
             return data
         kind = data.get("kind")
@@ -95,7 +95,7 @@ class EventAccepted(BaseModel):
 
 
 def queue_for(ev: EventIn) -> Literal["live", "background"]:
-    """Live events vs background findings/learning (plan section 7)."""
+    """Live events vs background findings/learning."""
     if ev.queue is not None:
         return ev.queue
     if ev.kind == "finding" or ev.source in ("scheduler", "learning"):

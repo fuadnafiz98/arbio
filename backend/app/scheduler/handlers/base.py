@@ -1,4 +1,4 @@
-"""Shared plumbing for the scheduler's checks (plan section 21).
+"""Shared plumbing for the scheduler's checks.
 
 A check only writes ``findings`` (and, for the device check, ``reports``) and emits
 events; it never acts. Each finding has a unique ``dedupe_key``, so a re-run finds the

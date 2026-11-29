@@ -1,4 +1,4 @@
-"""S08 (the double booking) and S12 (the old promise), replayed (plan section 28)."""
+"""S08 (the double booking) and S12 (the old promise), replayed."""
 
 import pytest
 import sqlalchemy as sa

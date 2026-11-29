@@ -1,4 +1,4 @@
-"""Cases, sessions, faults and decisions; takeover and live assist (plan sections 20, 24.7).
+"""Cases, sessions, faults and decisions; takeover and live assist.
 
 Role ``admin``. The reads give a person everything about a case on one screen. The
 writes are how a person takes over a conversation: in ``person`` mode the assist panel
@@ -257,7 +257,7 @@ async def list_cases(
             }
         )
     far = datetime.max.replace(tzinfo=services.now().tzinfo)
-    # Section 7: ordered by band ASC, score DESC, older case first, then lower id.
+    # Ordered by band ASC, score DESC, older case first, then lower id.
     items.sort(key=lambda i: (i["rank_band"], -i["rank_score"], i["_created"] or far, i["id"]))
     for i in items:
         i.pop("_created")
@@ -1072,7 +1072,7 @@ async def run_proposed_action(
     services: Svc,
     claims: AdminClaims,
 ) -> dict[str, Any]:
-    """Run a proposed-action card through the gate as the caller (plan sections 20 & 24.7)."""
+    """Run a proposed-action card through the gate as the caller."""
     from app.gate import gate
     from app.tools.registry import ToolCtx, ToolError, registry
 

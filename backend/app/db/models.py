@@ -1,4 +1,4 @@
-"""Every Postgres table of the decision engine (plan section 5).
+"""Every Postgres table of the decision engine.
 
 Each table carries ``organisation_id`` and every query filters on it through
 ``app.db.session.Tx``. Pack records keep their resource ids as text keys; engine

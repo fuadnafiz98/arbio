@@ -85,7 +85,7 @@ async def run(services: Any, task: Any) -> dict[str, Any]:
                         "situation_type": "double_booking_move",
                     }
                     events += await emit_finding(tx, services, finding, refs)
-        # Also detect any live booking landing on an active hold (plan sections 11 & 21).
+        # Also detect any live booking landing on an active hold.
         active_holds = await tx.all(tx.select(holds, holds.c.status == "active"))
         for h in active_holds:
             rng = h["nights"]

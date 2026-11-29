@@ -1,4 +1,4 @@
-"""The startup sweep over the pack (plan sections 12, 18 and 21).
+"""The startup sweep over the pack.
 
 Every protected check runs once at the snapshot (Sat 28.11.2026 10:00) and finds the
 problems older than the first event. Running it twice adds nothing.
@@ -235,7 +235,7 @@ async def test_startup_sweep_finds_the_old_problems(app_client, monkeypatch):
         assert ticket["brief"]["gaps"] and ticket["brief"]["body"]
     assert all(f["event_id"] is None for f in gap_findings)
 
-    # No known code or password reached what the sweep wrote (section 28, credentials).
+    # No known code or password reached what the sweep wrote.
     from tests.test_pack_load import known_values
 
     values = known_values()

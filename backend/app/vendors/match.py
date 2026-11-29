@@ -1,4 +1,4 @@
-"""Which vendors may get a job, ranked (plan sections 11 and 18).
+"""Which vendors may get a job, ranked.
 
 Code filters and ranks; the model chooses and gives its reason. Hard filters: the
 vendor is ``active``, does the trade, covers the flat's city (and postcode, when the
@@ -7,6 +7,10 @@ ranking: free in regular hours in the window (strongest), only at the emergency 
 or only later (lower), time off and capacity, preferences, history in this flat or
 building, internal before outside when the skills fit, reliability, distance and
 language. A missing skill lowers the rank; it filters nothing.
+
+Design note: eligibility is decided by the hard filters in code, and the model only picks
+among the ranked candidates and gives its reason, so the choice can be explained to the
+person reviewing it. The ranking weights are hand-set, not learned from outcomes.
 """
 
 import math
@@ -118,7 +122,7 @@ def distance_km(a: tuple[float | None, float | None], b: tuple[float | None, flo
 
 
 async def vendor_problems(tx: Tx, vendor_id: int, trade: str, unit_id: str) -> list[str]:
-    """``[]`` when the vendor may get this job (section 11, vendor checks)."""
+    """``[]`` when the vendor may get this job (vendor checks)."""
     vendor = await tx.get(vendors, vendor_id)
     if vendor is None:
         return ["not_found"]
@@ -229,7 +233,7 @@ async def find_vendors(
     window_to: datetime,
     exclude_vendor_ids: list[int] | None = None,
 ) -> dict[str, Any]:
-    """Ranked candidates and coverage gaps, JSON-safe (plan section 18)."""
+    """Ranked candidates and coverage gaps, JSON-safe."""
     place = await place_of(tx, unit_id)
     if place is None:
         raise UnknownUnit(unit_id)

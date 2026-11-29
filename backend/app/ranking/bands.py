@@ -1,4 +1,4 @@
-"""Fixed ranking bands in code — cannot be learned away (plan section 7).
+"""Fixed ranking bands in code — cannot be learned away.
 
 Band 1: Stuck or unsafe (at the door, no usable flat tonight, danger, acute health)
 Band 2: About to be stuck (arrival within 24h with a known blocker)

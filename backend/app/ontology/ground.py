@@ -3,6 +3,10 @@
 Safety invariant: ONLY ``certified`` ontology rows drive Gate hard rules, Rule-lane
 snapshots/evaluation, or Tier-0 ticket cascades. ``draft`` and ``disputed`` rows never
 auto-act; ``disputed`` rows surface as warnings in the Layer-2 Assist Panel and Admin queue.
+
+Design note: a model can propose ontology rows quickly, but only rows a person certified
+drive rules or cascades, and disputed rows are shown to staff as warnings instead of
+acted on. The ontology is therefore only as complete as what has been certified so far.
 """
 
 from __future__ import annotations
@@ -222,7 +226,10 @@ async def resolve_predicates(
             if raw_val is None and path in unit:
                 raw_val = unit.get(path)
             if spec.get("nonzero_bool"):
-                out[slug] = bool(raw_val and float(raw_val) > 0)
+                try:
+                    out[slug] = bool(raw_val and float(raw_val) > 0)
+                except (TypeError, ValueError):
+                    out[slug] = False
             else:
                 out[slug] = _coerce_typed(raw_val, vtype)
         elif kind == "fact_store":

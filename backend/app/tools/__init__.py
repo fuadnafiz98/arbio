@@ -1,1 +1,1 @@
-"""Agent tools (plan section 10)."""
+"""Agent tools."""

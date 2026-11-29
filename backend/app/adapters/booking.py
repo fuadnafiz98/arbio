@@ -1,4 +1,4 @@
-"""Mock booking adapter over the pack's ``reservations`` table (plan section 10).
+"""Mock booking adapter over the pack's ``reservations`` table.
 
 The real one would call the PMS. Here a move changes the reservation's unit (and the
 ``unitResourceId`` in its raw record) and a cancellation changes its lifecycle state.

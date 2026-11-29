@@ -1,4 +1,4 @@
-"""Money tools (plan sections 10 and 11).
+"""Money tools.
 
 ``request_money_decision`` always creates a decision ticket. ``pay_out`` needs the id of
 a decided ticket and can pay at most what was granted. A threat of a bad review is

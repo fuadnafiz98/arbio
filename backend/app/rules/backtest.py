@@ -1,4 +1,9 @@
-"""Backtesting candidate rules against stored decision snapshots (plan section 15)."""
+"""Backtesting candidate rules against stored decision snapshots.
+
+Design note: a candidate rule is run against stored decision snapshots first, so it is
+compared with what was decided in past cases before it is activated. The result is only
+as broad as the stored history, so a rule for a rare situation gets little evidence.
+"""
 
 from typing import Any
 

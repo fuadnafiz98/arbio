@@ -2,7 +2,7 @@
 
 Real values live only in ``credentials.value_enc``. A handle is turned into its value
 only by ``reveal`` at the last step: the guest's door-code screen, a vendor's
-``how_to_get_in``, or outside this service when a message is delivered (section 25.4).
+``how_to_get_in``, or outside this service when a message is delivered.
 """
 
 from datetime import UTC, datetime
@@ -179,7 +179,7 @@ async def confirm_by_reading(
     by: str,
     services: Any = None,
 ) -> str:
-    """A value read on site settles a conflict: the matching rows win (section 12)."""
+    """A value read on site settles a conflict: the matching rows win."""
     fp = vault.fingerprint(reading)
     rows = await tx.all(tx.select(credentials, credentials.c.handle == handle))
     matching = [r for r in rows if r["fingerprint"] == fp]

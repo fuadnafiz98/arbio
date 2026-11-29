@@ -1,1 +1,1 @@
-"""The reply pipeline: brief, draft, code checks, critic, send (section 19)."""
+"""The reply pipeline: brief, draft, code checks, critic, send."""

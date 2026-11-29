@@ -1,4 +1,4 @@
-"""The brief a reply is written from (plan section 19).
+"""The brief a reply is written from.
 
 ``message_guest`` never sends the agent's raw text. It produces a brief: which needs to
 answer, the points to make with the facts behind them and their status, promises with
@@ -111,7 +111,7 @@ class Brief(BaseModel):
 
 
 class TurnReply:
-    """Staged reply accumulator across Phase A of a turn (plan section 8).
+    """Staged reply accumulator across Phase A of a turn.
 
     Multiple work items (open needs) and ``say`` rules add lines here; Phase B sends
     one reply through the reply pipeline.

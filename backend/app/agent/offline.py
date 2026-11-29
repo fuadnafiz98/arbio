@@ -1,4 +1,4 @@
-"""The offline policy: what the agent does when no model is configured (plan section 14).
+"""The offline policy: what the agent does when no model is configured.
 
 It is a deterministic stand-in for the model inside the same harness: it reads through
 read tools, changes things only through the gate, and answers the guest only through a

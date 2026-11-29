@@ -1,1 +1,1 @@
-"""HTTP clients written against the API in plan section 25."""
+"""HTTP clients for the ports."""

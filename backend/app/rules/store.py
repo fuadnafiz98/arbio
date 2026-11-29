@@ -1,4 +1,4 @@
-"""Playbook rule storage, ruleset sequence management, seeding, and shadow auto-activation (section 15)."""
+"""Playbook rule storage, ruleset sequence management, seeding, and shadow auto-activation."""
 
 import json
 from pathlib import Path

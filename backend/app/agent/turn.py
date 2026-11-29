@@ -1,4 +1,4 @@
-"""The two-phase agent harness (plan sections 8 and 15).
+"""The two-phase agent harness.
 
 Phase A works through each open work item (every open need in a case session, or the
 fault itself in a fault session):
@@ -14,6 +14,10 @@ fault itself in a fault session):
 Phase B sends ONE merged reply from the staged brief through the reply pipeline, which
 re-reads ``cases.mode`` under a row lock so a reply in progress is never sent after a
 takeover.
+
+Design note: the work is done first and the guest is told once at the end, so a message
+with several problems gets one merged reply built from what happened in the turn. The
+cost is latency: the reply waits until every work item has stopped or run out of budget.
 """
 
 import asyncio
@@ -54,7 +58,7 @@ log = logging.getLogger(__name__)
 
 @dataclass
 class Budget:
-    """One turn's limits (section 8): at most 12 changing calls, reads capped apart.
+    """One turn's limits: at most 12 changing calls, reads capped apart.
 
     The tool loop is bounded by model calls and wall-clock time. Every call re-sends the
     growing prompt, so a sum of input tokens only counts calls; ``tokens`` stays as a
@@ -136,7 +140,7 @@ def pick_tier(
     # A question the records answer needs a look-up, not deliberation: the small, fast tier.
     if need is not None and need["situation_type"] in FACT_ANSWERS and lane is not Lane.OPEN:
         tier = 1
-    # Plan section 14 says one tier higher for a band 1 case. We stop at tier 2: tier 3 is
+    # A band 1 case goes one tier higher. We stop at tier 2: tier 3 is
     # for health, legal, money and danger (returned above) or _tier_up feedback, so an
     # urgent but plain case (a guest locked out) is not slowed by the largest model.
     if case is not None and int(case.get("rank_band") or 3) == 1:
@@ -163,7 +167,7 @@ async def _load(services: Any, session_id: int) -> tuple[Row, Row | None, Row | 
 
 
 async def _resume_calls(ctx: ToolCtx, batch: list[Row]) -> list[dict[str, Any]]:
-    """A decided ticket resumes the call that waited for it, re-checking freshness first (section 11)."""
+    """A decided ticket resumes the call that waited for it, re-checking freshness first."""
     out = []
     for ev in batch:
         if ev["kind"] != "decision_result":
@@ -488,7 +492,7 @@ async def _evaluate_item_rules(
                 handled = True
                 break
             if verdict.status == "refused":
-                # Section 8: if the gate refuses its action, set rule aside and drop to constrained.
+                # If the gate refuses its action, set rule aside and drop to constrained.
                 last_lane = Lane.CONSTRAINED
                 handled = False
                 break
@@ -620,7 +624,7 @@ async def _hydrate_args(
 async def _flush_staged_reply(
     ctx: ToolCtx, reply: TurnReply, *, yield_to_guest: bool = False
 ) -> None:
-    """Phase B: send one merged reply from all work items through the reply pipeline (section 8).
+    """Phase B: send one merged reply from all work items through the reply pipeline.
 
     With ``yield_to_guest`` (a background-only turn) the pipeline checks again right before
     sending whether the guest wrote meanwhile; if so nothing is sent and the turn yields.
@@ -878,7 +882,7 @@ async def run_turn(
         ctx.lane = active_lane.value
         ctx.force_ask = active_lane is Lane.OPEN
 
-        # Log rule gap when constrained lane runs with no matching rule (section 8).
+        # Log rule gap when constrained lane runs with no matching rule.
         if active_lane is Lane.CONSTRAINED and unhandled_items:
             await sessions.append(
                 services,
@@ -910,9 +914,7 @@ async def run_turn(
                 and tier < 3
                 and await _tier_up(services, ctx.situation_type)
             ):
-                tier += (
-                    1  # feedback: the smaller model keeps getting this situation wrong (section 23)
-                )
+                tier += 1  # feedback: the smaller model keeps getting this situation wrong
             if not services.llm.tiers_from(tier) and not services.settings.offline_policy:
                 await sessions.append(
                     services,
@@ -1026,7 +1028,7 @@ async def run_turn(
         if mode == "agent" and case is not None and not turn_reply.has_content:
             await _stage_pending_inventory(ctx, batch, turn_reply, last_calls, last_results)
 
-        # Shadow rule evaluation (plan section 15): log agreement without acting.
+        # Shadow rule evaluation: log agreement without acting.
         if ctx.situation_type and current_step_id:
             staged_text = " ".join(p.text_en or "" for p in turn_reply.points).strip() or None
             async with services.db.tx() as tx:
@@ -1068,7 +1070,7 @@ async def run_turn(
         changed = await _changes(services, session_id) > changed_before
         await end_of_turn(ctx, budget, changed=changed, handover=asks_person)
         if services.llm.available(1):
-            # Older turns are summarised once they pass the budget (section 9).
+            # Older turns are summarised once they pass the budget.
             from app.agent.summarise import maybe_summarise
 
             await maybe_summarise(services, session_id)
