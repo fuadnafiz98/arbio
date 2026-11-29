@@ -273,8 +273,8 @@ async def rule_effects(
         if not pb_id:
             from app.playbooks import store as pb_store
 
-            found_pb = await pb_store.for_situation(tx, situation_type)
-            pb_id = found_pb["id"] if found_pb else situation_type
+            found_pb = await pb_store.active(tx, situation_type)
+            pb_id = found_pb[1].id if found_pb else situation_type
         step = need["step_id"] if need and "step_id" in need else None
         draft = await learn.propose_rule(
             tx,

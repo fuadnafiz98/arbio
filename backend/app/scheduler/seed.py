@@ -15,6 +15,7 @@ SEED = [
     ("queue_wait", "queue_wait", "interval", "1m"),
     ("vendor_coverage", "vendor_coverage", "cron", "0 8 * * *"),
     ("fault_impacts", "fault_impacts", "interval", "30m"),
+    ("weather_watch", "weather_watch", "interval", "3h"),
 ]
 
 

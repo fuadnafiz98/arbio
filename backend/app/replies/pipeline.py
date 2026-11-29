@@ -8,6 +8,8 @@ as ``needs_staff``. In ``assist`` mode (a person is in charge) it becomes a sugg
 reply on the assist panel and is never sent.
 """
 
+import asyncio
+import logging
 from datetime import datetime, time, timedelta
 from typing import Any
 
@@ -25,6 +27,8 @@ from app.replies.brief import Brief
 from app.replies.checks import blocking_failed, code_checks, failed
 from app.tickets.proof import jobs_for_need, repair_work_proven
 from app.timeutil import DEFAULT_TZ, combine_local, to_local, tz_for_unit
+
+log = logging.getLogger(__name__)
 
 AGENT_SENDER = "Arbio assistant (automated)"
 COSTLY_FLAGS = {"health", "legal", "money", "review_threat", "danger"}
@@ -203,6 +207,55 @@ def log_reply(
     )
 
 
+_scoring: set[asyncio.Task[None]] = set()
+
+
+def _score_later(services: Any, **kw: Any) -> None:
+    """Start the after-send critic as its own task; keep a reference until it is done."""
+    task = asyncio.get_running_loop().create_task(_score_sent(services, **kw))
+    _scoring.add(task)
+    task.add_done_callback(_scoring.discard)
+
+
+async def settle_scoring() -> None:
+    """Wait for after-send critic tasks still running (shutdown, and tests that read the mark)."""
+    while _scoring:
+        await asyncio.gather(*list(_scoring), return_exceptions=True)
+
+
+async def _score_sent(
+    services: Any,
+    *,
+    draft_id: int,
+    text: str,
+    brief: Brief,
+    checks: list[dict[str, Any]],
+    case_id: int | None,
+    session_id: int | None,
+    rewritten: bool,
+) -> None:
+    try:
+        verdict = await critic_mod.critique(
+            services, text, brief, checks, case_id=case_id, session_id=session_id
+        )
+        verdict = {**verdict, "rewritten": rewritten, "post_send": True}
+        async with services.db.tx() as tx:
+            await tx.set(reply_drafts, draft_id, critic=verdict)
+        log_reply(
+            services,
+            case_id=case_id,
+            draft_id=draft_id,
+            audience=brief.audience,
+            language=brief.language,
+            critic_score=verdict["score"],
+            checks=checks,
+            staff_edited=False,
+            sent_by="agent",
+        )
+    except Exception:  # a mark that fails must never surface in the turn that sent the reply
+        log.exception("After-send critic failed for reply draft %s", draft_id)
+
+
 async def run_pipeline(
     tx: Tx,
     services: Any,
@@ -342,6 +395,7 @@ async def run_pipeline(
     draft_id = int(row["id"])
     message_id: int | None = None
     assist_item_id: int | None = None
+    scored_later = False
 
     if status == "sent":
         assert conv is not None
@@ -364,7 +418,24 @@ async def run_pipeline(
         )
         message_id = int(msg["id"])
         # For non-costly replies, score with the critic after sending and record to reply_log (section 19).
-        if not pre_critic:
+        if not pre_critic and services.llm.tiers_from(1):
+            # A model scores it once the message is committed: the guest does not wait
+            # for a mark, and the case row is not held locked during a model call.
+            scored_later = True
+            verdict = {**verdict, "rewritten": rewritten, "post_send": "pending"}
+            tx.after_commit(
+                lambda: _score_later(
+                    services,
+                    draft_id=draft_id,
+                    text=draft.text,
+                    brief=brief,
+                    checks=checks,
+                    case_id=case_id,
+                    session_id=session_id,
+                    rewritten=rewritten,
+                )
+            )
+        elif not pre_critic:
             post_verdict = await critic_mod.critique(
                 services, draft.text, brief, checks, case_id=case_id, session_id=session_id
             )
@@ -412,7 +483,7 @@ async def run_pipeline(
             )
         )
 
-    if status != "suggested":
+    if status != "suggested" and not scored_later:
         log_reply(
             services,
             case_id=case_id,

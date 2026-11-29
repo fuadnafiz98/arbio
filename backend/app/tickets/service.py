@@ -247,6 +247,18 @@ async def transition(
         raise TicketError("bad_transition", f"Ticket is {ticket['status']}, cannot become {status}")
     row = await tx.set(tickets, ticket["id"], status=status, updated_at=services.now(), **fields)
     assert row is not None
+    if status == "blocked":
+        from app.ontology import ground as ontology_ground
+
+        await ontology_ground.run_cascades(
+            tx,
+            services,
+            from_key=f"ticket_status:{status}",
+            unit_id=row["unit_id"],
+            reservation_id=row["reservation_id"],
+            case_id=row["case_id"],
+            fault_id=row["fault_id"],
+        )
     tx.after_commit(lambda: publish(services, row, status))
     return row
 

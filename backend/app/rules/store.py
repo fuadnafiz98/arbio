@@ -7,7 +7,7 @@ from typing import Any
 from sqlalchemy import func
 from sqlalchemy.dialects.postgresql import insert
 
-from app.db.models import decisions, playbook_rules, ruleset_meta
+from app.db.models import decisions, ontology_predicates, playbook_rules, ruleset_meta
 from app.db.session import Row, Tx
 from app.events.stream import Audience
 from app.rules.backtest import backtest_rule
@@ -151,6 +151,12 @@ async def _playbook_step_ids(
     return [s.step_id(i) for i, s in enumerate(body.steps)], body.observations
 
 
+async def _ontology_predicate_slugs(tx: Tx, *, include_draft: bool = False) -> set[str]:
+    statuses = ("certified", "draft") if include_draft else ("certified",)
+    rows = await tx.all(tx.select(ontology_predicates, ontology_predicates.c.status.in_(statuses)))
+    return {str(r["slug"]) for r in rows}
+
+
 async def create_rule(
     tx: Tx,
     services: Any,
@@ -169,11 +175,13 @@ async def create_rule(
     existing_active = (
         [dict(r) for r in await list_rules(tx, playbook_id=pb_id, status="active")] if pb_id else []
     )
+    ont_slugs = await _ontology_predicate_slugs(tx, include_draft=(status == "draft"))
     parsed, errors = validate_rule(
         raw,
         playbook_steps=step_ids,
         active_rules=existing_active,
         extra_observations=extra_obs,
+        ontology_predicates=ont_slugs,
     )
     if parsed is None:
         raise RuleError(errors)
@@ -196,6 +204,7 @@ async def create_rule(
             "backtest": bt,
             "approved_by": approved_by,
             "active_from_seq": seq,
+            "ontology_predicate_id": parsed.ontology_predicate_id,
             "created_at": services.now() if services else func.now(),
         },
     )
@@ -235,16 +244,29 @@ async def set_status(
     if (cur, new_status) not in ALLOWED_MOVES:
         raise RuleError([f"cannot move rule {cur} -> {new_status}"], status=409)
 
-    if cur == "draft" and new_status == "shadow" and not endorsed_by_admin:
-        cases_n = await _evidence_case_count(tx, list(row["evidence"] or []))
-        if cases_n < MIN_CASES_FOR_SHADOW:
-            raise RuleError(
-                [
-                    f"rule needs at least {MIN_CASES_FOR_SHADOW} separate cases behind it "
-                    f"(has {cases_n}) or an admin's endorsement before leaving draft"
-                ],
-                status=409,
-            )
+    if cur == "draft" and new_status == "shadow":
+        ont_pred_id = row["ontology_predicate_id"]
+        if ont_pred_id is not None:
+            pred = await tx.get(ontology_predicates, ont_pred_id)
+            if pred is None or pred["status"] != "certified":
+                pred_label = pred["slug"] if pred else f"id={ont_pred_id}"
+                raise RuleError(
+                    [
+                        f"rule cannot move draft -> shadow until ontology predicate "
+                        f"{pred_label!r} is certified"
+                    ],
+                    status=409,
+                )
+        if not endorsed_by_admin:
+            cases_n = await _evidence_case_count(tx, list(row["evidence"] or []))
+            if cases_n < MIN_CASES_FOR_SHADOW:
+                raise RuleError(
+                    [
+                        f"rule needs at least {MIN_CASES_FOR_SHADOW} separate cases behind it "
+                        f"(has {cases_n}) or an admin's endorsement before leaving draft"
+                    ],
+                    status=409,
+                )
 
     if new_status == "active":
         # Re-check against currently active rules before activating.
@@ -258,6 +280,7 @@ async def set_status(
             if row["playbook_id"]
             else []
         )
+        ont_slugs = await _ontology_predicate_slugs(tx, include_draft=False)
         _, errors = validate_rule(
             {
                 "playbook_id": row["playbook_id"],
@@ -267,10 +290,12 @@ async def set_status(
                 "when": row["when"],
                 "then": row["then"],
                 "why": row["why"],
+                "ontology_predicate_id": row["ontology_predicate_id"],
             },
             playbook_steps=step_ids,
             active_rules=existing_active,
             extra_observations=extra_obs,
+            ontology_predicates=ont_slugs,
         )
         if errors:
             raise RuleError(errors, status=409)

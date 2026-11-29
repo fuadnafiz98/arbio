@@ -18,18 +18,40 @@ log = logging.getLogger(__name__)
 
 
 async def process_one(services: Any, *, queue: str | None = None) -> bool:
+    async with services.db.activity():
+        batch = []
+        try:
+            async with services.db.tx() as tx:
+                ev = await claim_next(tx, services.now(), queue=queue)
+                if ev is None:
+                    return False
+                burst = await claim_burst(tx, ev)
+                batch = [ev, *burst]
+            await _run_batch(services, batch)
+        except asyncio.CancelledError:
+            if batch:
+                async with services.db.tx() as tx:
+                    await tx.execute(
+                        tx.update(
+                            events,
+                            events.c.id.in_([row["id"] for row in batch]),
+                            events.c.status == "processing",
+                        ).values(status="queued", error=None, processed_at=None)
+                    )
+                services.wake.set()
+            raise
+    return True
+
+
+async def _run_batch(services: Any, batch: list[Any]) -> None:
     from app.agent.session import SessionBusy
     from app.agent.turn import run_turn
     from app.routing.pipeline import route
 
-    async with services.db.tx() as tx:
-        ev = await claim_next(tx, services.now(), queue=queue)
-        if ev is None:
-            return False
-        burst = await claim_burst(tx, ev)
-    batch = [ev] + [b for b in burst if b["id"] != ev["id"]]
+    ev = batch[0]
     status, error = "done", None
     session_ids = []
+    failures: list[str] = []
     try:
         routed = await route(services, batch)
         session_ids = [target.session_id for target in routed.targets]
@@ -43,9 +65,19 @@ async def process_one(services: Any, *, queue: str | None = None) -> bool:
                     note=target.note,
                     observations=target.observations,
                     confidence=target.confidence,
+                    need_ids=target.need_ids,
                 )
             except SessionBusy:
                 status = "queued"  # another worker holds the session; try again later
+            except Exception as exc:
+                # One session's failure must not cost the other sessions their turn.
+                log.exception("Event %s failed for session %s", ev["id"], target.session_id)
+                failures.append(
+                    f"session {target.session_id}: {type(exc).__name__}: {exc}\n"
+                    f"{traceback.format_exc()[-1500:]}"
+                )
+        if failures and status != "queued":
+            status, error = "failed", "\n".join(failures)
         if not routed.targets and routed.unlinked:
             status = "unlinked"
     except Exception as exc:  # one bad event must not stop the queue
@@ -86,7 +118,6 @@ async def process_one(services: Any, *, queue: str | None = None) -> bool:
             or ev["refs"].get("reservation_id"),
             status=status,
         )
-    return True
 
 
 async def drain(services: Any, max_events: int = 2000, *, queue: str | None = None) -> int:
@@ -105,7 +136,8 @@ async def drain(services: Any, max_events: int = 2000, *, queue: str | None = No
                 n += 1
             else:
                 break
-    await dispatch_pending(services)
+    async with services.db.activity():
+        await dispatch_pending(services)
     return n
 
 
@@ -139,9 +171,10 @@ async def run_forever(services: Any, interval: float = 1.0) -> None:
         while True:
             try:
                 services.wake.clear()
-                if not services.clock.simulated:
-                    await tick(services)
-                await dispatch_pending(services)
+                async with services.db.activity():
+                    if not services.clock.simulated:
+                        await tick(services)
+                    await dispatch_pending(services)
                 await services.analytics.flush()
             except asyncio.CancelledError:
                 raise

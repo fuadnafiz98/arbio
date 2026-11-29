@@ -19,6 +19,7 @@ from app.health import (
     oldest_event_wait,
     queue_depth,
 )
+from app.ontology.mcp import mcp_router
 from app.settings import Settings
 from app.tracing import langfuse_client, trace_operation
 
@@ -61,21 +62,29 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             app.state.http = client
             app.state.services = services
             app.state.calls = Calls(services)
-            with langfuse_client(settings) as tracer:
-                app.state.langfuse = tracer
-                services.langfuse = tracer
-                await _restore_clock(services)
-                if settings.run_background:
-                    from app.events.worker import run_forever
+            try:
+                with langfuse_client(settings) as tracer:
+                    app.state.langfuse = tracer
+                    services.langfuse = tracer
+                    await _restore_clock(services)
+                    if settings.run_background:
+                        from app.events.worker import run_forever
 
-                    await services.analytics.ensure_tables()
-                    background = asyncio.create_task(run_forever(services))
-                yield
-                if background:
-                    background.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await background
-                await services.analytics.flush()
+                        await services.analytics.ensure_tables()
+                        background = asyncio.create_task(run_forever(services))
+                    try:
+                        yield
+                    finally:
+                        if background:
+                            background.cancel()
+                            with contextlib.suppress(asyncio.CancelledError):
+                                await background
+                        from app.replies.pipeline import settle_scoring
+
+                        await settle_scoring()  # after-send critic marks still being written
+                        await services.analytics.flush()
+            finally:
+                await services.db.close_activity()
     finally:
         await engine.dispose()
 
@@ -153,3 +162,4 @@ async def health(request: Request, response: Response) -> Health:
 
 
 app.include_router(api_router, prefix="/api/v1")
+app.include_router(mcp_router)

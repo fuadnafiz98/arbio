@@ -711,6 +711,7 @@ async def list_consents(
 class ConsentAnswer(BaseModel):
     answer: Literal["yes", "no", "call_me"]
     option_id: str | None = None
+    approved_quantity: int | None = Field(default=None, ge=1, le=20)
     note: str | None = Field(default=None, max_length=2000)
 
 

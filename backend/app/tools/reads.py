@@ -22,6 +22,7 @@ from app.db.models import (
 from app.db.session import Tx
 from app.facts import store as fact_store
 from app.retrieval import precedents as precedent_store
+from app.retrieval.context_pack import stay_view
 from app.retrieval.resolve import resolve_unit
 from app.retrieval.search import search
 from app.tools.registry import ToolCtx, ToolError, registry
@@ -70,34 +71,9 @@ async def get_stay(ctx: ToolCtx, tx: Tx, args: GetStay) -> dict[str, Any]:
     r = await tx.get(reservations, rid)
     if not r:
         raise ToolError("Unknown reservation")
-    unit = await tx.get(units, r["unit_id"])
-    out = {
-        "reservation_id": rid,
-        "guest_first_name": r["guest_first_name"],
-        "unit_id": r["unit_id"],
-        "unit_name": unit["name"] if unit else None,
-        "arrival": _iso(r["arrival_date"]),
-        "departure": _iso(r["departure_date"]),
-        "check_in_time": r["check_in_time"],
-        "check_out_time": r["check_out_time"],
-        "lifecycle_state": r["lifecycle_state"],
-        "payment_state": r["payment_state"],
-        "identity_verified_at_booking": r["identity_verified"],
-        "guests": r["num_guests"],
-        "language": r["language"],
-        "channel": r["channel"],
-        "total_price": float(r["total_price"]) if r["total_price"] is not None else None,
-        "nightly_rate": (r["raw"].get("pricing") or {}).get("nightlyRate"),
-        "nights": (r["departure_date"] - r["arrival_date"]).days,
-        "estimated_arrival": ((r["raw"].get("guest") or {}).get("trip") or {}).get(
-            "estimatedArrivalTime"
-        ),
-        "guest_notes": (r["raw"].get("operationalData") or {}).get("guestNotes"),
-    }
+    out = await stay_view(tx, r)
     if ctx.fault and not ctx.case:
         out.pop("total_price", None)
-    v = await fact_store.get_fact(tx, rid, "guest_verified")
-    out["verified_now"] = bool(v and v["value"] == "passed")
     return out
 
 

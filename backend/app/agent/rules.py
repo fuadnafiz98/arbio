@@ -249,6 +249,75 @@ async def _reoffer_declined_ticket(tx: Tx, ctx: ToolCtx, ticket_id: int) -> bool
     return True
 
 
+async def _expire_inventory_approvals(tx: Tx, ctx: ToolCtx) -> int:
+    """Expire unanswered owner_consent inventory requests at decide_by and escalate to PM."""
+    from app.inventory import service as inv_service
+    from app.tickets import service as ticket_service
+    from app.vendors import store as vendor_store
+
+    where = [
+        tickets.c.type == "decision",
+        tickets.c.kind == "owner_consent",
+        tickets.c.status == "open",
+        tickets.c.decide_by.isnot(None),
+        tickets.c.decide_by <= ctx.now(),
+    ]
+    if ctx.case:
+        where.append(tickets.c.case_ids.any(ctx.case["id"]))
+    n = 0
+    for t in await tx.all(tx.select(tickets, *where)):
+        dec = t["decision"] or {}
+        if not dec.get("inventory_item_id"):
+            continue
+        await inv_service.release_for_decision(
+            tx,
+            t["id"],
+            new_status="expired",
+            reason="owner approval timed out",
+            now=ctx.now(),
+        )
+        t = await ticket_service.transition(
+            tx,
+            ctx.services,
+            t,
+            "expired",
+            by="engine",
+            result={"answer": "expired", "reason": "No response from property owner by deadline"},
+        )
+        await tx.execute(
+            tx.update(
+                pending_calls,
+                pending_calls.c.ref_id == t["id"],
+                pending_calls.c.resolved_at.is_(None),
+            ).values(
+                resolved_at=ctx.now(),
+                outcome={"answer": "expired", "reason": "owner approval timed out"},
+            )
+        )
+        team = (
+            await vendor_store.pm_team_for_unit(tx, ctx.services, t["unit_id"])
+            if t["unit_id"]
+            else "property_management_de"
+        )
+        await ticket_service.create(
+            tx,
+            ctx.services,
+            type="handover",
+            title=f"Follow up on extra {dec.get('inventory_item_name') or 'item'} (owner did not reply)",
+            brief={"body": t["title"], "expired_decision_ticket_id": t["id"]},
+            owner_type="team",
+            owner_ref=team,
+            case_id=t["case_id"],
+            need_id=t["need_id"],
+            unit_id=t["unit_id"],
+            reservation_id=t["reservation_id"],
+            goal_key=f"inventory:timeout:{t['id']}",
+        )
+        await ticket_service.notify_sessions(tx, ctx.services, t, "expired", by="engine")
+        n += 1
+    return n
+
+
 async def apply_without_model(
     ctx: ToolCtx, batch: list[Row], resumed: list[dict[str, Any]]
 ) -> bool:
@@ -257,10 +326,19 @@ async def apply_without_model(
     text = "\n".join(e["text"] or "" for e in batch)
     if len(batch) == 1 and await _report_completed_job(ctx, batch[0]):
         return True
+    if "checkout" in kinds and ctx.case and ctx.case["reservation_id"]:
+        from app.inventory import service as inv_service
+
+        async with services.db.tx() as tx:
+            await inv_service.return_stay_reusables(
+                tx, ctx.case["reservation_id"], now=services.now()
+            )
     if "timer" in kinds:
         async with services.db.tx() as tx:
             if await _expire_offers(tx, ctx):
                 return True  # the expiry is a ticket update; the next turn re-plans
+            if await _expire_inventory_approvals(tx, ctx):
+                return False  # let this turn inform the guest right away
     if kinds <= {"ticket_update"} and not resumed:
         handled_all = True
         saw_decline = False
@@ -352,6 +430,9 @@ async def apply_without_model(
                 "email",
                 "phone_call",
                 "technician_note",
+                # A fault opened from outside news has no guest of its own: each
+                # affected stay hears the estimate through its own case.
+                "outside_world",
             }:
                 await _tell_affected(tx, ctx, batch)
                 if f["family"] == "heating" and kinds & {"ticket_update"}:
@@ -626,6 +707,15 @@ async def _proofs(tx: Tx, ctx: ToolCtx, need: Row) -> set[str]:
         f = await tx.get(faults, need["fault_id"])
         if f and f["status"] == "closed":
             seen.add("staff_note")
+    if need["situation_type"] == "inventory_request":
+        from app.db.models import inventory_allocations
+
+        if await tx.count(
+            inventory_allocations,
+            inventory_allocations.c.need_id == need["id"],
+            inventory_allocations.c.status.in_(("fulfilled", "returned")),
+        ):
+            seen.add("staff_note")
     return seen
 
 
@@ -742,9 +832,16 @@ async def _ask_after_repair(tx: Tx, ctx: ToolCtx, need: Row) -> None:
     )
 
 
-async def end_of_turn(ctx: ToolCtx, budget: Any, *, changed: bool) -> None:
+async def end_of_turn(
+    ctx: ToolCtx, budget: Any, *, changed: bool, handover: str | None = None
+) -> None:
+    """Close what is proven, reply if a reply is owed, and hand over when the turn must.
+
+    ``handover`` names a reason the turn already knows (the guest asked for a person).
+    """
     services = ctx.services
     now = ctx.now()
+    handover_reason: str | None = None
     async with services.db.tx() as tx:
         if ctx.case:
             case = await tx.get(cases, ctx.case["id"])
@@ -821,15 +918,17 @@ async def end_of_turn(ctx: ToolCtx, budget: Any, *, changed: bool) -> None:
                 else:
                     stuck = s["stuck_count"]
                 await tx.set(agent_sessions, ctx.session_id, stuck_count=stuck)
-                if case["mode"] == "agent" and (stuck >= 3 or budget.exceeded):
-                    case = await hand_over(
-                        tx,
-                        services,
-                        case,
-                        "stuck: three turns without progress"
-                        if stuck >= 3
-                        else "turn budget spent",
+                # A scheduler check that ran long leaves the case with the agent unless
+                # the guest is waiting: nobody asked for it, so nobody is let down.
+                over_budget = budget.exceeded and (
+                    waited or not getattr(budget, "background", False)
+                )
+                if case["mode"] == "agent" and (stuck >= 3 or over_budget):
+                    handover_reason = (
+                        "stuck: three turns without progress" if stuck >= 3 else "turn budget spent"
                     )
+                if handover and case["mode"] == "agent" and handover_reason is None:
+                    handover_reason = handover
                 await _schedule_update(tx, ctx, case)
         if ctx.fault:
             await _close_fault_on_proof(tx, ctx)
@@ -854,12 +953,19 @@ async def end_of_turn(ctx: ToolCtx, budget: Any, *, changed: bool) -> None:
             },
         )
     # A guest who is owed a reply gets one, through the pipeline (section 8, step 7).
+    # It goes out before the case changes hands: once a person leads, the agent only
+    # suggests, and the guest would hear nothing until that person writes.
     if (
         ctx.case
         and ctx.mode == "agent"
         and (services.settings.offline_policy or services.llm.tiers_from(1))
     ):
-        await _owed_reply(ctx)
+        await _owed_reply(ctx, handing_over=handover_reason is not None)
+    if handover_reason and ctx.case:
+        async with services.db.tx() as tx:
+            case = await tx.get(cases, ctx.case["id"])
+            if case and case["mode"] == "agent":
+                await hand_over(tx, services, case, handover_reason)
 
 
 async def _maybe_end_unmet(tx: Tx, ctx: ToolCtx, case: Row, need: Row) -> None:
@@ -962,7 +1068,7 @@ async def _close_fault_on_proof(tx: Tx, ctx: ToolCtx) -> None:
         await fault_service.close(tx, ctx.services, f["id"], by="agent", proof="staff_note")
 
 
-async def _owed_reply(ctx: ToolCtx) -> None:
+async def _owed_reply(ctx: ToolCtx, *, handing_over: bool = False) -> None:
     from app.replies.brief import Brief, Point
     from app.tools.guest import send_brief
 
@@ -974,7 +1080,11 @@ async def _owed_reply(ctx: ToolCtx) -> None:
         owed = case["last_guest_message_at"] and (
             case["last_reply_at"] is None or case["last_reply_at"] < case["last_guest_message_at"]
         )
-        if not owed or ctx.turn_messages or ctx.intake_acknowledged:
+        if not owed or ctx.turn_messages:
+            return
+        # A receipt already went out for this message; it only needs a follow-up when
+        # the case now goes to a person, so the guest knows who has it and until when.
+        if ctx.intake_acknowledged and not handing_over:
             return
         sent_since = await tx.count(
             messages,
@@ -989,22 +1099,23 @@ async def _owed_reply(ctx: ToolCtx) -> None:
         nxt = ctx.now() + timedelta(
             minutes=case_service.update_every(services, case["priority"]) or 60
         )
+        points = [
+            Point(key="ack", text_en="Thank you for your message."),
+            Point(
+                key="handover",
+                params={"team": "guest team"},
+                text_en="A colleague from our guest team is looking at it.",
+            ),
+            Point(
+                key="next_update",
+                params={"at": nxt.isoformat()},
+                text_en=f"We will update you by {nxt.astimezone(BERLIN):%H:%M} at the latest.",
+            ),
+        ]
         brief = Brief(
             kind="ack",
             reservation_id=case["reservation_id"],
-            points=[
-                Point(key="ack", text_en="Thank you for your message."),
-                Point(
-                    key="handover",
-                    params={"team": "guest team"},
-                    text_en="A colleague from our guest team is looking at it.",
-                ),
-                Point(
-                    key="next_update",
-                    params={"at": nxt.isoformat()},
-                    text_en=f"We will update you by {nxt.astimezone(BERLIN):%H:%M} at the latest.",
-                ),
-            ],
+            points=points[1:] if ctx.intake_acknowledged else points,
             next_update_at=nxt,
         )
         await send_brief(

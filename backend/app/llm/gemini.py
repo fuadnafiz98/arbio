@@ -1,11 +1,18 @@
 """Gemini through the google-genai SDK: function calling, structured output, images."""
 
+import asyncio
 import json
+import logging
 from typing import Any
 
 from pydantic import BaseModel
 
 from app.llm.types import ModelOutput, Prompt, ToolCall, Turn
+
+log = logging.getLogger(__name__)
+
+# Models that refused a thinking level once; later calls leave the level to the model.
+_NO_THINKING_LEVEL: set[str] = set()
 
 
 def model_turn(out: ModelOutput) -> Turn:
@@ -80,31 +87,52 @@ async def generate(
     *,
     force_tool: bool = False,
     seed: int = 42,
+    thinking_level: str | None = None,
+    max_seconds: float | None = None,
 ) -> ModelOutput:
     from google import genai
-    from google.genai import types
+    from google.genai import errors, types
 
     tool_config = (
         types.ToolConfig(function_calling_config=types.FunctionCallingConfig(mode="ANY"))
         if tools and force_tool
         else None
     )
-    config = types.GenerateContentConfig(
-        system_instruction=prompt.system,
-        temperature=0.0,
-        seed=seed,
-        tools=_declarations(tools) if tools else None,
-        tool_config=tool_config,
-        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True)
-        if tools
-        else None,
-        response_mime_type="application/json" if schema else None,
-        response_json_schema=schema.model_json_schema() if schema else None,
-    )
-    async with genai.Client(api_key=api_key).aio as client:
-        response = await client.models.generate_content(
-            model=model, contents=_contents(prompt), config=config
+
+    def config(level: str | None) -> Any:
+        return types.GenerateContentConfig(
+            system_instruction=prompt.system,
+            temperature=0.0,
+            seed=seed,
+            tools=_declarations(tools) if tools else None,
+            tool_config=tool_config,
+            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True)
+            if tools
+            else None,
+            response_mime_type="application/json" if schema else None,
+            response_json_schema=schema.model_json_schema() if schema else None,
+            thinking_config=types.ThinkingConfig(thinking_level=level.upper()) if level else None,
         )
+
+    level = None if model in _NO_THINKING_LEVEL else thinking_level
+    contents = _contents(prompt)
+    async with genai.Client(api_key=api_key).aio as client:
+
+        async def call(lvl: str | None) -> Any:
+            async with asyncio.timeout(max_seconds):  # None waits without a limit
+                return await client.models.generate_content(
+                    model=model, contents=contents, config=config(lvl)
+                )
+
+        try:
+            response = await call(level)
+        except errors.ClientError as exc:
+            # Not every model knows every level; answer at the model's own default instead.
+            if not level or "thinking level" not in str(exc).lower():
+                raise
+            log.warning("%s does not support thinking level %s; using its default", model, level)
+            _NO_THINKING_LEVEL.add(model)
+            response = await call(None)
     calls: list[ToolCall] = []
     texts: list[str] = []
     for cand in (response.candidates or [])[:1]:
@@ -130,7 +158,10 @@ async def generate(
         model=model,
         tier=tier,
         tokens_in=(usage.prompt_token_count or 0) if usage else 0,
-        tokens_out=(usage.candidates_token_count or 0) if usage else 0,
+        # Thinking tokens are generated and billed like visible ones; count both.
+        tokens_out=((usage.candidates_token_count or 0) + (usage.thoughts_token_count or 0))
+        if usage
+        else 0,
         raw=response.model_dump(mode="json", exclude_none=True),
         data=data,
     )

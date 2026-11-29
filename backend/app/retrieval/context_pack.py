@@ -7,13 +7,14 @@ precedents, and who is on shift now. Every item carries its source and date.
 
 from typing import Any
 
-from app.db.models import faults, needs, pending_calls, promises, units
+from app.db.models import faults, needs, pending_calls, promises, reservations, units
 from app.db.session import Row, Tx
-from app.facts.store import facts_for
+from app.facts.store import facts_for, get_fact
 from app.retrieval.precedents import top as top_precedents
 from app.retrieval.resolve import resolve_unit
 from app.retrieval.search import search
 from app.tickets.service import open_tickets_for
+from app.timeutil import to_local
 
 
 def _iso(v: Any) -> Any:
@@ -77,6 +78,41 @@ async def case_state(tx: Tx, case: Row | None, fault: Row | None = None) -> dict
     return out
 
 
+async def stay_view(tx: Tx, rsv: Row) -> dict[str, Any]:
+    """The stay as the agent reads it: who, when, which flat, paid and verified or not.
+
+    One shape for the context pack and the ``get_stay`` tool, so the facts a turn starts
+    with are the ones a read would return.
+    """
+    unit = await tx.get(units, rsv["unit_id"]) if rsv["unit_id"] else None
+    raw = rsv["raw"] or {}
+    verified = await get_fact(tx, rsv["resource_id"], "guest_verified")
+    return {
+        "reservation_id": rsv["resource_id"],
+        "guest_first_name": rsv["guest_first_name"],
+        "unit_id": rsv["unit_id"],
+        "unit_name": unit["name"] if unit else None,
+        "arrival": _iso(rsv["arrival_date"]),
+        "departure": _iso(rsv["departure_date"]),
+        "check_in_time": rsv["check_in_time"],
+        "check_out_time": rsv["check_out_time"],
+        "lifecycle_state": rsv["lifecycle_state"],
+        "payment_state": rsv["payment_state"],
+        "identity_verified_at_booking": rsv["identity_verified"],
+        "guests": rsv["num_guests"],
+        "language": rsv["language"],
+        "channel": rsv["channel"],
+        "total_price": float(rsv["total_price"]) if rsv["total_price"] is not None else None,
+        "nightly_rate": (raw.get("pricing") or {}).get("nightlyRate"),
+        "nights": (rsv["departure_date"] - rsv["arrival_date"]).days,
+        "estimated_arrival": ((raw.get("guest") or {}).get("trip") or {}).get(
+            "estimatedArrivalTime"
+        ),
+        "guest_notes": (raw.get("operationalData") or {}).get("guestNotes"),
+        "verified_now": bool(verified and verified["value"] == "passed"),
+    }
+
+
 async def fault_lines(tx: Tx, unit_id: str | None) -> list[dict[str, Any]]:
     if not unit_id:
         return []
@@ -117,7 +153,16 @@ async def build(
         if case
         else (fault["scope_id"] if fault and fault["scope"] == "unit" else None)
     )
-    pack: dict[str, Any] = {"state": await case_state(tx, case, fault)}
+    pack: dict[str, Any] = {
+        "now": to_local(services.now()).strftime("%A %Y-%m-%d %H:%M"),
+        "state": await case_state(tx, case, fault),
+    }
+    if case and case["reservation_id"]:
+        # What guests ask about most (dates, times, payment, verification) is in the pack,
+        # so a turn can answer without first reading the stay through a tool.
+        rsv = await tx.get(reservations, case["reservation_id"])
+        if rsv is not None:
+            pack["stay"] = await stay_view(tx, rsv)
     if unit_id:
         pack["unit"] = await resolve_unit(tx, unit_id)
         subjects = [unit_id]
@@ -126,6 +171,22 @@ async def build(
         pack["facts"] = [
             {k: f[k] for k in ("id", "subject", "attribute", "value", "status")}
             for f in await facts_for(tx, subjects)
+        ]
+        from app.inventory import service as inv_service
+
+        inv_rows = await inv_service.list_inventory(tx, unit_id=unit_id)
+        pack["inventory"] = [
+            {
+                "id": it["id"],
+                "name": it["name"],
+                "inventory_type": it["inventory_type"],
+                "status": it["status"],
+                "quantity_available": it["quantity_available"],
+                "location": it["location"],
+                "delivery_mode": it["delivery_mode"],
+                "requires_approval": it["requires_approval"],
+            }
+            for it in inv_rows
         ]
     pack["faults"] = await fault_lines(tx, unit_id)
     if query:

@@ -43,6 +43,7 @@ ORDER = [
     "planned_change",
     "double_booking_move",
     "late_checkout_early_checkin",
+    "inventory_request",
     "guest_question",
     "compensation_request",
     "default_unknown",
@@ -60,6 +61,69 @@ ITEM_NAMES = {
 
 def call(_tool: str, /, **args: Any) -> ToolCall:
     return ToolCall(name=_tool, args={k: v for k, v in args.items() if v is not None})
+
+
+_WORD_NUMS = {"two": 2, "three": 3, "four": 4, "five": 5, "zwei": 2, "drei": 3, "vier": 4}
+_NON_QTY_NOUNS = {
+    "am",
+    "pm",
+    "uhr",
+    "eur",
+    "euro",
+    "euros",
+    "hour",
+    "hours",
+    "minute",
+    "minutes",
+    "day",
+    "days",
+    "night",
+    "nights",
+    "guest",
+    "guests",
+    "person",
+    "people",
+    "floor",
+    "bedroom",
+    "room",
+    "apartment",
+    "flat",
+    "december",
+    "november",
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+}
+
+
+def _extra_label(name: str) -> str:
+    clean = (name or "item").strip()
+    return clean.lower() if clean.lower().startswith("extra ") else f"extra {clean}"
+
+
+def _requested_quantity(text: str) -> int:
+    low = (text or "").lower()
+    for m in re.finditer(
+        r"(?<!:)\b(\d{1,2})\s+(?:extra\s+|more\s+|additional\s+|spare\s+)?([a-zäöüß]{2,})\b",
+        low,
+    ):
+        if m.group(2) not in _NON_QTY_NOUNS and not low[m.end(1) : m.end(1) + 1] == ":":
+            return max(1, min(20, int(m.group(1))))
+    for word, num in _WORD_NUMS.items():
+        m = re.search(
+            rf"\b{word}\s+(?:extra\s+|more\s+|additional\s+|spare\s+)?([a-zäöüß]{{2,}})\b",
+            low,
+        )
+        if m and m.group(1) not in _NON_QTY_NOUNS:
+            return num
+    return 1
 
 
 # The policy's own sentences in German. A sentence with no entry stays English, which the
@@ -414,6 +478,61 @@ class OfflinePolicy:
                 self.say("ack", "Understood, we will not enter the flat.")
                 self.news = True
 
+        # Resumed extra-inventory approval from the property owner.
+        for r in self.resumed_of("request_extra_inventory"):
+            tid = r.get("decision_ticket_id")
+            dec_ticket = await self.db(lambda tx, t=tid: tx.get(tickets, t)) if tid else None
+            dec_meta = (dec_ticket["decision"] or {}) if dec_ticket else {}
+            item_name = r.get("item_name") or dec_meta.get("inventory_item_name") or "item"
+            label = _extra_label(item_name)
+            need_id = dec_ticket["need_id"] if dec_ticket else None
+            if r.get("status") == "done":
+                mode = r.get("delivery_mode") or "staff_delivery"
+                if mode == "self_pickup":
+                    loc = r.get("location")
+                    self.say(
+                        "inventory_approved_pickup",
+                        f"Good news: the property owner approved your request for {label}."
+                        + (f" You can find it at {loc}." if loc else ""),
+                        need_id,
+                        item=label,
+                        location=loc,
+                    )
+                    if r.get("instructions"):
+                        self.say("tip", r["instructions"], need_id, text=r["instructions"])
+                else:
+                    self.say(
+                        "inventory_approved_delivery",
+                        f"Good news: the property owner approved your request for {label}, and we are arranging delivery to your apartment.",
+                        need_id,
+                        item=label,
+                    )
+                if r.get("fee_eur"):
+                    fee_txt = f"There is a fee of {float(r['fee_eur']):.0f} EUR for this item."
+                    self.say("tip", fee_txt, need_id, text=fee_txt)
+                self.news = True
+            elif r.get("status") == "refused":
+                note = ((dec_ticket["result"] or {}).get("note") if dec_ticket else None) or None
+                self.say(
+                    "inventory_declined",
+                    f"Unfortunately, the property owner could not approve {label}"
+                    + (f" ({note})." if note else " at this time."),
+                    need_id,
+                    item=label,
+                    reason=note,
+                )
+                self.news = True
+            elif r.get("status") == "stale":
+                reason = r.get("reason") or "no longer available"
+                self.say(
+                    "inventory_unavailable",
+                    f"Unfortunately, {item_name} is currently not available ({reason}).",
+                    need_id,
+                    item=item_name,
+                    reason=reason,
+                )
+                self.news = True
+
         if "person_leads" in (case["flags"] or []) and case["mode"] == "agent" and owed:
             self.expect(self.now + timedelta(minutes=30))
 
@@ -733,6 +852,178 @@ class OfflinePolicy:
                     text="Please verify on your Arbio page to see the new code.",
                 )
                 self.news = True
+
+    async def h_weather_prep(self, need: Row) -> Gen:
+        """The weather check found a cold night, snow, ice, a storm or heat before arrival.
+
+        Decide per flat: warm it with its thermostat, ask the team to check it, send one
+        practical tip, or do nothing. Closes the need once decided.
+        """
+        if need["step"]:
+            return
+        res = yield [call("get_weather"), call("get_climate")]
+        w = res[0] if res and isinstance(res[0], dict) else {}
+        c = res[1] if res and len(res) > 1 and isinstance(res[1], dict) else {}
+        signals = set(w.get("signals") or [])
+        rid = self.ctx.case["reservation_id"]
+        arrival = datetime.fromisoformat(w["arrival_at"]) if w.get("arrival_at") else None
+        low = w.get("min_c")
+        low_txt = f"{low:.0f} °C".replace("-", "−") if low is not None else "cold"
+        city = w.get("city") or "the city"
+        # Another guest still in the flat: plan from their check-out, never before.
+        free_from = datetime.fromisoformat(c["flat_free_from"]) if c.get("flat_free_from") else None
+        devices = [d for d in c.get("devices") or [] if d.get("status") == "online"]
+        acted = False
+        notes: list[str] = []
+
+        def tip(sentence: str) -> None:
+            self.say("tip", sentence, need["id"], text=sentence)
+
+        def day_of(test) -> str:
+            """The weekday the forecast shows it, not just the arrival day."""
+            for d in w.get("days") or []:
+                if test(d):
+                    return f"{datetime.fromisoformat(d['date']):%A}"
+            return f"{local(arrival):%A}" if arrival else "your arrival day"
+
+        if "cold" in signals:
+            heaters = [d for d in devices if "heat" in (d.get("capabilities") or [])]
+            if c.get("open_heating_faults"):
+                notes.append("heating fault already open with its owner")
+            elif c.get("ready_for_arrival"):
+                notes.append("thermostat already set for arrival")
+                acted = True
+            elif heaters:
+                d = heaters[0]
+                start = datetime.fromisoformat(d["heat_from"]) if d.get("heat_from") else self.now
+                later = start > self.now + timedelta(minutes=5)
+                out = yield [
+                    call(
+                        "set_climate",
+                        device_id=d["device_id"],
+                        mode="heat",
+                        setpoint_c=21,
+                        start_at=iso(start) if later else None,
+                        reason=f"Night low {low_txt} in {city}; warm the empty flat before check-in",
+                    )
+                ]
+                r = out[0] if out else {}
+                if r.get("status") == "done":
+                    acted = True
+                    ready = datetime.fromisoformat(r["ready_at"]) if r.get("ready_at") else None
+                    notes.append(
+                        f"{d['name']} heat 21 °C from {local(start if later else self.now):%a %H:%M}"
+                    )
+                    if arrival and ready and ready > arrival + timedelta(minutes=30):
+                        tip(
+                            f"It is very cold in {city} ({low_txt} at night). We have switched the heating on for you; "
+                            f"it warms the flat slowly, so it will be fully warm by about {local(ready):%H:%M}."
+                        )
+                    elif arrival and arrival - self.now < timedelta(hours=24):
+                        tip(
+                            f"It will be cold tonight in {city} ({low_txt}), so we have switched the heating on. "
+                            "Your flat will be warm when you arrive."
+                        )
+                else:
+                    notes.append(f"thermostat refused: {r.get('reason') or r.get('error')}")
+            if not acted and not c.get("open_heating_faults"):
+                from app.routing.findings import PM_TEAM
+
+                unit = await self.unit()
+                team = PM_TEAM.get(unit["city"] if unit else "", "property_management_de")
+                due = (arrival - timedelta(hours=1)) if arrival else self.now + timedelta(hours=3)
+                out = yield [
+                    call(
+                        "open_tickets",
+                        tickets=[
+                            {
+                                "type": "fact_check",
+                                "title": f"Warm-up check before check-in, {unit['name'] if unit else 'flat'}",
+                                "body": (
+                                    f"Night low {low_txt} in {city} and no smart thermostat. Before "
+                                    f"{local(arrival):%a %H:%M} if possible: open the radiator heads in every "
+                                    "room, close the windows, and note the room temperature."
+                                    if arrival
+                                    else f"Night low {low_txt}: check the flat is warm before the guest arrives."
+                                ),
+                                "checklist": [
+                                    "Radiator heads open in every room",
+                                    "Windows and balcony door shut",
+                                    "Room temperature noted",
+                                ],
+                                "owner_type": "team",
+                                "owner_ref": team,
+                                "unit_id": unit["resource_id"] if unit else None,
+                                "reservation_id": rid,
+                                "need_id": need["id"],
+                                "due_at": iso(max(due, self.now + timedelta(minutes=30))),
+                                "proof_type": "staff_note",
+                                "goal_key": f"weather:{rid}:warm_up",
+                            }
+                        ],
+                    )
+                ]
+                if out and out[0].get("status") in ("done", "pending_approval"):
+                    acted = True
+                    notes.append(f"warm-up check for {team}")
+
+        if "heat" in signals:
+            coolers = [d for d in devices if "cool" in (d.get("capabilities") or [])]
+            if coolers:
+                d = coolers[0]
+                out = yield [
+                    call(
+                        "set_climate",
+                        device_id=d["device_id"],
+                        mode="cool",
+                        setpoint_c=24,
+                        start_at=iso(max(arrival - timedelta(hours=2), free_from or self.now))
+                        if arrival
+                        else None,
+                        reason=f"Daytime high {w.get('max_c')} °C; cool the flat before check-in",
+                    )
+                ]
+                if out and out[0].get("status") == "done":
+                    acted = True
+                    notes.append(f"{d['name']} cool 24 °C before check-in")
+
+        if "snow" in signals:
+            day = day_of(lambda d: (d.get("snow_cm") or 0) >= 1)
+            tip(
+                f"Snow is forecast in {city} on {day}. Pavements can be slippery, "
+                "so please allow a little extra time from the station."
+            )
+            acted = True
+        elif "ice" in signals:
+            day = day_of(lambda d: (d.get("min_c") or 0) <= 0 and (d.get("precip_mm") or 0) > 0)
+            tip(
+                f"Frost with some rain is forecast in {city} on {day}, so pavements may be icy. "
+                "Please take care on the way in."
+            )
+            acted = True
+        elif "storm" in signals:
+            day = day_of(lambda d: (d.get("gust_kmh") or 0) >= 65)
+            tip(
+                f"Strong wind is forecast in {city} on {day}. Please keep the windows and any "
+                "balcony door shut when you go out."
+            )
+            acted = True
+        elif "heavy_rain" in signals:
+            day = day_of(lambda d: (d.get("precip_mm") or 0) >= 15)
+            tip(f"Heavy rain is forecast in {city} on {day}; an umbrella will be useful.")
+            acted = True
+
+        summary = "; ".join(notes) or ("guest told" if acted else "nothing to do")
+
+        async def close(tx):
+            values: dict[str, Any] = {"step": 1}
+            if not any("warm-up check" in n for n in notes):
+                # Nothing left to prove: the thermostat answered, a tip went out, or no action.
+                values.update(status="met", closed_at=self.now, waiting_on=None)
+            await tx.set(needs, need["id"], **values)
+
+        await self.db(close)
+        self.summary = f"Weather: {summary}."
 
     async def h_cannot_get_in(self, need: Row) -> Gen:
         unit = await self.unit()
@@ -1743,6 +2034,198 @@ class OfflinePolicy:
     async def h_double_booking_move(self, need: Row) -> Gen:
         return
         yield []
+
+    async def h_inventory_request(self, need: Row) -> Gen:
+        if self.resumed_of("request_extra_inventory"):
+            return
+        from app.db.models import inventory_allocations
+
+        # Check if an owner approval ticket already exists for this need.
+        existing = await self.db(
+            lambda tx: tx.first(
+                tx.select(
+                    tickets,
+                    tickets.c.type == "decision",
+                    tickets.c.kind == "owner_consent",
+                    tickets.c.need_id == need["id"],
+                ).order_by(tickets.c.id.desc())
+            )
+        )
+        if existing:
+            dec_meta = existing["decision"] or {}
+            item_name = dec_meta.get("inventory_item_name") or "item"
+            label = _extra_label(item_name)
+            if existing["status"] == "open":
+                if "guest_message" in self.kinds:
+                    by = existing["decide_by"] or (self.now + timedelta(hours=2))
+                    self.say(
+                        "inventory_pending_approval",
+                        f"We are still waiting for approval from the property owner for {label} and will update you by {local(by):%H:%M}.",
+                        need["id"],
+                        "unknown",
+                        item=label,
+                        by=iso(by),
+                    )
+                    self.expect(by)
+                return
+            if existing["status"] == "expired" and any(
+                r.get("what") == "expired" and r.get("ticket_id") == existing["id"]
+                for r in self.event_refs("ticket_update")
+            ):
+                by = self.now + timedelta(hours=1)
+                self.say(
+                    "unknown_finding_out",
+                    f"We have not yet heard back from the property owner about {label}; our property team is following up and will update you by {local(by):%H:%M}.",
+                    need["id"],
+                    "unknown",
+                    topic=label,
+                    by=iso(by),
+                )
+                self.promise(f"Follow up on {label}", by)
+                self.news = True
+                return
+            if existing["status"] in ("decided", "expired"):
+                return
+
+        # Never re-allocate on background/lifecycle events (such as checkout) or while a hold is pending.
+        if not (self.kinds & {"guest_message", "voice_turn"}):
+            return
+        existing_alloc = await self.db(
+            lambda tx: tx.first(
+                tx.select(
+                    inventory_allocations,
+                    inventory_allocations.c.need_id == need["id"],
+                    inventory_allocations.c.status == "held",
+                )
+            )
+        )
+        if existing_alloc:
+            return
+
+        query = self.text or need["summary"]
+        qty = _requested_quantity(query)
+        res = yield [call("check_inventory", query=query, quantity=qty)]
+        inv = res[0] if res and isinstance(res[0], dict) else {}
+        status = inv.get("match_status")
+        matched = inv.get("matched_item") or {}
+
+        if status == "in_room_available":
+            loc = matched.get("location")
+            name = matched.get("name") or "The item"
+            self.say(
+                "inventory_in_room",
+                f"Yes, {name} is available in your apartment" + (f" ({loc})." if loc else "."),
+                need["id"],
+                item=name,
+                location=loc,
+            )
+            if matched.get("instructions"):
+                self.say("tip", matched["instructions"], need["id"], text=matched["instructions"])
+            self.news = True
+            return
+
+        if status == "extra_available":
+            name = matched.get("name") or "item"
+            label = _extra_label(name)
+            req = yield [call("request_extra_inventory", item_id=matched["id"], quantity=qty)]
+            r0 = req[0] if req and isinstance(req[0], dict) else {}
+            if r0.get("status") == "pending_approval":
+                by_raw = r0.get("decide_by")
+                by = datetime.fromisoformat(by_raw) if by_raw else (self.now + timedelta(hours=2))
+                self.say(
+                    "inventory_pending_approval",
+                    f"We have {label} available on request and are checking with the property owner for approval. We will update you by {local(by):%H:%M}.",
+                    need["id"],
+                    "unknown",
+                    item=label,
+                    by=iso(by),
+                )
+                self.promise(f"Update on {label}", by)
+            elif r0.get("status") == "done":
+                mode = r0.get("delivery_mode") or "staff_delivery"
+                if mode == "self_pickup":
+                    loc = r0.get("location")
+                    self.say(
+                        "inventory_approved_pickup",
+                        f"Good news: {label} is available for you"
+                        + (f" at {loc}." if loc else "."),
+                        need["id"],
+                        item=label,
+                        location=loc,
+                    )
+                else:
+                    self.say(
+                        "inventory_approved_delivery",
+                        f"Good news: {label} is available and we are arranging delivery to your apartment.",
+                        need["id"],
+                        item=label,
+                    )
+            else:
+                reason = r0.get("reason") or "currently unavailable"
+                self.say(
+                    "inventory_unavailable",
+                    f"Unfortunately, {name} is currently not available ({reason}).",
+                    need["id"],
+                    item=name,
+                    reason=reason,
+                )
+            self.news = True
+            return
+
+        if status == "out_of_order":
+            name = matched.get("name") or "item"
+            note = matched.get("notes")
+            self.say(
+                "equipment_out_of_order",
+                f"The {name} is currently out of order" + (f" ({note})." if note else "."),
+                need["id"],
+                item=name,
+                note=note,
+            )
+            self.news = True
+            return
+
+        if status == "out_of_stock":
+            name = matched.get("name") or "item"
+            self.say(
+                "inventory_unavailable",
+                f"Unfortunately, {name} is currently out of stock.",
+                need["id"],
+                item=name,
+                reason="out of stock",
+            )
+            self.news = True
+            return
+
+        # not_found: never guess; open a handover ticket and tell the guest we are finding out.
+        unit = await self.unit()
+        by = self.now + timedelta(hours=2)
+        yield [
+            call(
+                "open_tickets",
+                tickets=[
+                    {
+                        "type": "handover",
+                        "title": f"Inventory check: {need['summary'][:100]} ({unit['name'] if unit else 'flat'})",
+                        "body": query,
+                        "owner_type": "team",
+                        "owner_ref": "guest_comm_de_at",
+                        "need_id": need["id"],
+                        "goal_key": f"inventory:findout:{need['id']}",
+                    }
+                ],
+            )
+        ]
+        self.say(
+            "unknown_finding_out",
+            f"We do not have that listed for the apartment yet; we are checking and will update you by {local(by):%H:%M}.",
+            need["id"],
+            "unknown",
+            topic="your request",
+            by=iso(by),
+        )
+        self.promise("Check requested item availability", by)
+        self.news = True
 
     async def h_default_unknown(self, need: Row) -> Gen:
         sub = self._default(need)

@@ -21,6 +21,7 @@ from app.db.models import (
     ENGINE_TABLES,
     PACK_TABLES,
     access_codes,
+    climate_devices,
     conversations,
     credentials,
     emails,
@@ -62,9 +63,13 @@ def _ts(value: str | None) -> datetime | None:
 
 
 async def clear(tx: Tx, *, pack_too: bool) -> None:
+    from app.ontology import ground as ontology_ground
+
     tables = list(ENGINE_TABLES) + (list(PACK_TABLES) if pack_too else [])
     for table in reversed(tables):
         await tx.execute(sa.delete(table).where(table.c.organisation_id == tx.org))
+    ontology_ground.invalidate(tx.org)
+    tx.after_commit(lambda org=tx.org: ontology_ground.invalidate(org))
 
 
 class _Loader:
@@ -288,6 +293,7 @@ class _Loader:
         places = await PlaceIndex.build(self.tx)
         await self._reservations()
         await self._locks(locks_doc, unit_docs, props, ancestor)
+        await self._climate_devices()
         people_docs = _read(self.pack, "people.json")
         await self._people(people_docs)
         await self._emails(places)
@@ -301,10 +307,13 @@ class _Loader:
         await self._conversations()
         await self._checkin_guides(unit_raws)
 
-        # Statuses for every credential, then facts and the search index.
+        # Statuses for every credential, then facts, inventory, and the search index.
         for h in await self._handles():
             await vault_store.recompute_handle(self.tx, h)
         await self._facts(unit_docs, kn_rows, props)
+        from app.inventory.seed import seed_inventory
+
+        self.count("inventory_items", await seed_inventory(self.tx))
         await self._index(unit_docs, kn_rows, props)
         return self.counts
 
@@ -345,6 +354,33 @@ class _Loader:
             )
         await self.tx.insert_many(reservations, rows)
         self.count("reservations", len(rows))
+
+    async def _climate_devices(self) -> None:
+        """Mock thermostats from ``config/climate_devices.seed.json`` (weather check)."""
+        path = self.config / "climate_devices.seed.json"
+        if not path.exists():
+            return
+        known = set(self.unit_rows)
+        rows = [
+            {
+                "resource_id": d["resource_id"],
+                "unit_id": d["unit_id"],
+                "provider": d.get("provider"),
+                "name": d["name"],
+                "kind": d["kind"],
+                "capabilities": d.get("capabilities") or ["heat", "eco", "off"],
+                "status": d.get("status", "online"),
+                "mode": d.get("mode", "eco"),
+                "setpoint_c": d.get("setpoint_c"),
+                "current_c": d.get("current_c"),
+                "rate_c_per_h": d.get("rate_c_per_h", 1.5),
+                "raw": d,
+            }
+            for d in json.loads(path.read_text())["devices"]
+            if not known or d["unit_id"] in known
+        ]
+        await self.tx.insert_many(climate_devices, rows)
+        self.count("climate_devices", len(rows))
 
     async def _locks(
         self, doc: dict[str, Any], unit_docs: list[dict], props: list[dict], ancestor
@@ -853,10 +889,15 @@ async def load_pack(
         )
         loader = _Loader(tx, services.vault, pack, services.settings.config_path)
         counts = await loader.load()
+        from app.ontology.store import seed_ontology
         from app.playbooks.store import seed_playbooks
         from app.replies.style import seed_style_examples
         from app.scheduler.seed import seed_tasks
 
+        ont_counts = await seed_ontology(tx, services)
+        counts["ontology_predicates"] = ont_counts["predicates"]
+        counts["ontology_systems"] = ont_counts["systems"]
+        counts["ontology_edges"] = ont_counts["edges"]
         counts["playbooks"] = await seed_playbooks(tx)
         counts["style_examples"] = await seed_style_examples(tx)
         counts["scheduled_tasks"] = await seed_tasks(tx, snapshot)

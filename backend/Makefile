@@ -7,7 +7,8 @@ SIM_ADVANCE ?= {"to_next_event":true}
 .PHONY: dev migrate seed sync lock test lint sim-load sim-advance
 
 dev: migrate
-	$(UV) run --locked uvicorn app.main:app --reload --port $(API_PORT)
+	$(UV) run --locked uvicorn app.main:app --reload --reload-dir app \
+		--timeout-graceful-shutdown 5 --port $(API_PORT)
 
 migrate:
 	$(UV) run --locked alembic upgrade head

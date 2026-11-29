@@ -112,6 +112,18 @@ async def check(ctx: ToolCtx, tx: Tx, name: str, args: Any) -> RuleResult:
         if not verified or verified["value"] != "passed":
             return RuleResult("Guest is not verified; start a verification first", 3)
 
+    # Rule 10: a flat's climate belongs to the guest staying in it.
+    if name == "set_climate":
+        unit_id = a.get("unit_id") or (ctx.case["unit_id"] if ctx.case else None)
+        if unit_id:
+            start = a.get("start_at") or ctx.now()
+            occupant = await stay_live_at(tx, unit_id, _parse(start) or ctx.now())
+            own = ctx.case["reservation_id"] if ctx.case else None
+            if occupant and occupant["resource_id"] != own:
+                return RuleResult(
+                    "Another guest is in the flat then; leave their thermostat to them", 10
+                )
+
     result = RuleResult()
     job = None
     if name == "assign_vendor":
@@ -191,17 +203,29 @@ async def check(ctx: ToolCtx, tx: Tx, name: str, args: Any) -> RuleResult:
                 "vendor",
                 "team",
             ):
+                if unit_id and (spec.get("trade") == "heating" or HEATING_WORK.search(text)):
+                    kind = (
+                        "hot_water"
+                        if re.search(r"\b(hot water|warmwasser)\b", text, re.I)
+                        and not re.search(r"\b(heating|heizung|boiler|gastherme)\b", text, re.I)
+                        else "boiler"
+                        if re.search(r"\b(boiler|gastherme)\b", text, re.I)
+                        else "heating"
+                    )
+                    blocked, owner_detail = await _building_runs_heating_detail(
+                        tx, unit_id, system_kind=kind
+                    )
+                    if blocked:
+                        detail = f" ({owner_detail})" if owner_detail else ""
+                        return RuleResult(
+                            f"This flat's heating and hot water are run by the building management{detail}; use contact_outside",
+                            9,
+                        )
                 if BUILDING_SYSTEMS.search(text):
                     return RuleResult(
                         "Building heating, hot water, lift and wiring belong to building management; use contact_outside",
                         9,
                     )
-                if unit_id and (spec.get("trade") == "heating" or HEATING_WORK.search(text)):
-                    if await _building_runs_heating(tx, unit_id):
-                        return RuleResult(
-                            "This flat's heating and hot water are run by the building management; use contact_outside",
-                            9,
-                        )
             # Rule 2: no entry to an occupied flat without the guest's recorded consent.
             if (
                 guest_repair
@@ -290,6 +314,53 @@ async def check(ctx: ToolCtx, tx: Tx, name: str, args: Any) -> RuleResult:
         if not t:
             return RuleResult("pay_out needs a decided decision ticket", 4)
 
+    # Extra inventory validation: must exist, be scoped to the guest's flat/property, extra, available, and in stock.
+    if name == "request_extra_inventory":
+        from app.db.models import inventory_allocations, inventory_items
+        from app.inventory import service as inv_service
+
+        item_id = a.get("item_id")
+        item = await tx.get(inventory_items, int(item_id)) if item_id else None
+        if item is None:
+            return RuleResult(f"Unknown inventory item {item_id}", 10)
+        uid = a.get("unit_id") or (ctx.case["unit_id"] if ctx.case else None)
+        if uid and not await inv_service.item_in_unit_scope(tx, item, uid):
+            return RuleResult(f"{item['name']} is not available for this flat", 10)
+        if item["inventory_type"] != "extra":
+            return RuleResult(
+                f"{item['name']} is already in the room; no extra approval needed", 10
+            )
+        if item["status"] != "available":
+            return RuleResult(f"{item['name']} is currently {item['status'].replace('_', ' ')}", 10)
+        qty = int(a.get("quantity") or 1)
+        alloc_id = a.get("allocation_id")
+        if not alloc_id and a.get("owner_consent_ticket_id"):
+            existing_hold = await tx.first(
+                tx.select(
+                    inventory_allocations,
+                    inventory_allocations.c.decision_ticket_id == int(a["owner_consent_ticket_id"]),
+                    inventory_allocations.c.status == "held",
+                )
+            )
+            alloc_id = existing_hold["id"] if existing_hold else None
+        nights_from = nights_to = None
+        rid = a.get("reservation_id") or (ctx.case["reservation_id"] if ctx.case else None)
+        if rid and item["category"] == "reusable":
+            rsv = await tx.get(reservations, rid)
+            if rsv:
+                nights_from, nights_to = rsv["arrival_date"], rsv["departure_date"]
+        avail = await inv_service.effective_available(
+            tx,
+            item,
+            nights_from=nights_from,
+            nights_to=nights_to,
+            ignore_allocation_id=int(alloc_id) if alloc_id else None,
+        )
+        if avail < qty:
+            return RuleResult(
+                f"Not enough stock for {item['name']} (requested {qty}, available {avail})", 10
+            )
+
     # Rule 6: no move or cancellation without a decision, the guest's yes and a hold first.
     if name in ("move_reservation", "cancel_reservation"):
         rsv = await tx.get(reservations, a.get("reservation_id"))
@@ -377,14 +448,28 @@ def _parse(value: Any) -> datetime | None:
     return None
 
 
-async def _building_runs_heating(tx: Tx, unit_id: str) -> bool:
+async def _building_runs_heating_detail(
+    tx: Tx, unit_id: str, *, system_kind: str = "heating"
+) -> tuple[bool, str | None]:
+    """Check certified ontology system ownership first; fall back to unit text & faults."""
+    from app.ontology import ground as ontology_ground
+
+    sys_row = await ontology_ground.system_owner(tx, unit_id, system_kind)
+    if sys_row is not None:
+        if sys_row.get("hard_no_touch"):
+            ref = sys_row.get("owner_ref") or sys_row.get("owner_party")
+            phone = (sys_row.get("attributes") or {}).get("emergency_phone")
+            detail = f"{ref}, emergency {phone}" if phone else str(ref)
+            return True, detail
+        return False, None
+
     unit = await tx.get(units, unit_id)
     if not unit:
-        return False
+        return False, None
     tech = (unit["raw"].get("profile") or {}).get("technical") or {}
     text = f"{tech.get('heating') or ''} {tech.get('boiler') or ''}"
     if re.search(r"of the building|central heating|central hot water|\(HV", text, re.I):
-        return True
+        return True, None
     open_building = await tx.first(
         tx.select(
             faults,
@@ -393,7 +478,12 @@ async def _building_runs_heating(tx: Tx, unit_id: str) -> bool:
             faults.c.scope_id.in_([unit["building_id"] or "", unit["property_id"] or ""]),
         )
     )
-    return open_building is not None
+    return (open_building is not None), None
+
+
+async def _building_runs_heating(tx: Tx, unit_id: str) -> bool:
+    blocked, _ = await _building_runs_heating_detail(tx, unit_id)
+    return blocked
 
 
 def _covers_repair(

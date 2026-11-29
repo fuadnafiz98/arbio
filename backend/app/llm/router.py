@@ -63,10 +63,12 @@ class Router:
         purpose: str = "turn",
         lane: str = "",
         use_cache: bool = True,
+        code_only: bool = False,
     ) -> ModelOutput:
+        """``code_only`` skips the model: the caller's ``offline`` function answers (tier 0)."""
         cache_mode = getattr(self.settings, "llm_cache_mode", "record")
         tried: list[str] = []
-        for t in self.tiers_from(tier):
+        for t in [] if code_only and offline is not None else self.tiers_from(tier):
             model = self.model_for(t)
             assert model is not None
             for attempt in range(2):  # one retry, then one tier up (section 8)
@@ -119,10 +121,12 @@ class Router:
         metadata: dict[str, Any],
     ) -> ModelOutput:
         seed = getattr(self.settings, "llm_seed", 42)
+        thinking = (getattr(self.settings, "thinking_levels", None) or {}).get(tier)
         key = hashlib.sha256(
             json.dumps(
                 {
                     "model": model,
+                    **({"thinking": thinking} if thinking else {}),
                     "prompt": prompt.key_material(),
                     "tools": [t.name for t in tools or []],
                     "schema": schema.__name__ if schema else None,
@@ -154,7 +158,16 @@ class Router:
         ) as generation:
             started = time.monotonic()
             out = await gemini.generate(
-                api_key, model, tier, prompt, tools, schema, force_tool=force_tool, seed=seed
+                api_key,
+                model,
+                tier,
+                prompt,
+                tools,
+                schema,
+                force_tool=force_tool,
+                seed=seed,
+                thinking_level=thinking,
+                max_seconds=getattr(self.settings, "llm_timeout_seconds", None),
             )
             if generation is not None:
                 generation.update(

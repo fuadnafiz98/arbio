@@ -37,12 +37,15 @@
   "gather": [
     "get_stay",
     "get_facts",
+    "check_inventory",
     "search_knowledge"
   ],
   "steps": [
     {
       "goal": "Answer from confirmed facts",
       "tools": [
+        "check_inventory",
+        "request_extra_inventory",
         "message_guest",
         "send_credential"
       ],

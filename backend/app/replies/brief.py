@@ -49,6 +49,12 @@ POINT_KEYS: dict[str, tuple[str, ...]] = {
     "handover": ("team",),
     "clarify": ("question",),
     "access_change": ("what", "from"),
+    "inventory_in_room": ("item", "location"),
+    "inventory_pending_approval": ("item", "by"),
+    "inventory_approved_pickup": ("item", "location"),
+    "inventory_approved_delivery": ("item",),
+    "inventory_declined": ("item", "reason"),
+    "inventory_unavailable": ("item", "reason"),
     "tip": ("text",),
     "custom": ("text",),
 }

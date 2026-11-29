@@ -352,13 +352,32 @@ async def submit(ctx: ToolCtx, tool: Tool, args: BaseModel, *, idem: str | None 
                 level = "ask"
 
         if level == "ask":
-            spec = await _decision_spec(ctx, tx, tool, args, answer, rule)
+            try:
+                spec = await _decision_spec(ctx, tx, tool, args, answer, rule)
+            except ToolError as exc:
+                v = Verdict("refused", reason=str(exc), level="ask")
+                v.decision_id = await _record(
+                    tx,
+                    ctx,
+                    tool.name,
+                    a,
+                    verdict="refused",
+                    level="ask",
+                    answer=answer,
+                    result=None,
+                )
+                await _append_result(tx, ctx, tool.name, idem, v)
+                return v
             joint = [c for c in spec.pop("joint_case_ids", []) if c and c != ctx.case_id]
+            pending_args = dict(a)
+            alloc_id = (spec.get("extra") or {}).get("allocation_id")
+            if alloc_id is not None:
+                pending_args["allocation_id"] = alloc_id
             decision_id = await _record(
                 tx,
                 ctx,
                 tool.name,
-                a,
+                pending_args,
                 verdict="pending_approval",
                 level="ask",
                 answer=answer,
@@ -377,26 +396,56 @@ async def submit(ctx: ToolCtx, tool: Tool, args: BaseModel, *, idem: str | None 
                     {
                         "session_id": ctx.session_id,
                         "tool": tool.name,
-                        "args": a,
+                        "args": pending_args,
                         "idem_key": idem,
                         "decision_id": decision_id,
                     }
                 ],
             )
+            if alloc_id is not None:
+                from app.db.models import scheduled_tasks
+                from app.inventory import service as inv_service
+
+                await inv_service.link_decision_ticket(tx, int(alloc_id), int(ticket["id"]))
+                if ticket["decide_by"]:
+                    await tx.insert(
+                        scheduled_tasks,
+                        {
+                            "name": f"wake: inventory approval {ticket['id']}",
+                            "handler": "wake_session",
+                            "params": {
+                                "session_id": ctx.session_id,
+                                "case_id": ctx.case_id,
+                                "note": f"Check owner approval for extra inventory (ticket {ticket['id']})",
+                                "decision_ticket_id": ticket["id"],
+                                "kind": "inventory_approval_timeout",
+                            },
+                            "schedule_kind": "once",
+                            "schedule_value": ticket["decide_by"].isoformat(),
+                            "next_run_at": ticket["decide_by"],
+                            "case_id": ctx.case_id,
+                            "created_by": "agent",
+                            "max_runs": 1,
+                            "reason": "inventory owner approval deadline",
+                        },
+                    )
             for cid in joint:
                 # One decision, several cases: each waiting session wakes when it is made.
                 other = await sessions.ensure(tx, "case", cid)
                 await decision_tickets.add_waiting(
                     tx, services, ticket["id"], other["id"], tool="wait", args={}, idem_key=None
                 )
+            v_result: dict[str, Any] = {
+                "approver": spec["approver_ref"],
+                "decide_by": ticket["decide_by"].isoformat() if ticket["decide_by"] else None,
+                "on_shift": [s.name for s in answer.on_shift],
+                "next_available_at": answer.next_available_at,
+            }
+            if alloc_id is not None:
+                v_result["allocation_id"] = alloc_id
             v = Verdict(
                 "pending_approval",
-                result={
-                    "approver": spec["approver_ref"],
-                    "decide_by": ticket["decide_by"].isoformat() if ticket["decide_by"] else None,
-                    "on_shift": [s.name for s in answer.on_shift],
-                    "next_available_at": answer.next_available_at,
-                },
+                result=v_result,
                 level="ask",
                 decision_id=decision_id,
                 ticket_id=ticket["id"],
@@ -628,17 +677,41 @@ async def check_resume_freshness(
             ):
                 return "another booking took the held nights"
 
-    # 2. Stay freshness: guest hasn't checked out or cancelled before a move/cancel/entry.
+    # 2. Stay freshness: guest hasn't checked out or cancelled before a move/cancel/entry/inventory.
     rid = args.get("reservation_id") or ticket["reservation_id"]
     if rid and tool_name in (
         "move_reservation",
         "cancel_reservation",
         "open_tickets",
         "assign_vendor",
+        "request_extra_inventory",
     ):
         rsv = await tx.get(reservations, rid)
         if rsv and rsv["lifecycle_state"] in ("post_checkout", "completed", "cancelled"):
             return f"the guest stay is already {rsv['lifecycle_state']}"
+
+    # 2b. Inventory hold and stock freshness.
+    if tool_name == "request_extra_inventory":
+        from app.db.models import inventory_allocations, inventory_items
+        from app.inventory import service as inv_service
+
+        item_id = args.get("item_id") or (ticket["decision"] or {}).get("inventory_item_id")
+        item = await tx.get(inventory_items, int(item_id)) if item_id else None
+        if item is None:
+            return "the requested inventory item no longer exists"
+        if item["status"] != "available":
+            return f"the requested {item['name']} is no longer available ({item['status'].replace('_', ' ')})"
+        alloc_id = args.get("allocation_id") or (ticket["decision"] or {}).get("allocation_id")
+        if alloc_id:
+            alloc = await tx.get(inventory_allocations, int(alloc_id))
+            if alloc is None or alloc["status"] != "held":
+                status = alloc["status"] if alloc else "missing"
+                return f"the inventory hold expired or is no longer held ({status})"
+        else:
+            qty = int(args.get("quantity") or 1)
+            avail = await inv_service.effective_available(tx, item)
+            if avail < qty:
+                return f"not enough stock left for {item['name']} (available {avail})"
 
     # 3. Vendor slot freshness: planned_at has not passed and vendor is not on time off.
     slot_checks: list[tuple[Any, Any]] = [(args.get("planned_at"), args.get("vendor_id"))]
@@ -780,7 +853,15 @@ def option_args(ticket: Any, base: dict[str, Any]) -> tuple[dict[str, Any] | Non
             if isinstance(index, int) and 0 <= index < len(specs):
                 specs[index] = {**specs[index], key: ticket["id"]}
             return {**base, "tickets": specs}, None
-        return {**base, key: ticket["id"]}, None
+        patched = {**base, key: ticket["id"]}
+        dec = ticket["decision"] or {}
+        if (
+            kind == "owner_consent"
+            and dec.get("allocation_id")
+            and not patched.get("allocation_id")
+        ):
+            patched["allocation_id"] = dec["allocation_id"]
+        return patched, None
     if kind == "conditional":
         if not result.get("approve"):
             return None, "decision: not approved"

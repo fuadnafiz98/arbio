@@ -27,7 +27,10 @@ flowchart TB
     RUL["Rule evaluator"]
     MOD["Model, inside its lane"]
     GAT["Gate: hard rules, fact status, audience, quiet hours, consent, permission"]
-    EFF["Effects: tickets, holds, stay changes, payouts, tasks"]
+    EFF["Effects: tickets, holds, inventory, stay changes, payouts, tasks"]
+    ONT["Operational Auto-Ontology: Discover, Certify, Tier-0 Ground, Learn"]
+    INV["Inventory: in-room and extra stock with holds and returns"]
+    MCP["Read-only MCP endpoint (/mcp)"]
     REP["Reply pipeline: one reply per turn"]
     DIS["Dispatcher: delivery and credential handles"]
     LEA["Learning: propose, check, backtest, shadow"]
@@ -35,7 +38,7 @@ flowchart TB
     VAULT[("Credentials")]
   end
 
-  PG[("Postgres: records, sessions, rules")]
+  PG[("Postgres: records, sessions, rules, inventory, ontology")]
   CH[("ClickHouse: logs and metrics")]
   LLM["Gemini, three tiers"]
   LIVE["Gemini Live"]
@@ -49,6 +52,8 @@ flowchart TB
   UIL --> API
   UIL --> VOI
   API --> INT --> QL
+  API --> ONT
+  API --> INV
   VOI -->|"finished sentences"| QL
   VOI -->|"tool calls"| GAT
   VOI --- LIVE
@@ -57,6 +62,11 @@ flowchart TB
   QL --> ROU
   QB --> ROU
   ROU --> DNG --> SNA --> LAN
+  ONT -->|"certified predicates, systems, edges"| SNA
+  ONT -->|"Hard Rule 9 ownership"| GAT
+  ONT -->|"Tier-0 cascades"| EFF
+  ONT -.->|"disputed warnings & contacts"| ASS
+  ONT -.-> MCP
   SNA --> RAN
   SNA --> ASS
   LAN -->|"rule lane"| RUL
@@ -64,14 +74,19 @@ flowchart TB
   RUL --> GAT
   MOD --> GAT
   GAT --> EFF
+  EFF --> INV
   GAT --> REP --> DIS
   EFF --> LEA --> RUL
+  LEA -->|"paired draft predicate + rule"| ONT
   INT --- VAULT
   DIS --- VAULT
   MOD --- LLM
   MOD --- WEB
   EFF --- PG
+  ONT --- PG
+  INV --- PG
   EFF --- CH
+  ONT --- CH
   API -.->|"AuthPort"| AUTH
   GAT -.->|"PermissionPort"| PERM
   DIS -.->|"NotificationPort"| NOTI
@@ -116,8 +131,8 @@ sequenceDiagram
       L->>E: evaluate the step's rules
       E-->>W: next action
     else constrained or open lane
-      L->>M: this step's tools, or all tools
-      M-->>W: one tool call
+      L->>M: this step's tools with reads and reply tools, or all tools
+      M-->>W: tool calls
     end
     W->>G: submit the action
     G-->>W: done, pending or refused
@@ -145,7 +160,7 @@ flowchart TD
   KNOWN -- yes --> STEP["Playbook and current step, found by code"]
   STEP --> MATCH{"Does a rule in this step match the snapshot?"}
   MATCH -- yes --> RULE["Rule lane: code acts, model only fills text"]
-  MATCH -- no --> CONS["Constrained lane: model picks among this step's tools"]
+  MATCH -- no --> CONS["Constrained lane: model picks among this step's tools, the safe reads and the reply tools"]
   RULE --> STALL{"Action refused, no progress, or step not done after three turns?"}
   STALL -- yes --> CONS
   CONS --> GAP["Turn logged as a rule gap"]
@@ -160,6 +175,33 @@ flowchart TD
 | Common, with learned rules | Rule |
 | Less common, playbook with few rules | Constrained |
 | New, no playbook | Open |
+
+### What the model is offered, and when a turn ends
+
+The constrained lane never leaves the model without a way to look or to answer:
+
+- It offers the step's tools, the safe reads (`get_stay`, `get_unit`, `get_facts`, `search_knowledge`, `get_jobs`, `find_availability`) and, in a case, `message_guest`, `make_promise` and `ask_clarifying_question`.
+- Only a `done` rule moves a need to its next step. A step that no rule can move also offers the tools of the steps after it, so the playbook is the boundary, not the step.
+- `playbook_does_not_fit` holds for the need: later turns start in the open lane without asking again.
+
+The context pack already holds the stay (dates, times, payment, verification), the unit, its facts and the open faults, so most turns need no read at all.
+
+A turn's tool loop has these limits (`app/agent/turn.py`, `Budget`):
+
+| Limit | Default | Setting |
+|---|---|---|
+| Model calls | 5 | `TURN_MODEL_CALLS` |
+| Wall-clock time of the loop | 90 s | `TURN_SECONDS` |
+| Changing calls | 12 (4 on a voice turn) | fixed |
+
+- The limits decide whether the model is asked again. Calls it already returned always run; only the cap on changing calls can skip one, and a skipped call is written to the transcript.
+- The last allowed call offers no reads and tells the model to reply now.
+- A reply to the guest ends the turn, and so does `finish_turn`, after the calls that came with it have run.
+- Writing the reply is not loop time.
+- If a limit ends the loop while the guest waits, the guest first gets a holding reply with a clock time, then the case goes to a person. A turn started only by a scheduler check does not hand the case over.
+- A check whose whole plan is a code handler (`weather_prep`) runs without the model.
+
+Each tier has a thinking level (`LLM_TIER1_THINKING`, `LLM_TIER2_THINKING`, `LLM_TIER3_THINKING`; default `low`, `low`, `medium`). Thinking tokens are most of a call's latency and are counted in `tokens_out`. The first draft of a reply is written on `LLM_REPLY_DRAFT_TIER` (default 1), a rewrite on tier 2; the after-send critic runs after the message is committed.
 
 ## 4. How a rule is learned
 
@@ -186,7 +228,7 @@ flowchart LR
   CNT --> SIG
 ```
 
-A rule tests core facts from code, or any row of the facts table by attribute and status, so a new kind of rule does not always need a deploy.
+A rule tests core facts from code, any row of the facts table by attribute and status, or any **certified** predicate from `ontology_predicates`, so a new kind of rule does not need a deploy. When Open-lane learning proposes a new ontology predicate alongside a draft rule (`playbook_rules.ontology_predicate_id`), the rule stays in `draft` until an admin certifies that predicate.
 
 ## 5. Ranking
 
@@ -296,7 +338,8 @@ flowchart LR
   BLK["Ticket blocked, or its estimate changes"] --> ETA["Fault estimate updated"]
   ETA --> PROM["Promises that cannot be kept are flagged"]
   PROM --> WK["Linked cases woken and re-ranked"]
-  STAY["Stay moved, extended or cancelled"] --> PLAN["Cleans, access window and check-in message re-planned"]
+  STAY["Stay moved, extended or cancelled"] --> PLAN["Cleans, access window, check-in message and reusable inventory updated"]
+  FAULT["Fault opened or stay changed"] --> ONTCAS["Certified ontology_edges Tier-0 cascades: hold tickets/messages, spawn jobs, re-rank blast radius"]
   DECL["Vendor declines, does not answer, or is off"] --> NEXT["Next candidate offered"]
   NEXT --> TWO{"Two failed offers, or no candidate?"}
   TWO -- yes --> HAND["Ticket goes to the person behind the case"]
@@ -358,3 +401,84 @@ The guest describes the problem. The planner consults the vendor directory and r
 After approval, the guest chat reports which firm can proceed. The technician requests entry from the open job. The guest answers in that chat using the visit card. The API checks the stay and decision ticket together. The guest and technician screens receive the saved decision over the live event stream. Each card carries a revision so that an older pending update cannot replace a saved answer. Completion with the required proof dismisses the technician's drawer and prompts the guest to confirm the repair.
 
 After recording proof, the worker checks whether it can close the case before it creates a handover for a slow model turn. Open needs, promises, tickets or an outstanding guest reply keep the case open. If a team handover already exists, a member of the assigned team can complete it with a staff note. That ticket update wakes the worker to check the same closure conditions again.
+
+## 12. Inventory and extra-item approvals
+
+The backend tracks two inventory types across `unit`, `building`, and `property` scopes (`inventory_items` and `inventory_allocations`, seeded from pack units and `backend/data/seed.json` via `app/inventory/seed.py`):
+
+- **`in_room`**: items already inside the apartment. When a guest asks whether an item exists (`inventory_request` playbook + `check_inventory`), the agent answers directly from stock without creating a ticket or approval.
+- **`extra`**: items kept in building/property storage (such as baby cots, extra linen, or portable fans) that can be requested on demand via `request_extra_inventory`.
+
+```mermaid
+flowchart LR
+  ASK["Guest asks for item"] --> CHK["check_inventory (unit -> building -> property)"]
+  CHK -->|"in_room available"| ANS["Answer guest directly"]
+  CHK -->|"extra available"| REQ["request_extra_inventory"]
+  REQ --> HLD["Hold stock in inventory_allocations"]
+  HLD -->|"requires_approval = true"| OWN["Gate asks property_manager (owner_consent)"]
+  HLD -->|"requires_approval = false"| FUL["Approve & open delivery job"]
+  OWN -->|"approved (freshness rechecked)"| FUL
+  OWN -->|"declined or expired"| REL["Release hold & restore quantity_available"]
+  FUL --> RET["Reusable items auto-returned on checkout or stay cancellation"]
+```
+
+- **Scoped API:** `/api/v1/inventory` exposes item CRUD, stock inspection, and allocation management.
+- **Seed/reset safety & worker recovery:** `seed_database()` and `reset_database_identities()` acquire PostgreSQL advisory activity locks (`db.activity(exclusive=True)`), and `events/worker.py` requeues in-flight event batches if a worker task is cancelled during maintenance.
+
+See [inventory tests](../tests/test_inventory.py) and [event recovery tests](../tests/test_event_recovery.py).
+
+## 13. Operational Auto-Ontology
+
+The native Operational Auto-Ontology (`backend/app/ontology/`) turns messy operational notes, policies, and pack records into a steward-certified decision graph using a **Discover → Certify → Ground → Learn** lifecycle on the existing Postgres + FastAPI + Gemini + ClickHouse stack:
+
+```mermaid
+flowchart TB
+  SRC["Scrubbed Sources: HOW_WE_WORK.md, knowledge, units, emails, facts"] --> DIS["1. Discover (POST /api/v1/ontology/discover, Gemini Tier 3 + offline fallback)"]
+  SEED["ontology.seed.json (loaded idempotently in load_pack & make seed)"] --> DB[("Postgres: ontology_predicates, ontology_systems, ontology_edges")]
+  DIS -->|"draft & disputed only"| DB
+  DB <--> CER["2. Certify (POST /api/v1/ontology/{kind}/{id}/certify, ontology:certify)"]
+  DB -->|"certified only"| GRD["3. Ground (Tier-0 per-org in-memory cache)"]
+  DB -.->|"disputed warnings & guardrails"| ASS["Layer-2 Assist Panel"]
+  GRD --> SNA["Fact Snapshot & Dynamic Vocabulary"]
+  GRD --> HR9["Gate Hard Rule 9 (unit -> building -> property -> city ownership)"]
+  GRD --> CAS["Tier-0 Cascades (blocks/mutates/spawns tickets, holds messages, blast-radius re-rank)"]
+  GRD -.-> MCP["Read-only MCP JSON-RPC (/mcp)"]
+  OPEN["Open-lane / takeover traces"] --> LRN["4. Learn (POST /api/v1/ontology/learn)"] -->|"draft predicate/edge + paired playbook_rule"| DB
+```
+
+- **Safety invariant:** Only **`certified`** ontology rows can enter `FactSnapshot`, dynamic `vocabulary.py`, Gate Hard Rule 9 (`_building_runs_heating_detail`), or Tier-0 cascades (`run_cascades`). **`draft`** and **`disputed`** rows never auto-act; disputed items and `never_guest_action` guardrails appear as warnings in the Assist Panel alongside certified system contacts.
+- **Certification side effects:** Certifying a `disputed` predicate resolves the backing `facts` row (`conflicting → confirmed`), proposes `knowledge_fixes` for losing sources, re-backtests and unblocks any paired `draft` `playbook_rules` linked via `ontology_predicate_id`, invalidates the Tier-0 cache immediately, and logs `ontology.certify` to ClickHouse `decision_log`. Retiring any item acts as an immediate kill switch.
+- **REST & MCP surface:** Admin endpoints live under `/api/v1/ontology/*` (`summary`, `predicates`, `systems`, `edges`, `{kind}/{id}/certify`, `discover`, `learn`, `unit/{unit_id}/effective`). A read-only JSON-RPC 2.0 MCP endpoint at `/mcp` exposes `get_system_ownership`, `list_certified_predicates`, `get_operational_edges`, and `list_disputed_items`.
+
+See [ontology tests](../tests/test_ontology.py).
+
+## 14. Weather before arrival
+
+The plan left the weather task out (section 2). It is now a protected check, `weather_watch`, that runs every three hours and in the startup sweep. It wakes the agent; the agent decides what to do.
+
+```mermaid
+flowchart LR
+  CHK["weather_watch: arrivals in the next 36 h"] --> FC["Forecast for the flat's city, first nights"]
+  FC --> SIG{"cold, ice, snow, heat, storm, heavy rain?"}
+  SIG -- no --> NONE["Nothing"]
+  SIG -- yes --> FIND["Finding, deduplicated per stay and signals"]
+  FIND --> NEED["Case need weather_prep"]
+  NEED --> AG["Agent: get_weather, get_climate"]
+  AG --> T{"Smart thermostat?"}
+  T -- yes --> SET["set_climate heat 21 °C, early enough for check-in, never before the guest in the flat leaves"]
+  T -- no --> CHECK["Warm-up check for the city's Property Management team"]
+  AG --> TIP["One tip to the guest when snow, ice or a storm changes their arrival"]
+```
+
+| Piece | Where | Notes |
+| --- | --- | --- |
+| Forecast | `app/integrations/weather.py` | `WEATHER_MODE=fixture` (default, `config/weather.fixture.json`), `live` (Open-Meteo, no key; only city coordinates are sent) or `off` |
+| Thermostats | `climate_devices`, `app/adapters/climate.py` | Mock devices from `config/climate_devices.seed.json`. Each warms the flat at its own rate, so floor heating and storage heaters must start hours ahead. A program with a later start is stored and takes over at its time |
+| Tools | `app/tools/climate.py` | `get_weather` and `get_climate` read. `set_climate` changes and goes through the gate at level `notify` with undo |
+| Hard rule 10 | `app/gate/hard_rules.py` | No climate change while another guest is in the flat. The agent plans from their check-out instead |
+| Playbook | `app/playbooks/seed/weather_prep.json` | Found by the scheduler only, never from a guest's words. Proof is a device reading, a staff note or a proven check |
+| Without a model | `h_weather_prep` in `app/agent/offline.py` | The same decisions in code |
+
+On the pack at the snapshot (Sat 10:00), the check finds four arrivals. Kanalblick Loft's slow floor heating is scheduled from the 11:00 check-out. Stadtbahn Studio's storage heaters start at Sunday's 10:00 check-out, and the guest hears the flat is fully warm by about 16:15. Hofgarten Family 7 has building heating and no thermostat, so the Vienna team gets a warm-up check. Lindenhof Studio 11 sits in a building with an open heating fault, so the agent leaves it to that fault's owner.
+
+See [weather tests](../tests/test_weather_watch.py).

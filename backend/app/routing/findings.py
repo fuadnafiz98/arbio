@@ -219,6 +219,29 @@ async def route_finding(tx: Tx, services: Any, ev: Row, routed: Any) -> None:
         await _case_target(tx, routed, case)
         return
 
+    if check == "weather_watch":
+        rid = refs.get("reservation_id")
+        if not rid:
+            routed.unlinked = True
+            return
+        case, _ = await case_service.ensure_case(tx, services, reservation_id=rid)
+        signals = ", ".join(refs.get("signals") or [])
+        forecast = (refs.get("forecast") or {}).get("summary") or ""
+        attached = await attach_needs(
+            tx,
+            services,
+            case,
+            [
+                NeedDraft(
+                    summary=f"Get the flat ready for the weather: {forecast} ({signals})"[:200],
+                    situation_type="weather_prep",
+                )
+            ],
+            ev,
+        )
+        await _case_target(tx, routed, case, need_ids=[n["id"] for n in attached])
+        return
+
     if check == "promises_due":
         cid = refs.get("case_id")
         case = await tx.get(cases, cid) if cid else None
