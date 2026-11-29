@@ -184,7 +184,13 @@ def audience_for(row: Row) -> Audience:
     props: tuple[str, ...] = ()
     if row["owner_type"] == "property_manager":
         props = tuple((row["decision"] or {}).get("property_ids", []))
-    return Audience(admin=True, vendor_ids=vendor_ids, reservation_ids=rsv, property_ids=props)
+    return Audience(
+        admin=True,
+        vendor_ids=vendor_ids,
+        reservation_ids=rsv,
+        property_ids=props,
+        worker_ids=(row["worker_id"],) if vendor_ids and row["worker_id"] else (),
+    )
 
 
 def publish(services: Any, row: Row, what: str) -> None:

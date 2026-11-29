@@ -35,12 +35,14 @@ import {
   VendorTicketDrawer,
   type PrimaryCompletePayload,
 } from "@/components/vendor/vendor-ticket-drawer"
+import { VendorTimeOffCard } from "@/components/vendor/vendor-unavailability-actions"
 import { useArbioStore } from "@/data/store"
 import type {
   AccessCode,
   ArbioUnit,
   CaseRecord,
   DevActorClaims,
+  DevPersona,
   FieldJob,
   KnowledgeEntry,
   Reservation,
@@ -118,6 +120,23 @@ function getJobCommentProofCount(job: FieldJob): number {
     (acc, item) => acc + Math.max(item.kind === "comment" ? 1 : 0, item.attachments?.length ?? 0),
     0
   )
+}
+
+function matchesVendorWorkerScope(
+  job: FieldJob,
+  actor?: DevActorClaims
+): boolean {
+  if (!actor || job.ticketId == null) return true
+  const selectedVendorId = actor.vendor_id ?? null
+  if (selectedVendorId != null && job.vendorId != null && job.vendorId !== selectedVendorId) {
+    return false
+  }
+  const selectedWorkerId = actor.worker_id ?? null
+  const jobWorkerId = job.workerId ?? null
+  if (selectedWorkerId != null && jobWorkerId != null && jobWorkerId !== selectedWorkerId) {
+    return false
+  }
+  return true
 }
 
 function isJobDone(job: FieldJob): boolean {
@@ -379,6 +398,7 @@ export function VendorTechnicianPage() {
     recordCaseDecision,
     toggleJobChecklist,
     acceptVendorJob,
+    reportVendorTimeOff,
     completeJob,
     flagJobBlocker,
   } = useArbioStore()
@@ -401,7 +421,7 @@ export function VendorTechnicianPage() {
   )
 
   const [city, setCity] = React.useState<CityFilter>("all")
-  const [selectedVendorSub, setSelectedVendorSub] = React.useState<string>("")
+  const [selectedVendorKey, setSelectedVendorKey] = React.useState<string>("")
   const [acceptingJobId, setAcceptingJobId] = React.useState<number | null>(null)
   const [completingKey, setCompletingKey] = React.useState<string | null>(null)
   const [showHealthyLocks, setShowHealthyLocks] = React.useState(false)
@@ -489,6 +509,11 @@ export function VendorTechnicianPage() {
     [maintenanceJobs]
   )
 
+  const getVendorPersonaKey = React.useCallback(
+    (persona: DevPersona) => persona.claims.sub,
+    []
+  )
+
   const vendorPersonas = React.useMemo(
     () => personas.filter((p) => p.claims.role === "vendor"),
     [personas]
@@ -497,36 +522,48 @@ export function VendorTechnicianPage() {
   // Stable default vendor derived solely from personas (never shifts when SSE jobs stream in)
   const defaultVendorPersona = React.useMemo(() => {
     if (vendorPersonas.length === 0) return undefined
+    const textOf = (p: DevPersona) => `${p.label} ${p.claims.name ?? ""}`.toLowerCase()
     return (
+      vendorPersonas.find((p) => textOf(p).includes("kowalczyk")) ??
       vendorPersonas.find((p) =>
-        `${p.label} ${p.claims.name ?? ""}`.toLowerCase().includes("kowalczyk")
-      ) ?? vendorPersonas[0]
+        /tech|handwerk|installat|plumb|maint|electr|heat/i.test(textOf(p))
+      ) ??
+      vendorPersonas.find((p) => !/clean|housekeep|sauber/i.test(textOf(p))) ??
+      vendorPersonas[0]
     )
   }, [vendorPersonas])
 
   const activeVendorPersona = React.useMemo(
     () =>
-      (selectedVendorSub
-        ? vendorPersonas.find((p) => p.claims.sub === selectedVendorSub)
+      (selectedVendorKey
+        ? vendorPersonas.find((p) => getVendorPersonaKey(p) === selectedVendorKey)
         : undefined) ?? defaultVendorPersona,
-    [selectedVendorSub, vendorPersonas, defaultVendorPersona]
+    [selectedVendorKey, vendorPersonas, defaultVendorPersona, getVendorPersonaKey]
   )
 
-  const selectedVendorActor: DevActorClaims | undefined = activeVendorPersona?.claims
+  const activeVendorPersonaKey = activeVendorPersona
+    ? getVendorPersonaKey(activeVendorPersona)
+    : ""
+
+  const selectedVendorActor: DevActorClaims | undefined = React.useMemo(() => {
+    const claims = activeVendorPersona?.claims
+    if (!claims) return undefined
+    return {
+      ...claims,
+      ...(claims.vendor_id != null ? { vendor_id: claims.vendor_id } : {}),
+      ...(claims.worker_id != null ? { worker_id: claims.worker_id } : {}),
+    }
+  }, [activeVendorPersona])
   const activeVendorAuthorName = activeVendorPersona?.claims.name ?? "Sophie Wendt"
 
   const openBackendJobs = React.useMemo(() => {
-    const selectedVendorId = selectedVendorActor?.vendor_id ?? null
     return openMaintenanceJobs
       .filter((j) => {
         if (j.ticketId == null) return false
-        if (selectedVendorId != null && j.vendorId != null) {
-          return j.vendorId === selectedVendorId
-        }
-        return true
+        return matchesVendorWorkerScope(j, selectedVendorActor)
       })
       .sort((a, b) => (b.ticketId ?? 0) - (a.ticketId ?? 0))
-  }, [openMaintenanceJobs, selectedVendorActor?.vendor_id])
+  }, [openMaintenanceJobs, selectedVendorActor])
 
   const openBacklogJobs = React.useMemo(
     () => openMaintenanceJobs.filter((j) => j.ticketId == null),
@@ -534,15 +571,14 @@ export function VendorTechnicianPage() {
   )
 
   const finishedMaintenanceJobs = React.useMemo(() => {
-    const selectedVendorId = selectedVendorActor?.vendor_id ?? null
     return maintenanceJobs.filter((j) => {
       if (!isJobDone(j)) return false
-      if (selectedVendorId != null && j.ticketId != null && j.vendorId != null) {
-        return j.vendorId === selectedVendorId
+      if (j.ticketId != null) {
+        return matchesVendorWorkerScope(j, selectedVendorActor)
       }
       return true
     })
-  }, [maintenanceJobs, selectedVendorActor?.vendor_id])
+  }, [maintenanceJobs, selectedVendorActor])
 
   const filteredLocks = React.useMemo(() => {
     return smartLocks
@@ -633,11 +669,18 @@ export function VendorTechnicianPage() {
   )
 
   const handleAcceptVendorJob = React.useCallback(
-    async (jobId: number, options?: { openDrawerOnSuccess?: boolean }): Promise<boolean> => {
+    async (
+      jobId: number,
+      options?: { openDrawerOnSuccess?: boolean; offerGeneration?: number | null }
+    ): Promise<boolean> => {
       if (acceptingJobId === jobId) return false
       setAcceptingJobId(jobId)
       try {
-        const ok = await acceptVendorJob(jobId, selectedVendorActor)
+        const ok = await acceptVendorJob(jobId, selectedVendorActor, {
+          ...(options?.offerGeneration !== undefined
+            ? { offerGeneration: options.offerGeneration }
+            : {}),
+        })
         if (ok && options?.openDrawerOnSuccess) {
           openTicketDrawer({ kind: "job", jobId })
         }
@@ -685,9 +728,27 @@ export function VendorTechnicianPage() {
         openTicketDrawer({ kind: "job", jobId: job.jobId })
         return false
       }
+      if (job.ticketId != null && job.proofType === "staff_note") {
+        toast.add({
+          title: `Observation note required for Ticket #${job.ticketId}`,
+          description: "Enter what you observed on site in the proof drawer before marking finished.",
+          type: "warning",
+        })
+        openTicketDrawer({ kind: "job", jobId: job.jobId })
+        return false
+      }
+      const renderedOfferGeneration = job.plannerManaged
+        ? (job.offerGeneration ?? null)
+        : undefined
       setCompletingKey(key)
       try {
-        return await completeJob(job.jobId, undefined, { actorOverride: selectedVendorActor })
+        return await completeJob(job.jobId, undefined, {
+          actorOverride: selectedVendorActor,
+          ...(renderedOfferGeneration !== undefined
+            ? { offerGeneration: renderedOfferGeneration }
+            : {}),
+          startedAt: job.startedAt ?? null,
+        })
       } finally {
         setCompletingKey((prev) => (prev === key ? null : prev))
       }
@@ -749,11 +810,38 @@ export function VendorTechnicianPage() {
           }
           return false
         }
+        if (linkedJob.proofType === "staff_note" && !(payload?.note && payload.note.trim())) {
+          const msg =
+            "Observation note is required. Enter what you observed on site before marking finished."
+          payload?.onResult?.({ ok: false, message: msg, missingProof: true })
+          toast.add({
+            title: `Observation note required for Ticket #${linkedJob.ticketId}`,
+            description: msg,
+            type: "warning",
+          })
+          if (!ticketTarget) {
+            openTicketDrawer({ kind: "case", caseId: cs.id })
+          }
+          return false
+        }
+        const renderedOfferGeneration =
+          payload?.offerGeneration !== undefined
+            ? payload.offerGeneration
+            : linkedJob.plannerManaged
+              ? (linkedJob.offerGeneration ?? null)
+              : undefined
         setCompletingKey(key)
         try {
           return await completeJob(linkedJob.jobId, payload?.note, {
             files: payload?.files,
             actorOverride: selectedVendorActor,
+            ...(renderedOfferGeneration !== undefined
+              ? { offerGeneration: renderedOfferGeneration }
+              : {}),
+            startedAt:
+              payload && "startedAt" in payload
+                ? payload.startedAt
+                : (linkedJob.startedAt ?? null),
             onResult: payload?.onResult,
           })
         } finally {
@@ -978,12 +1066,26 @@ export function VendorTechnicianPage() {
       if (isJobDone(activeTicketJob) || isQuoteOrHoldBlocked(activeTicketJob)) {
         return undefined
       }
-      return (payload?: PrimaryCompletePayload) =>
-        completeJob(activeTicketJob.jobId, payload?.note, {
+      return (payload?: PrimaryCompletePayload) => {
+        const renderedOfferGeneration =
+          payload?.offerGeneration !== undefined
+            ? payload.offerGeneration
+            : activeTicketJob.plannerManaged
+              ? (activeTicketJob.offerGeneration ?? null)
+              : undefined
+        return completeJob(activeTicketJob.jobId, payload?.note, {
           files: payload?.files,
           actorOverride: selectedVendorActor,
+          ...(renderedOfferGeneration !== undefined
+            ? { offerGeneration: renderedOfferGeneration }
+            : {}),
+          startedAt:
+            payload && "startedAt" in payload
+              ? payload.startedAt
+              : (activeTicketJob.startedAt ?? null),
           onResult: payload?.onResult,
         })
+      }
     }
     if (activeTicketLinkedJob && isQuoteOrHoldBlocked(activeTicketLinkedJob)) {
       return undefined
@@ -1095,15 +1197,18 @@ export function VendorTechnicianPage() {
                   </span>
                   <select
                     aria-label="Select active vendor persona"
-                    value={activeVendorPersona?.claims.sub ?? ""}
-                    onChange={(e) => setSelectedVendorSub(e.target.value)}
+                    value={activeVendorPersonaKey}
+                    onChange={(e) => setSelectedVendorKey(e.target.value)}
                     className="max-w-48 truncate bg-transparent py-0.5 text-xs font-medium text-title outline-none"
                   >
-                    {vendorPersonas.map((p) => (
-                      <option key={p.claims.sub} value={p.claims.sub}>
-                        {p.label}
-                      </option>
-                    ))}
+                    {vendorPersonas.map((p) => {
+                      const personaKey = getVendorPersonaKey(p)
+                      return (
+                        <option key={personaKey} value={personaKey}>
+                          {p.label}
+                        </option>
+                      )
+                    })}
                   </select>
                 </label>
               )}
@@ -1117,6 +1222,22 @@ export function VendorTechnicianPage() {
               />
             </div>
           </div>
+
+          <VendorTimeOffCard
+            key={activeVendorPersonaKey || "default"}
+            workerLabel={activeVendorPersona?.label ?? activeVendorAuthorName}
+            onSubmitTimeOff={({ from, to, reason }) =>
+              reportVendorTimeOff(
+                {
+                  from,
+                  to,
+                  reason,
+                  workerId: selectedVendorActor?.worker_id ?? undefined,
+                },
+                selectedVendorActor
+              )
+            }
+          />
 
           {/* Responsive 2-column Desktop (Dispatch Queue 7 cols + Smart Lock Monitor 5 cols) / Single-tab Mobile */}
           <div
@@ -1170,12 +1291,11 @@ export function VendorTechnicianPage() {
                       const quoteBlocked = isQuoteOrHoldBlocked(job)
                       const estimateNeeded = needsEstimate(job)
                       const estimateBadge = getJobEstimateBadge(job)
-                      const isVendorMismatch = Boolean(
-                        job.vendorId != null && selectedVendorActor?.vendor_id !== job.vendorId
-                      )
+                      const isVendorMismatch = !matchesVendorWorkerScope(job, selectedVendorActor)
+                      const isStarted = Boolean(job.startedAt || job.rawStatus === "in_progress")
                       const commentProofCount = getJobCommentProofCount(job)
                       const rawStatusVariant =
-                        job.rawStatus === "proven" || job.rawStatus === "closed"
+                        job.rawStatus === "proven" || job.rawStatus === "closed" || isStarted
                           ? "success"
                           : isBlocked || isCancelled || job.rawStatus === "needs_owner"
                             ? "destructive"
@@ -1184,7 +1304,9 @@ export function VendorTechnicianPage() {
                               : "secondary"
                       const rawStatusLabel = isDoneClaimed
                         ? "Awaiting proof"
-                        : (job.rawStatus ?? job.statusName).replace(/_/g, " ")
+                        : isStarted
+                          ? "In progress"
+                          : (job.rawStatus ?? job.statusName).replace(/_/g, " ")
 
                       return (
                         <article
@@ -1283,6 +1405,9 @@ export function VendorTechnicianPage() {
                                   onClick={() =>
                                     void handleAcceptVendorJob(job.jobId, {
                                       openDrawerOnSuccess: true,
+                                      ...(job.plannerManaged
+                                        ? { offerGeneration: job.offerGeneration ?? null }
+                                        : {}),
                                     })
                                   }
                                   className="col-span-2 min-h-11 gap-1.5 px-3 sm:col-span-1 sm:min-h-9"
@@ -1349,7 +1474,13 @@ export function VendorTechnicianPage() {
                                     type="button"
                                     variant="default"
                                     disabled={acceptingJobId === job.jobId}
-                                    onClick={() => void handleAcceptVendorJob(job.jobId)}
+                                    onClick={() =>
+                                      void handleAcceptVendorJob(job.jobId, {
+                                        ...(job.plannerManaged
+                                          ? { offerGeneration: job.offerGeneration ?? null }
+                                          : {}),
+                                      })
+                                    }
                                     className="col-span-2 min-h-11 gap-1.5 px-3 sm:col-span-1 sm:min-h-9"
                                   >
                                     <CheckIcon className="size-4 shrink-0" />
@@ -1685,6 +1816,9 @@ export function VendorTechnicianPage() {
                                 onClick={() =>
                                   void handleAcceptVendorJob(linkedBackendJob.jobId, {
                                     openDrawerOnSuccess: Boolean(linkedBackendJob.quoteRequired),
+                                    ...(linkedBackendJob.plannerManaged
+                                      ? { offerGeneration: linkedBackendJob.offerGeneration ?? null }
+                                      : {}),
                                   })
                                 }
                                 className="col-span-2 min-h-11 gap-1.5 px-3 sm:col-span-1 sm:min-h-9"
@@ -1830,9 +1964,15 @@ export function VendorTechnicianPage() {
                   selectedVendorActor={selectedVendorActor}
                   acceptingJobId={acceptingJobId}
                   completingKey={completingKey}
-                  onAcceptJob={(jobId, openDrawerOnSuccess) =>
-                    void handleAcceptVendorJob(jobId, { openDrawerOnSuccess })
-                  }
+                  onAcceptJob={(jobId, openDrawerOnSuccess) => {
+                    const renderedJob = jobs.find((j) => j.jobId === jobId)
+                    void handleAcceptVendorJob(jobId, {
+                      openDrawerOnSuccess,
+                      ...(renderedJob?.plannerManaged
+                        ? { offerGeneration: renderedJob.offerGeneration ?? null }
+                        : {}),
+                    })
+                  }}
                   onToggleJobChecklist={toggleJobChecklist}
                   onCompleteJob={(job) => void handleQuickCompleteJob(job)}
                   onToggleCaseTask={toggleCaseTask}

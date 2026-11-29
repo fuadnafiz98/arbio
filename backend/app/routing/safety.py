@@ -88,14 +88,27 @@ async def _record_mould_fault(
 
 
 async def apply_guest_safety(
-    tx: Tx, services: Any, case: Row, event: Row, text: str, flags: list[str]
+    tx: Tx,
+    services: Any,
+    case: Row,
+    event: Row,
+    text: str,
+    flags: list[str],
+    *,
+    batch_event_ids: tuple[int, ...] = (),
 ) -> Row:
     if not {"danger", "health"} & set(flags):
         return case
     session = await ensure(tx, "case", case["id"])
     if "danger" in flags:
         return await screen_danger(
-            tx, services, case, text, event_id=event["id"], session_id=session["id"]
+            tx,
+            services,
+            case,
+            text,
+            event_id=event["id"],
+            batch_event_ids=batch_event_ids,
+            session_id=session["id"],
         )
 
     if case["last_guest_message_at"]:

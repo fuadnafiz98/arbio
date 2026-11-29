@@ -62,6 +62,14 @@ import {
   type UnlockResponse,
   type VoiceNoteResponse,
 } from "@/lib/api-client"
+import {
+  postCaseNote,
+  postCaseReleaseToAi,
+  postTicketDecision,
+  postVendorDeclineTicket,
+  postVendorStartTicket,
+  postVendorTimeOff,
+} from "@/lib/peak-season-api"
 
 const snapshot = rawSnapshot as unknown as {
   meta: { snapshotAt: string; timezone: string; note: string }
@@ -1010,7 +1018,19 @@ const INITIAL_OWNER_MESSAGES: OwnerMessage[] = [
 
 function enrichJobs(jobs: FieldJob[]): FieldJob[] {
   return jobs.map((job) => {
-    const isHousekeeping = job.department === "housekeeping"
+    // Live backend tickets (especially planner-managed work) must never receive synthetic
+    // demo checklists or unrelated unit-hardcoded "already checked" notes.
+    if (job.ticketId != null) {
+      return {
+        ...job,
+        checklist: job.checklist ?? [],
+        alreadyChecked: job.alreadyChecked ?? [],
+        blocker: job.blocker ?? null,
+      }
+    }
+
+    const isHousekeeping =
+      job.department === "housekeeping" || job.department === "cleaning"
     const isDone = job.status === "finished"
     const checklist = isHousekeeping
       ? [
@@ -1082,6 +1102,9 @@ interface ArbioStoreValue {
   agentRunsByReservation: Record<string, AgentRunState>
   readNotificationIds: string[]
   acknowledgedCleanerAlertIds: string[]
+  planningEventSeq: number
+  investigationEventSeq: number
+  lastInvestigationEvent: { event_id?: number; status?: string; ticket_id?: number | null } | null
   // Actions
   markNotificationRead: (id: string) => void
   markAllNotificationsRead: (ids: string[]) => void
@@ -1119,8 +1142,9 @@ interface ArbioStoreValue {
     options?: {
       attachments?: CaseProofAttachment[]
       role?: "technician" | "cleaner" | "admin"
+      actorOverride?: DevActorClaims
     }
-  ) => void
+  ) => Promise<boolean>
   addJobComment: (
     jobId: number,
     body: string,
@@ -1147,8 +1171,37 @@ interface ArbioStoreValue {
   acceptVendorJob: (
     jobId: number,
     actorOverride?: DevActorClaims,
-    options?: { onError?: (message: string) => void }
+    options?: {
+      onError?: (message: string) => void
+      workerId?: number | null
+      offerGeneration?: number | null
+    }
   ) => Promise<boolean>
+  startVendorJob: (
+    jobId: number,
+    actorOverride?: DevActorClaims,
+    options?: { offerGeneration?: number | null; startedAt?: string | null }
+  ) => Promise<{ ok: boolean; status?: string; error?: string }>
+  declineVendorJob: (
+    jobId: number,
+    reason: string,
+    actorOverride?: DevActorClaims,
+    options?: { offerGeneration?: number | null }
+  ) => Promise<{ ok: boolean; handedTo?: string; error?: string }>
+  reportVendorTimeOff: (
+    payload: { from: string; to: string; reason?: string; workerId?: number },
+    actorOverride?: DevActorClaims
+  ) => Promise<{ ok: boolean; handedBackCount?: number; error?: string }>
+  decideServerTicket: (
+    ticketId: number,
+    payload: { option_id?: string; answer?: string; note?: string },
+    actorOverride?: DevActorClaims
+  ) => Promise<{ ok: boolean; status?: string; error?: string }>
+  releaseCaseToAi: (
+    caseId: string,
+    note?: string,
+    actorOverride?: DevActorClaims
+  ) => Promise<{ ok: boolean; error?: string }>
   submitVendorEstimate: (
     jobId: number,
     payload: {
@@ -1179,6 +1232,8 @@ interface ArbioStoreValue {
       files?: File[]
       photoUrls?: string[]
       actorOverride?: DevActorClaims
+      offerGeneration?: number | null
+      startedAt?: string | null
       onResult?: (res: {
         ok: boolean
         status?: string
@@ -1239,96 +1294,6 @@ const ArbioStoreContext =
     undefined
   ))
 
-const OPS_OVERLAY_STORAGE_KEY = "arbio-ops-overlay-v1"
-
-interface OpsPersistenceOverlay {
-  casesById?: Record<string, CaseRecord>
-  createdCaseIds?: string[]
-  jobsById?: Record<string, FieldJob>
-  ownerApprovalsById?: Record<string, OwnerApproval>
-  smartLocksById?: Record<string, SmartLockDevice>
-  extraOwnerMessages?: OwnerMessage[]
-  readNotificationIds?: string[]
-  acknowledgedCleanerAlertIds?: string[]
-}
-
-function loadOpsOverlay(): OpsPersistenceOverlay {
-  if (typeof window === "undefined") return {}
-  try {
-    const raw = window.localStorage.getItem(OPS_OVERLAY_STORAGE_KEY)
-    if (!raw) return {}
-    const parsed = JSON.parse(raw) as OpsPersistenceOverlay
-    return parsed && typeof parsed === "object" ? parsed : {}
-  } catch {
-    return {}
-  }
-}
-
-function mutateOpsOverlay(
-  updater: (prev: OpsPersistenceOverlay) => OpsPersistenceOverlay
-): void {
-  if (typeof window === "undefined") return
-  try {
-    const current = loadOpsOverlay()
-    const next = updater(current)
-    window.localStorage.setItem(OPS_OVERLAY_STORAGE_KEY, JSON.stringify(next))
-  } catch {
-    // Ignore storage quota / private mode failures
-  }
-}
-
-function applyCasesOverlay(base: CaseRecord[], overlay: OpsPersistenceOverlay): CaseRecord[] {
-  const casesById = overlay.casesById
-  if (!casesById || Object.keys(casesById).length === 0) return base
-  const baseIds = new Set(base.map((c) => c.id))
-  const createdIds = (overlay.createdCaseIds ?? []).filter(
-    (id) => !baseIds.has(id) && Boolean(casesById[id])
-  )
-  const created = createdIds.map((id) => casesById[id]!)
-  const merged = base.map((cs) => (casesById[cs.id] ? casesById[cs.id]! : cs))
-  return [...created, ...merged]
-}
-
-function applyJobsOverlay(base: FieldJob[], overlay: OpsPersistenceOverlay): FieldJob[] {
-  const jobsById = overlay.jobsById
-  if (!jobsById || Object.keys(jobsById).length === 0) return base
-  return base.map((job) => {
-    const saved = jobsById[String(job.jobId)]
-    return saved ? { ...job, ...saved } : job
-  })
-}
-
-function applyApprovalsOverlay(
-  base: OwnerApproval[],
-  overlay: OpsPersistenceOverlay
-): OwnerApproval[] {
-  const byId = overlay.ownerApprovalsById
-  if (!byId || Object.keys(byId).length === 0) return base
-  return base.map((app) => (byId[app.id] ? { ...app, ...byId[app.id]! } : app))
-}
-
-function applyLocksOverlay(
-  base: SmartLockDevice[],
-  overlay: OpsPersistenceOverlay
-): SmartLockDevice[] {
-  const byId = overlay.smartLocksById
-  if (!byId || Object.keys(byId).length === 0) return base
-  return base.map((lock) =>
-    byId[lock.resourceId] ? { ...lock, ...byId[lock.resourceId]! } : lock
-  )
-}
-
-function applyOwnerMessagesOverlay(
-  base: OwnerMessage[],
-  overlay: OpsPersistenceOverlay
-): OwnerMessage[] {
-  const extra = overlay.extraOwnerMessages
-  if (!extra || extra.length === 0) return base
-  const existingIds = new Set(base.map((m) => m.id))
-  const appended = extra.filter((m) => !existingIds.has(m.id))
-  return appended.length > 0 ? [...base, ...appended] : base
-}
-
 function mergeMessageUnique(list: ChatMessage[], incoming: ChatMessage): ChatMessage[] {
   if (list.some((m) => m.id === incoming.id)) {
     return list.map((m) =>
@@ -1351,40 +1316,34 @@ function mergeMessageUnique(list: ChatMessage[], incoming: ChatMessage): ChatMes
   return [...list, incoming]
 }
 
+function resolveOfferGeneration(job?: FieldJob, explicit?: number | null): number | undefined {
+  // Always honor the exact offer_generation captured from the rendered assignment
+  // (including 0, or explicit null so a stale rendered view is never silently upgraded).
+  if (explicit !== undefined) return explicit ?? undefined
+  if (job?.plannerManaged && job.offerGeneration != null) return job.offerGeneration
+  return undefined
+}
+
 export function ArbioStoreProvider({ children }: { children: React.ReactNode }) {
   const [snapshotAt, setSnapshotAt] = React.useState<string>(snapshot.meta.snapshotAt)
   const [backendConnected, setBackendConnected] = React.useState(false)
   const [units, setUnits] = React.useState<ArbioUnit[]>(snapshot.units)
-  const [smartLocks, setSmartLocks] = React.useState<SmartLockDevice[]>(() =>
-    applyLocksOverlay(snapshot.smartLocks, loadOpsOverlay())
-  )
+  const [smartLocks, setSmartLocks] = React.useState<SmartLockDevice[]>(snapshot.smartLocks)
   const [accessCodes, setAccessCodes] = React.useState<AccessCode[]>(snapshot.accessCodes)
   const [reservations, setReservations] = React.useState<Reservation[]>(snapshot.reservations)
   const [conversations, setConversations] = React.useState<Conversation[]>(snapshot.conversations)
-  const [jobs, setJobs] = React.useState<FieldJob[]>(() =>
-    applyJobsOverlay(enrichJobs(snapshot.jobs), loadOpsOverlay())
-  )
+  const [jobs, setJobs] = React.useState<FieldJob[]>(() => enrichJobs(snapshot.jobs))
   const [knowledge, setKnowledge] = React.useState<KnowledgeEntry[]>(snapshot.knowledge)
   const [people, setPeople] = React.useState<PersonRecord[]>(snapshot.people)
   const [emails, setEmails] = React.useState<OpsEmail[]>(snapshot.emails)
   const [situations, setSituations] = React.useState<SituationRecord[]>(snapshot.situations)
-  const [cases, setCases] = React.useState<CaseRecord[]>(() =>
-    applyCasesOverlay(INITIAL_CASES, loadOpsOverlay())
-  )
-  const [ownerApprovals, setOwnerApprovals] = React.useState<OwnerApproval[]>(() =>
-    applyApprovalsOverlay(INITIAL_OWNER_APPROVALS, loadOpsOverlay())
-  )
-  const [ownerMessages, setOwnerMessages] = React.useState<OwnerMessage[]>(() =>
-    applyOwnerMessagesOverlay(INITIAL_OWNER_MESSAGES, loadOpsOverlay())
-  )
+  const [cases, setCases] = React.useState<CaseRecord[]>(INITIAL_CASES)
+  const [ownerApprovals, setOwnerApprovals] = React.useState<OwnerApproval[]>(INITIAL_OWNER_APPROVALS)
+  const [ownerMessages, setOwnerMessages] = React.useState<OwnerMessage[]>(INITIAL_OWNER_MESSAGES)
   const [guestEntryConsents, setGuestEntryConsents] = React.useState<GuestEntryConsent[]>([])
   const [personas, setPersonas] = React.useState<DevPersona[]>([])
-  const [readNotificationIds, setReadNotificationIds] = React.useState<string[]>(
-    () => loadOpsOverlay().readNotificationIds ?? []
-  )
-  const [acknowledgedCleanerAlertIds, setAcknowledgedCleanerAlertIds] = React.useState<string[]>(
-    () => loadOpsOverlay().acknowledgedCleanerAlertIds ?? []
-  )
+  const [readNotificationIds, setReadNotificationIds] = React.useState<string[]>([])
+  const [acknowledgedCleanerAlertIds, setAcknowledgedCleanerAlertIds] = React.useState<string[]>([])
   const [activeCalls, setActiveCalls] = React.useState<CallSession[]>([])
   const [copilotCardsByConv, setCopilotCardsByConv] = React.useState<Record<string, CopilotCard>>(
     {}
@@ -1399,6 +1358,13 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
   const [agentRunsByReservation, setAgentRunsByReservation] = React.useState<
     Record<string, AgentRunState>
   >({})
+  const [planningEventSeq, setPlanningEventSeq] = React.useState(0)
+  const [investigationEventSeq, setInvestigationEventSeq] = React.useState(0)
+  const [lastInvestigationEvent, setLastInvestigationEvent] = React.useState<{
+    event_id?: number
+    status?: string
+    ticket_id?: number | null
+  } | null>(null)
 
   const backendConnectedRef = React.useRef(false)
   const casesRef = React.useRef(cases)
@@ -1416,6 +1382,11 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
   const inFlightCompleteJobIdsRef = React.useRef<Set<number>>(new Set())
   const inFlightEntryConsentIdsRef = React.useRef<Set<number>>(new Set())
   const inFlightHandoverTicketIdsRef = React.useRef<Set<number>>(new Set())
+  const inFlightStartJobIdsRef = React.useRef<Set<number>>(new Set())
+  const inFlightDeclineJobIdsRef = React.useRef<Set<number>>(new Set())
+  const inFlightVendorTimeOffRef = React.useRef<boolean>(false)
+  const inFlightDecisionTicketIdsRef = React.useRef<Set<number>>(new Set())
+  const inFlightReleaseCaseIdsRef = React.useRef<Set<string>>(new Set())
 
   React.useEffect(() => {
     backendConnectedRef.current = backendConnected
@@ -1572,6 +1543,8 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
               status: raw.status ?? "ringing",
               initiatedBy: raw.initiatedBy ?? "guest",
               operatorId: raw.operatorId ?? null,
+              handoffStatus: raw.handoffStatus ?? null,
+              handoffTicketId: raw.handoffTicketId ?? null,
               cameraEnabled: raw.cameraEnabled ?? false,
               language: raw.language ?? null,
               startedAt: raw.startedAt ?? new Date().toISOString(),
@@ -1595,14 +1568,11 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
 
   const applyServerBootstrap = React.useCallback(
     (data: Awaited<ReturnType<typeof fetchBootstrap>>, requestedAtMs: number) => {
-      const overlay = loadOpsOverlay()
       if (data.snapshotAt) setSnapshotAt(data.snapshotAt)
       if (Array.isArray(data.units) && data.units.length > 0) setUnits(data.units)
       if (Array.isArray(data.smartLocks)) {
-        // Preserve unrelated local-only smart-lock overlay edits
-        const mergedLocks = applyLocksOverlay(data.smartLocks, overlay)
-        smartLocksRef.current = mergedLocks
-        setSmartLocks(mergedLocks)
+        smartLocksRef.current = data.smartLocks
+        setSmartLocks(data.smartLocks)
       }
       if (Array.isArray(data.accessCodes)) setAccessCodes(data.accessCodes)
       if (Array.isArray(data.reservations) && data.reservations.length > 0) {
@@ -1708,8 +1678,7 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
         setOwnerApprovals(mergedApprovals)
       }
       if (Array.isArray(data.ownerMessages)) {
-        // Preserve unrelated local-only owner-message overlay edits
-        setOwnerMessages(applyOwnerMessagesOverlay(data.ownerMessages, overlay))
+        setOwnerMessages(data.ownerMessages)
       }
       if (Array.isArray(data.guestEntryConsents)) {
         const currentById = new Map(
@@ -2231,10 +2200,38 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       }
     })
 
+    es.addEventListener("planning.updated", () => {
+      setPlanningEventSeq((n) => n + 1)
+      void refreshBootstrap()
+    })
+
+    es.addEventListener("investigation.updated", (ev) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent<string>).data) as {
+          event_id?: number
+          status?: string
+          ticket_id?: number | null
+        }
+        if (parsed && typeof parsed === "object") {
+          setLastInvestigationEvent({
+            ...(typeof parsed.event_id === "number" ? { event_id: parsed.event_id } : {}),
+            ...(typeof parsed.status === "string" ? { status: parsed.status } : {}),
+            ...(parsed.ticket_id === null || typeof parsed.ticket_id === "number"
+              ? { ticket_id: parsed.ticket_id }
+              : {}),
+          })
+        }
+      } catch {
+        // Ignore malformed SSE payload
+      }
+      setInvestigationEventSeq((n) => n + 1)
+    })
+
     return () => {
       es?.close()
     }
   }, [
+    refreshBootstrap,
     sseReconnectNonce,
     upsertCaseRecord,
     upsertCallSession,
@@ -2643,32 +2640,24 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
   }, [])
 
   const markNotificationRead = React.useCallback((id: string) => {
-    setReadNotificationIds((prev) => {
-      if (prev.includes(id)) return prev
-      const next = [...prev, id]
-      mutateOpsOverlay((ov) => ({ ...ov, readNotificationIds: next }))
-      return next
-    })
+    setReadNotificationIds((prev) => (prev.includes(id) ? prev : [...prev, id]))
   }, [])
 
   const markAllNotificationsRead = React.useCallback((ids: string[]) => {
-    setReadNotificationIds((prev) => {
-      const next = Array.from(new Set([...prev, ...ids]))
-      mutateOpsOverlay((ov) => ({ ...ov, readNotificationIds: next }))
-      return next
-    })
+    setReadNotificationIds((prev) => Array.from(new Set([...prev, ...ids])))
   }, [])
 
   const toggleCleanerAlertAcknowledged = React.useCallback((id: string) => {
-    setAcknowledgedCleanerAlertIds((prev) => {
-      const next = prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
-      mutateOpsOverlay((ov) => ({ ...ov, acknowledgedCleanerAlertIds: next }))
-      return next
-    })
+    setAcknowledgedCleanerAlertIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    )
   }, [])
 
   const updateSmartLockBattery = React.useCallback(
     (lockId: string, batteryLevel: number, status?: SmartLockDevice["status"]) => {
+      if (backendConnectedRef.current) {
+        return
+      }
       const nextLocks = smartLocksRef.current.map((l) =>
         l.resourceId === lockId
           ? {
@@ -2680,13 +2669,6 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       )
       smartLocksRef.current = nextLocks
       setSmartLocks(nextLocks)
-      const updated = nextLocks.find((l) => l.resourceId === lockId)
-      if (updated) {
-        mutateOpsOverlay((ov) => ({
-          ...ov,
-          smartLocksById: { ...(ov.smartLocksById ?? {}), [lockId]: updated },
-        }))
-      }
     },
     []
   )
@@ -2696,13 +2678,25 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       const nextCases = casesRef.current.map((cs) => (cs.id === caseId ? transform(cs) : cs))
       casesRef.current = nextCases
       setCases(nextCases)
-      const updated = nextCases.find((cs) => cs.id === caseId)
-      if (updated) {
-        mutateOpsOverlay((ov) => ({
-          ...ov,
-          casesById: { ...(ov.casesById ?? {}), [updated.id]: updated },
-        }))
+    },
+    []
+  )
+
+  const resolveAdminActor = React.useCallback(
+    (actorOverride?: DevActorClaims, expectedTeam?: string | null): DevActorClaims | null => {
+      if (actorOverride) {
+        if (actorOverride.role !== "admin") return null
+        if (expectedTeam && actorOverride.team !== expectedTeam) return null
+        return actorOverride
       }
+      if (expectedTeam) {
+        return (
+          personasRef.current.find(
+            (p) => p.claims.role === "admin" && p.claims.team === expectedTeam
+          )?.claims ?? null
+        )
+      }
+      return personasRef.current.find((p) => p.claims.role === "admin")?.claims ?? null
     },
     []
   )
@@ -2760,16 +2754,20 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
         ],
         replayedCount: 0,
       }
+      if (backendConnectedRef.current) {
+        toast.add({
+          title: "Server-backed mode — use Operational Intake",
+          description:
+            "Cases on the live backend are created via Operational Intake or guest/device events rather than local-only drafts.",
+          type: "warning",
+        })
+        return newCase
+      }
       const nextCases = [newCase, ...casesRef.current]
       casesRef.current = nextCases
       setCases(nextCases)
-      mutateOpsOverlay((ov) => ({
-        ...ov,
-        casesById: { ...(ov.casesById ?? {}), [newCase.id]: newCase },
-        createdCaseIds: [newCase.id, ...(ov.createdCaseIds ?? []).filter((id) => id !== newCase.id)],
-      }))
       toast.add({
-        title: `${newCase.id} created`,
+        title: `${newCase.id} created (offline)`,
         description: `${newCase.title} (${newCase.ownerTeam})`,
         type: "success",
       })
@@ -2780,6 +2778,14 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
 
   const updateCaseStatus = React.useCallback(
     (caseId: string, status: CaseStatus) => {
+      if (backendConnectedRef.current && /^\d+$/.test(caseId)) {
+        toast.add({
+          title: "Status managed by server",
+          description: `Case #${caseId} status is authoritative on the server. Complete linked tickets or release the case to AI instead.`,
+          type: "warning",
+        })
+        return
+      }
       applyCaseTransform(caseId, (cs) => ({
         ...cs,
         status,
@@ -2804,6 +2810,14 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
 
   const updateCasePriority = React.useCallback(
     (caseId: string, priority: CasePriority) => {
+      if (backendConnectedRef.current && /^\d+$/.test(caseId)) {
+        toast.add({
+          title: "Priority managed by server",
+          description: `Case #${caseId} priority is authoritative on the server and cannot be overridden locally.`,
+          type: "warning",
+        })
+        return
+      }
       applyCaseTransform(caseId, (cs) => ({
         ...cs,
         priority,
@@ -2834,6 +2848,16 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
     ) => {
       const trimmed = label.trim()
       if (!trimmed) return
+      if (backendConnectedRef.current && /^\d+$/.test(caseId)) {
+        if (!options?.silent) {
+          toast.add({
+            title: "Decisions managed by server",
+            description: `Record decisions on Case #${caseId} through a server decision ticket or case note.`,
+            type: "warning",
+          })
+        }
+        return
+      }
       applyCaseTransform(caseId, (cs) => ({
         ...cs,
         timeline: [
@@ -2860,6 +2884,14 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
 
   const reassignCaseTeam = React.useCallback(
     (caseId: string, team: TeamName) => {
+      if (backendConnectedRef.current && /^\d+$/.test(caseId)) {
+        toast.add({
+          title: "Reassign via server ticket",
+          description: `Case #${caseId} team ownership is controlled by server tickets. Reassign the active ticket instead.`,
+          type: "warning",
+        })
+        return
+      }
       applyCaseTransform(caseId, (cs) => ({
         ...cs,
         ownerTeam: team,
@@ -2905,6 +2937,14 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
     (caseId: string, title: string, team: TeamName) => {
       const trimmed = title.trim()
       if (!trimmed) return
+      if (backendConnectedRef.current && /^\d+$/.test(caseId)) {
+        toast.add({
+          title: "Tasks managed by server tickets",
+          description: `Case #${caseId} tasks come from authoritative server tickets rather than local-only items.`,
+          type: "warning",
+        })
+        return
+      }
       applyCaseTransform(caseId, (cs) => ({
         ...cs,
         tasks: [
@@ -2925,6 +2965,14 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
 
   const updateCaseDetails = React.useCallback(
     (caseId: string, updates: { title?: string; summary?: string }) => {
+      if (backendConnectedRef.current && /^\d+$/.test(caseId)) {
+        toast.add({
+          title: "Case details managed by server",
+          description: `Case #${caseId} title and summary are authoritative on the server. Post a case note to add context.`,
+          type: "warning",
+        })
+        return
+      }
       const nextTitle = updates.title?.trim()
       const nextSummary = updates.summary?.trim()
       applyCaseTransform(caseId, (cs) => {
@@ -2962,18 +3010,54 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
   )
 
   const addCaseComment = React.useCallback(
-    (
+    async (
       caseId: string,
       body: string,
       author = "Lena Richter",
       options?: {
         attachments?: CaseProofAttachment[]
         role?: "technician" | "cleaner" | "admin"
+        actorOverride?: DevActorClaims
       }
-    ) => {
+    ): Promise<boolean> => {
       const trimmed = body.trim()
       const attachments = options?.attachments ?? []
-      if (!trimmed && attachments.length === 0) return
+      if (!trimmed && attachments.length === 0) return false
+
+      const noteText =
+        trimmed ||
+        `Attached ${attachments.length} ${attachments.length === 1 ? "proof item" : "proof items"}.`
+
+      if (backendConnectedRef.current && /^\d+$/.test(caseId)) {
+        const adminActor = resolveAdminActor(options?.actorOverride)
+        if (!adminActor) {
+          toast.add({
+            title: "Admin persona required",
+            description: `Select an authenticated admin staff persona to post a note on Case #${caseId}.`,
+            type: "warning",
+          })
+          return false
+        }
+        try {
+          await postCaseNote(caseId, adminActor, { text: noteText })
+          await refreshBootstrap()
+          toast.add({
+            title: "Case note saved",
+            description: `Internal note persisted on Case #${caseId}.`,
+            type: "success",
+          })
+          return true
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "Backend rejected case note."
+          toast.add({
+            title: `Could not save note on Case #${caseId}`,
+            description: msg,
+            type: "error",
+          })
+          return false
+        }
+      }
+
       applyCaseTransform(caseId, (cs) => ({
         ...cs,
         timeline: [
@@ -2983,9 +3067,7 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
             at: "Just now",
             actor: author,
             kind: "comment",
-            text:
-              trimmed ||
-              `Attached ${attachments.length} ${attachments.length === 1 ? "proof item" : "proof items"}.`,
+            text: noteText,
             role: options?.role,
             attachments: attachments.length > 0 ? attachments : undefined,
           },
@@ -2995,12 +3077,13 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
         title: attachments.length > 0 ? "Proof & comment logged" : "Comment added",
         description:
           attachments.length > 0
-            ? `Synced ${attachments.length} proof ${attachments.length === 1 ? "file" : "files"} to ${caseId}.`
-            : `Internal note posted on ${caseId}.`,
+            ? `Logged ${attachments.length} proof ${attachments.length === 1 ? "file" : "files"} on ${caseId} (offline mode).`
+            : `Internal note logged on ${caseId} (offline mode).`,
         type: "success",
       })
+      return true
     },
-    [applyCaseTransform]
+    [applyCaseTransform, refreshBootstrap, resolveAdminActor]
   )
 
   const resolveOwnerActor = React.useCallback(
@@ -3023,14 +3106,30 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
 
   const resolveVendorActor = React.useCallback(
     (job: FieldJob, actorOverride?: DevActorClaims): DevActorClaims | null => {
-      // For live backend jobs, strictly require the explicitly selected on-screen vendor actor
+      // For live backend jobs, strictly require the explicitly selected on-screen vendor/worker actor
+      // and preserve both vendor_id and worker_id claims without stripping worker_id.
       if (actorOverride?.role !== "vendor") {
+        return null
+      }
+      if (actorOverride.vendor_id == null) {
         return null
       }
       if (job.vendorId != null && actorOverride.vendor_id !== job.vendorId) {
         return null
       }
-      return actorOverride
+      const jobWorkerId = (job as FieldJob & { workerId?: number | null }).workerId
+      if (
+        jobWorkerId != null &&
+        actorOverride.worker_id != null &&
+        actorOverride.worker_id !== jobWorkerId
+      ) {
+        return null
+      }
+      return {
+        ...actorOverride,
+        vendor_id: actorOverride.vendor_id,
+        ...(actorOverride.worker_id != null ? { worker_id: actorOverride.worker_id } : {}),
+      }
     },
     []
   )
@@ -3073,7 +3172,11 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
         }
         try {
           if (targetJob.rawStatus === "offered") {
-            await postVendorAcceptTicket(targetJob.ticketId, actor, {})
+            const offerGen = resolveOfferGeneration(targetJob)
+            await postVendorAcceptTicket(targetJob.ticketId, actor, {
+              ...(actor.worker_id != null ? { worker_id: actor.worker_id } : {}),
+              ...(offerGen != null ? { offer_generation: offerGen } : {}),
+            })
             patchJobInStore(targetJob.jobId, {
               rawStatus: "accepted",
               status: "in_progress",
@@ -3128,13 +3231,6 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       )
       jobsRef.current = nextJobs
       setJobs(nextJobs)
-      const updated = nextJobs.find((j) => j.jobId === jobId)
-      if (updated) {
-        mutateOpsOverlay((ov) => ({
-          ...ov,
-          jobsById: { ...(ov.jobsById ?? {}), [String(jobId)]: updated },
-        }))
-      }
       if (targetJob) {
         const linkedCase = casesRef.current.find(
           (cs) => cs.status !== "resolved" && cs.unitResourceIds.includes(targetJob.unitResourceId)
@@ -3278,20 +3374,17 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
     })
     jobsRef.current = nextJobs
     setJobs(nextJobs)
-    const updated = nextJobs.find((j) => j.jobId === jobId)
-    if (updated) {
-      mutateOpsOverlay((ov) => ({
-        ...ov,
-        jobsById: { ...(ov.jobsById ?? {}), [String(jobId)]: updated },
-      }))
-    }
   }, [])
 
   const acceptVendorJob = React.useCallback(
     async (
       jobId: number,
       actorOverride?: DevActorClaims,
-      options?: { onError?: (message: string) => void }
+      options?: {
+        onError?: (message: string) => void
+        workerId?: number | null
+        offerGeneration?: number | null
+      }
     ): Promise<boolean> => {
       const targetJob = findJobByKey(jobId)
       if (!targetJob) return false
@@ -3316,8 +3409,13 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
         })
         return false
       }
+      const workerId = options?.workerId ?? actor.worker_id ?? undefined
+      const offerGen = resolveOfferGeneration(targetJob, options?.offerGeneration)
       try {
-        const res = await postVendorAcceptTicket(targetJob.ticketId, actor, {})
+        const res = await postVendorAcceptTicket(targetJob.ticketId, actor, {
+          ...(workerId != null ? { worker_id: workerId } : {}),
+          ...(offerGen != null ? { offer_generation: offerGen } : {}),
+        })
         const nextRawStatus = typeof res.status === "string" ? res.status : "accepted"
         patchJobInStore(targetJob.jobId, {
           rawStatus: nextRawStatus,
@@ -3555,6 +3653,8 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
         files?: File[]
         photoUrls?: string[]
         actorOverride?: DevActorClaims
+        offerGeneration?: number | null
+        startedAt?: string | null
         onResult?: (res: {
           ok: boolean
           status?: string
@@ -3638,7 +3738,9 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
         )
         const pendingFiles = options?.files ?? []
         const providedPhotoUrls = options?.photoUrls ?? []
+        const trimmedNote = note?.trim() ?? ""
         const requiresPhoto = targetJob.proofType === "photo"
+        const requiresStaffNote = targetJob.proofType === "staff_note"
         if (
           requiresPhoto &&
           pendingFiles.length === 0 &&
@@ -3654,15 +3756,30 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
           })
           return false
         }
+        if (requiresStaffNote && !trimmedNote) {
+          const msg =
+            "Observation note is required. Enter what you observed on site before marking finished."
+          options?.onResult?.({ ok: false, message: msg, missingProof: true })
+          toast.add({
+            title: `Observation note required for Ticket #${targetJob.ticketId}`,
+            description: msg,
+            type: "warning",
+          })
+          return false
+        }
 
+        const offerGen = resolveOfferGeneration(targetJob, options?.offerGeneration)
         inFlightCompleteJobIdsRef.current.add(jobId)
         try {
           if (
             targetJob.rawStatus === "offered" ||
             targetJob.rawStatus === "open" ||
-            targetJob.status === "not_started"
+            (!targetJob.rawStatus && targetJob.status === "not_started")
           ) {
-            await postVendorAcceptTicket(targetJob.ticketId, actor, {})
+            await postVendorAcceptTicket(targetJob.ticketId, actor, {
+              ...(actor.worker_id != null ? { worker_id: actor.worker_id } : {}),
+              ...(offerGen != null ? { offer_generation: offerGen } : {}),
+            })
           }
           const photos: string[] = Array.from(new Set([...existingPhotoUrls, ...providedPhotoUrls]))
           for (const file of pendingFiles) {
@@ -3681,9 +3798,14 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
             })
             return false
           }
+          const doneNote =
+            requiresStaffNote || targetJob.plannerManaged
+              ? trimmedNote
+              : trimmedNote || "Repair completed and verified on site."
           const res = await postVendorDoneTicket(targetJob.ticketId, actor, {
-            note: note?.trim() || "Repair completed and verified on site.",
+            note: doneNote,
             photos,
+            ...(offerGen != null ? { offer_generation: offerGen } : {}),
           })
           const nextRawStatus = res.status ?? "done_claimed"
           const isProven = nextRawStatus === "proven" || nextRawStatus === "closed"
@@ -3719,9 +3841,11 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
           const pendingProofMessage =
             targetJob.proofType === "photo"
               ? "Completion was recorded, but a repair photo is still required before closing. Attach a photo and submit again."
-              : targetJob.proofType === "reading"
-                ? "Completion was recorded, but a matching meter/device reading is still required before closing."
-                : "Server kept this job awaiting proof. Add the required verification evidence before closing."
+              : targetJob.proofType === "staff_note"
+                ? "Completion requires a verified staff observation note. Enter what you observed and submit again."
+                : targetJob.proofType === "reading"
+                  ? "Completion was recorded, but a matching meter/device reading is still required before closing."
+                  : "Server kept this job awaiting proof. Add the required verification evidence before closing."
 
           toast.add({
             title: isProven
@@ -3768,13 +3892,6 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       })
       jobsRef.current = nextJobs
       setJobs(nextJobs)
-      const updatedJob = nextJobs.find((j) => j.jobId === jobId)
-      if (updatedJob) {
-        mutateOpsOverlay((ov) => ({
-          ...ov,
-          jobsById: { ...(ov.jobsById ?? {}), [String(jobId)]: updatedJob },
-        }))
-      }
 
       if (targetJob) {
         const uId = targetJob.unitResourceId
@@ -3838,7 +3955,11 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
         void (async () => {
           try {
             if (targetJob.rawStatus === "offered") {
-              await postVendorAcceptTicket(targetJob.ticketId!, actor, {})
+              const offerGen = resolveOfferGeneration(targetJob)
+              await postVendorAcceptTicket(targetJob.ticketId!, actor, {
+                ...(actor.worker_id != null ? { worker_id: actor.worker_id } : {}),
+                ...(offerGen != null ? { offer_generation: offerGen } : {}),
+              })
             }
             await postVendorUpdateTicket(targetJob.ticketId!, actor, {
               note: trimmed,
@@ -3868,13 +3989,6 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       )
       jobsRef.current = nextJobs
       setJobs(nextJobs)
-      const updatedJob = nextJobs.find((j) => j.jobId === jobId)
-      if (updatedJob) {
-        mutateOpsOverlay((ov) => ({
-          ...ov,
-          jobsById: { ...(ov.jobsById ?? {}), [String(jobId)]: updatedJob },
-        }))
-      }
       if (targetJob?.unitResourceId) {
         const affectedCaseIds = casesRef.current
           .filter((cs) => cs.unitResourceIds.includes(targetJob.unitResourceId))
@@ -3985,6 +4099,383 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
     [refreshBootstrap]
   )
 
+  const startVendorJob = React.useCallback(
+    async (
+      jobId: number,
+      actorOverride?: DevActorClaims,
+      options?: { offerGeneration?: number | null; startedAt?: string | null }
+    ): Promise<{ ok: boolean; status?: string; error?: string }> => {
+      if (!backendConnectedRef.current) {
+        const msg = "Backend is offline. Cannot start server job."
+        toast.add({ title: `Start job #${jobId} failed`, description: msg, type: "error" })
+        return { ok: false, error: msg }
+      }
+      const targetJob = findJobByKey(jobId)
+      let ticketId: number | null = null
+      let actor: DevActorClaims | null = null
+      if (targetJob) {
+        if (targetJob.ticketId == null) {
+          const msg = `Job #${jobId} has no live server ticket to start.`
+          toast.add({ title: "Backend ticket ID missing", description: msg, type: "warning" })
+          return { ok: false, error: msg }
+        }
+        ticketId = targetJob.ticketId
+        actor = resolveVendorActor(targetJob, actorOverride)
+      } else if (
+        Number.isInteger(jobId) &&
+        jobId > 0 &&
+        actorOverride?.role === "vendor" &&
+        actorOverride.vendor_id != null
+      ) {
+        ticketId = jobId
+        actor = {
+          ...actorOverride,
+          vendor_id: actorOverride.vendor_id,
+          ...(actorOverride.worker_id != null ? { worker_id: actorOverride.worker_id } : {}),
+        }
+      }
+
+      if (ticketId == null) {
+        const msg = `Job #${jobId} could not be matched to a live server ticket.`
+        toast.add({ title: "Ticket not found", description: msg, type: "warning" })
+        return { ok: false, error: msg }
+      }
+      if (!actor) {
+        const assignedLabel =
+          targetJob?.assignees[0] ??
+          (targetJob?.vendorId != null ? `vendor #${targetJob.vendorId}` : "assigned vendor/worker")
+        const msg = `Ticket #${ticketId} is assigned to ${assignedLabel}. Select the matching vendor/worker persona first.`
+        toast.add({
+          title: "Select the assigned vendor/worker persona",
+          description: msg,
+          type: "warning",
+        })
+        return { ok: false, error: msg }
+      }
+      if (inFlightStartJobIdsRef.current.has(ticketId)) {
+        return { ok: false, error: "Start request is already in progress." }
+      }
+
+      const offerGen = resolveOfferGeneration(targetJob, options?.offerGeneration)
+      inFlightStartJobIdsRef.current.add(ticketId)
+      try {
+        const res = await postVendorStartTicket(
+          ticketId,
+          actor,
+          offerGen != null ? { offer_generation: offerGen } : {}
+        )
+        const nextStatus = typeof res.status === "string" ? res.status : "in_progress"
+        const serverStartedAt =
+          typeof res.started_at === "string" && res.started_at.trim()
+            ? res.started_at.trim()
+            : options?.startedAt !== undefined
+              ? options.startedAt
+              : targetJob?.startedAt ?? null
+        patchJobInStore(targetJob?.jobId ?? ticketId, {
+          startedAt: serverStartedAt,
+          status: "in_progress",
+          statusName: "In progress",
+        })
+        await refreshBootstrap()
+        window.setTimeout(() => {
+          void refreshBootstrap()
+        }, 1200)
+        toast.add({
+          title: `Ticket #${ticketId} started`,
+          description: `Work started on site as ${actor.name ?? actor.sub}.`,
+          type: "success",
+        })
+        return { ok: true, status: nextStatus }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Backend refused starting this job."
+        toast.add({
+          title: `Cannot start Ticket #${ticketId}`,
+          description: msg,
+          type: "error",
+        })
+        return { ok: false, error: msg }
+      } finally {
+        inFlightStartJobIdsRef.current.delete(ticketId)
+      }
+    },
+    [findJobByKey, patchJobInStore, refreshBootstrap, resolveVendorActor]
+  )
+
+  const declineVendorJob = React.useCallback(
+    async (
+      jobId: number,
+      reason: string,
+      actorOverride?: DevActorClaims,
+      options?: { offerGeneration?: number | null }
+    ): Promise<{ ok: boolean; handedTo?: string; error?: string }> => {
+      const trimmed = reason.trim()
+      if (!trimmed) {
+        return { ok: false, error: "Provide a reason before declining this job." }
+      }
+      if (!backendConnectedRef.current) {
+        const msg = "Backend is offline. Cannot decline server job."
+        toast.add({ title: `Decline job #${jobId} failed`, description: msg, type: "error" })
+        return { ok: false, error: msg }
+      }
+      const targetJob = findJobByKey(jobId)
+      let ticketId: number | null = null
+      let actor: DevActorClaims | null = null
+      if (targetJob) {
+        if (targetJob.ticketId == null) {
+          const msg = `Job #${jobId} has no live server ticket to decline.`
+          toast.add({ title: "Backend ticket ID missing", description: msg, type: "warning" })
+          return { ok: false, error: msg }
+        }
+        ticketId = targetJob.ticketId
+        actor = resolveVendorActor(targetJob, actorOverride)
+      } else if (
+        Number.isInteger(jobId) &&
+        jobId > 0 &&
+        actorOverride?.role === "vendor" &&
+        actorOverride.vendor_id != null
+      ) {
+        ticketId = jobId
+        actor = {
+          ...actorOverride,
+          vendor_id: actorOverride.vendor_id,
+          ...(actorOverride.worker_id != null ? { worker_id: actorOverride.worker_id } : {}),
+        }
+      }
+
+      if (ticketId == null) {
+        const msg = `Job #${jobId} could not be matched to a live server ticket.`
+        toast.add({ title: "Ticket not found", description: msg, type: "warning" })
+        return { ok: false, error: msg }
+      }
+      if (!actor) {
+        const assignedLabel =
+          targetJob?.assignees[0] ??
+          (targetJob?.vendorId != null ? `vendor #${targetJob.vendorId}` : "assigned vendor/worker")
+        const msg = `Ticket #${ticketId} is assigned to ${assignedLabel}. Select the matching vendor/worker persona first.`
+        toast.add({
+          title: "Select the assigned vendor/worker persona",
+          description: msg,
+          type: "warning",
+        })
+        return { ok: false, error: msg }
+      }
+      if (inFlightDeclineJobIdsRef.current.has(ticketId)) {
+        return { ok: false, error: "Decline request is already in progress." }
+      }
+
+      const offerGen = resolveOfferGeneration(targetJob, options?.offerGeneration)
+      inFlightDeclineJobIdsRef.current.add(ticketId)
+      try {
+        const res = await postVendorDeclineTicket(ticketId, actor, {
+          reason: trimmed,
+          ...(offerGen != null ? { offer_generation: offerGen } : {}),
+        })
+        patchJobInStore(targetJob?.jobId ?? ticketId, {
+          rawStatus: res.status || "escalated",
+          status: "blocked",
+          statusName: "Declined / Escalated",
+          blocker: trimmed,
+        })
+        await refreshBootstrap()
+        window.setTimeout(() => {
+          void refreshBootstrap()
+        }, 1200)
+        toast.add({
+          title: `Ticket #${ticketId} declined`,
+          description: res.handed_to
+            ? `Returned to ${res.handed_to} for reallocation.`
+            : "Returned to Operations for reallocation.",
+          type: "warning",
+        })
+        return { ok: true, handedTo: res.handed_to }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Backend rejected job decline."
+        toast.add({
+          title: `Could not decline Ticket #${ticketId}`,
+          description: msg,
+          type: "error",
+        })
+        return { ok: false, error: msg }
+      } finally {
+        inFlightDeclineJobIdsRef.current.delete(ticketId)
+      }
+    },
+    [findJobByKey, patchJobInStore, refreshBootstrap, resolveVendorActor]
+  )
+
+  const reportVendorTimeOff = React.useCallback(
+    async (
+      payload: { from: string; to: string; reason?: string; workerId?: number },
+      actorOverride?: DevActorClaims
+    ): Promise<{ ok: boolean; handedBackCount?: number; error?: string }> => {
+      const from = payload.from.trim()
+      const to = payload.to.trim()
+      if (!from || !to) {
+        return { ok: false, error: "Provide both start and end timestamps for unavailability." }
+      }
+      if (!backendConnectedRef.current) {
+        const msg = "Backend is offline. Cannot submit unavailability."
+        toast.add({ title: "Report unavailability failed", description: msg, type: "error" })
+        return { ok: false, error: msg }
+      }
+      if (actorOverride?.role !== "vendor" || actorOverride.vendor_id == null) {
+        const msg = "Select a vendor or worker persona before reporting unavailability."
+        toast.add({
+          title: "Vendor/worker persona required",
+          description: msg,
+          type: "warning",
+        })
+        return { ok: false, error: msg }
+      }
+      if (inFlightVendorTimeOffRef.current) {
+        return { ok: false, error: "Unavailability submission is already in progress." }
+      }
+
+      const actor: DevActorClaims = {
+        ...actorOverride,
+        vendor_id: actorOverride.vendor_id,
+        ...(actorOverride.worker_id != null ? { worker_id: actorOverride.worker_id } : {}),
+      }
+      const workerId = payload.workerId ?? actor.worker_id ?? undefined
+
+      inFlightVendorTimeOffRef.current = true
+      try {
+        const res = await postVendorTimeOff(actor, {
+          from,
+          to,
+          ...(payload.reason?.trim() ? { reason: payload.reason.trim() } : {}),
+          ...(workerId != null ? { worker_id: workerId } : {}),
+        })
+        const handedBackCount = Array.isArray(res.handed_back) ? res.handed_back.length : 0
+        await refreshBootstrap()
+        window.setTimeout(() => {
+          void refreshBootstrap()
+        }, 1200)
+        toast.add({
+          title: "Unavailability recorded",
+          description:
+            handedBackCount > 0
+              ? `${handedBackCount} ${handedBackCount === 1 ? "job" : "jobs"} handed back for replanning.`
+              : "Schedule unavailability saved on server.",
+          type: "success",
+        })
+        return { ok: true, handedBackCount }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Backend rejected unavailability report."
+        toast.add({
+          title: "Could not report unavailability",
+          description: msg,
+          type: "error",
+        })
+        return { ok: false, error: msg }
+      } finally {
+        inFlightVendorTimeOffRef.current = false
+      }
+    },
+    [refreshBootstrap]
+  )
+
+  const decideServerTicket = React.useCallback(
+    async (
+      ticketId: number,
+      payload: { option_id?: string; answer?: string; note?: string },
+      actorOverride?: DevActorClaims
+    ): Promise<{ ok: boolean; status?: string; error?: string }> => {
+      if (!backendConnectedRef.current) {
+        const msg = "Backend is offline. Cannot submit server decision."
+        toast.add({ title: `Decision #${ticketId} failed`, description: msg, type: "error" })
+        return { ok: false, error: msg }
+      }
+      if (inFlightDecisionTicketIdsRef.current.has(ticketId)) {
+        return { ok: false, error: "Decision submission is already in progress." }
+      }
+      const actor = actorOverride ?? resolveAdminActor()
+      if (!actor) {
+        const msg = "No authenticated staff persona available to submit this decision."
+        toast.add({ title: `Decision #${ticketId} failed`, description: msg, type: "warning" })
+        return { ok: false, error: msg }
+      }
+
+      inFlightDecisionTicketIdsRef.current.add(ticketId)
+      try {
+        const res = await postTicketDecision(ticketId, actor, payload)
+        const serverStatus = typeof res.status === "string" ? res.status : "decided"
+        await refreshBootstrap()
+        window.setTimeout(() => {
+          void refreshBootstrap()
+        }, 1200)
+        toast.add({
+          title: `Decision #${ticketId} recorded`,
+          description: `Server updated ticket status to ${serverStatus}.`,
+          type: "success",
+        })
+        return { ok: true, status: serverStatus }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Backend rejected ticket decision."
+        toast.add({
+          title: `Decision #${ticketId} failed`,
+          description: msg,
+          type: "error",
+        })
+        return { ok: false, error: msg }
+      } finally {
+        inFlightDecisionTicketIdsRef.current.delete(ticketId)
+      }
+    },
+    [refreshBootstrap, resolveAdminActor]
+  )
+
+  const releaseCaseToAi = React.useCallback(
+    async (
+      caseId: string,
+      note?: string,
+      actorOverride?: DevActorClaims
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!backendConnectedRef.current) {
+        const msg = "Backend is offline. Cannot release case to AI."
+        toast.add({ title: `Release Case #${caseId} failed`, description: msg, type: "error" })
+        return { ok: false, error: msg }
+      }
+      if (inFlightReleaseCaseIdsRef.current.has(caseId)) {
+        return { ok: false, error: "Release request is already in progress." }
+      }
+      const actor = resolveAdminActor(actorOverride)
+      if (!actor) {
+        const msg = "Select an authenticated admin persona to hand this case back to AI."
+        toast.add({ title: `Release Case #${caseId} failed`, description: msg, type: "warning" })
+        return { ok: false, error: msg }
+      }
+
+      inFlightReleaseCaseIdsRef.current.add(caseId)
+      try {
+        await postCaseReleaseToAi(caseId, actor, {
+          ...(note?.trim() ? { note: note.trim() } : {}),
+        })
+        await refreshBootstrap()
+        window.setTimeout(() => {
+          void refreshBootstrap()
+        }, 1200)
+        toast.add({
+          title: `Case #${caseId} handed back to AI`,
+          description: "Arbio AI has resumed autonomous handling for this case.",
+          type: "success",
+        })
+        return { ok: true }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Backend rejected releasing case to AI."
+        toast.add({
+          title: `Could not release Case #${caseId}`,
+          description: msg,
+          type: "error",
+        })
+        return { ok: false, error: msg }
+      } finally {
+        inFlightReleaseCaseIdsRef.current.delete(caseId)
+      }
+    },
+    [refreshBootstrap, resolveAdminActor]
+  )
+
   const respondOwnerApproval = React.useCallback(
     async (
       approvalId: string,
@@ -4077,13 +4568,6 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       )
       ownerApprovalsRef.current = nextApprovals
       setOwnerApprovals(nextApprovals)
-      const updatedApproval = nextApprovals.find((a) => a.id === approvalId)
-      if (updatedApproval) {
-        mutateOpsOverlay((ov) => ({
-          ...ov,
-          ownerApprovalsById: { ...(ov.ownerApprovalsById ?? {}), [approvalId]: updatedApproval },
-        }))
-      }
 
       if (target?.caseId) {
         applyCaseTransform(target.caseId, (cs) => ({
@@ -4120,6 +4604,15 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
     (ownerName: string, body: string, sender: "owner" | "pm") => {
       const trimmed = body.trim()
       if (!trimmed) return
+      if (backendConnectedRef.current) {
+        toast.add({
+          title: "Direct owner chat is offline-only",
+          description:
+            "On the live backend, send owner notes via approval decisions rather than local-only message threads.",
+          type: "warning",
+        })
+        return
+      }
       const newMsg: OwnerMessage = {
         id: `om-${Date.now()}`,
         ownerName,
@@ -4129,12 +4622,8 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
         sentAt: new Date().toISOString(),
       }
       setOwnerMessages((prev) => [...prev, newMsg])
-      mutateOpsOverlay((ov) => ({
-        ...ov,
-        extraOwnerMessages: [...(ov.extraOwnerMessages ?? []), newMsg],
-      }))
       toast.add({
-        title: "Message sent",
+        title: "Message sent (offline)",
         description:
           sender === "owner"
             ? "Delivered directly to your Arbio Property Manager."
@@ -4327,10 +4816,9 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       try {
         const res = await postHandoffVoiceSession(sessionId, reason, operatorId)
         upsertCallSession({ sessionId, status: res.status, operatorId: res.operatorId })
-        toast.add({
-          title: "Transferring to human concierge",
-          description: "Ringing Support Inbox — your live audio stays connected.",
-        })
+        if (res.status === "handoff_ringing") {
+          toast.add({ title: "Ringing the duty operator" })
+        }
       } catch (err) {
         toast.add({
           title: "Transfer failed",
@@ -4369,6 +4857,9 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       agentRunsByReservation,
       readNotificationIds,
       acknowledgedCleanerAlertIds,
+      planningEventSeq,
+      investigationEventSeq,
+      lastInvestigationEvent,
       markNotificationRead,
       markAllNotificationsRead,
       toggleCleanerAlertAcknowledged,
@@ -4392,6 +4883,11 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       toggleJobChecklist,
       refreshBootstrap,
       acceptVendorJob,
+      startVendorJob,
+      declineVendorJob,
+      reportVendorTimeOff,
+      decideServerTicket,
+      releaseCaseToAi,
       submitVendorEstimate,
       requestVendorEntry,
       respondGuestEntryConsent,
@@ -4434,6 +4930,9 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       agentRunsByReservation,
       readNotificationIds,
       acknowledgedCleanerAlertIds,
+      planningEventSeq,
+      investigationEventSeq,
+      lastInvestigationEvent,
       markNotificationRead,
       markAllNotificationsRead,
       toggleCleanerAlertAcknowledged,
@@ -4457,6 +4956,11 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       toggleJobChecklist,
       refreshBootstrap,
       acceptVendorJob,
+      startVendorJob,
+      declineVendorJob,
+      reportVendorTimeOff,
+      decideServerTicket,
+      releaseCaseToAi,
       submitVendorEstimate,
       requestVendorEntry,
       respondGuestEntryConsent,

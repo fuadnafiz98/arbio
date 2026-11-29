@@ -31,23 +31,33 @@ async def process_one(services: Any, *, queue: str | None = None) -> bool:
     status, error = "done", None
     session_ids = []
     try:
-        routed = await route(services, batch)
-        session_ids = [target.session_id for target in routed.targets]
-        for target in routed.targets:
-            try:
-                await run_turn(
-                    services,
-                    target.session_id,
-                    batch,
-                    mode=target.mode,
-                    note=target.note,
-                    observations=target.observations,
-                    confidence=target.confidence,
-                )
-            except SessionBusy:
-                status = "queued"  # another worker holds the session; try again later
-        if not routed.targets and routed.unlinked:
-            status = "unlinked"
+        if ev["kind"] == "planning_replan":
+            from app.planning.service import run as run_plan
+
+            await run_plan(
+                services,
+                unit_ids=ev["refs"].get("unit_ids") or [],
+                trigger=ev["refs"].get("trigger") or "operational_change",
+                request_key=f"event:{ev['id']}",
+            )
+        else:
+            routed = await route(services, batch)
+            session_ids = [target.session_id for target in routed.targets]
+            for target in routed.targets:
+                try:
+                    await run_turn(
+                        services,
+                        target.session_id,
+                        batch,
+                        mode=target.mode,
+                        note=target.note,
+                        observations=target.observations,
+                        confidence=target.confidence,
+                    )
+                except SessionBusy:
+                    status = "queued"  # another worker holds the session; try again later
+            if not routed.targets and routed.unlinked:
+                status = "unlinked"
     except Exception as exc:  # one bad event must not stop the queue
         log.exception("Event %s failed", ev["id"])
         status, error = "failed", f"{type(exc).__name__}: {exc}\n{traceback.format_exc()[-1500:]}"

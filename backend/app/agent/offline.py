@@ -1586,7 +1586,16 @@ class OfflinePolicy:
             chosen = (r.get("decision") or {}).get("option_id")
             when = ((opts.get(chosen) or {}).get("args") or {}).get("planned_at")
             if when:
-                ready = local(datetime.fromisoformat(when)) + timedelta(hours=hours)
+                decision = await self.db(lambda tx: tx.get(tickets, r.get("decision_ticket_id")))
+                departure_id = decision["reservation_id"] if decision else None
+                clean = await self._departure_clean(departure_id) if departure_id else None
+                planned = datetime.fromisoformat(when)
+                if not clean or clean["planned_at"] != planned:
+                    txt = "We are checking the cleaning schedule. We will confirm when you can check in."
+                    self.say("custom", txt, need["id"], text=txt)
+                    self.news = True
+                    return
+                ready = local(planned) + timedelta(hours=hours)
             else:
                 prev = await self.db(
                     lambda tx: tx.all(

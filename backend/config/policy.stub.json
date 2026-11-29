@@ -359,6 +359,9 @@
     "task:edit": {
       "decision": "allow"
     },
+    "planning:replan": {
+      "decision": "allow"
+    },
     "fact:resolve": {
       "decision": "allow"
     },

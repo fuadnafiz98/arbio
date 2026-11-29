@@ -6,7 +6,14 @@ records use integer identities.
 """
 
 import sqlalchemy as sa
-from sqlalchemy.dialects.postgresql import ARRAY, DATERANGE, JSONB, TSTZRANGE, TSVECTOR
+from sqlalchemy.dialects.postgresql import (
+    ARRAY,
+    DATERANGE,
+    JSONB,
+    TSTZRANGE,
+    TSVECTOR,
+    ExcludeConstraint,
+)
 
 metadata = sa.MetaData(
     naming_convention={
@@ -51,6 +58,7 @@ events = sa.Table(
     sa.Column("by_name", sa.Text),
     sa.Column("attachments", JSONB, nullable=False, server_default="[]"),
     sa.Column("case_ids", ARRAY(sa.BigInteger), nullable=False, server_default="{}"),
+    sa.Column("investigation", JSONB),
     sa.Column("fault_id", sa.BigInteger),
     sa.Column("vendor_id", sa.BigInteger),
     sa.Column("processed_at", TS),
@@ -1145,6 +1153,65 @@ task_runs = sa.Table(
 )
 
 # Tables cleared by POST /sim/reset; the pack mirror and seeds are reloaded by /sim/load.
+planning_work = sa.Table(
+    "planning_work",
+    metadata,
+    sa.Column("ticket_id", sa.BigInteger, primary_key=True),
+    _org(),
+    sa.Column("unit_id", sa.Text, nullable=False),
+    sa.Column("kind", sa.Text, nullable=False),
+    sa.Column("arrival_reservation_id", sa.Text),
+    sa.Column("departure_reservation_id", sa.Text),
+    sa.Column("window_start", TS, nullable=False),
+    sa.Column("window_end", TS, nullable=False),
+    sa.Column("duration_minutes", sa.Integer, nullable=False),
+    sa.Column("started_at", TS),
+    sa.Column("person_key", sa.Text),
+    sa.Column("reserved_period", TSTZRANGE),
+    sa.Column("reason_code", sa.Text),
+    sa.Column("reason", sa.Text),
+    sa.Column("model", sa.Text),
+    sa.Column("declined_worker_ids", ARRAY(sa.BigInteger), nullable=False, server_default="{}"),
+    sa.Column("updated_at", TS, nullable=False),
+    ExcludeConstraint(
+        ("organisation_id", "="),
+        ("person_key", "="),
+        ("reserved_period", "&&"),
+        name="planning_person_no_overlap",
+    ),
+    ExcludeConstraint(
+        ("organisation_id", "="),
+        ("unit_id", "="),
+        ("reserved_period", "&&"),
+        name="planning_unit_no_overlap",
+    ),
+)
+
+planning_checkouts = sa.Table(
+    "planning_checkouts",
+    metadata,
+    sa.Column("organisation_id", sa.Uuid, primary_key=True),
+    sa.Column("reservation_id", sa.Text, primary_key=True),
+    sa.Column("unit_id", sa.Text, nullable=False),
+    sa.Column("event_id", sa.BigInteger, nullable=False),
+    sa.Column("confirmed_at", TS, nullable=False),
+)
+
+planning_runs = sa.Table(
+    "planning_runs",
+    metadata,
+    _id(),
+    _org(),
+    sa.Column("request_key", sa.Text),
+    sa.Column("trigger", sa.Text, nullable=False),
+    sa.Column("unit_ids", ARRAY(sa.Text), nullable=False),
+    sa.Column("model", sa.Text),
+    sa.Column("status", sa.Text, nullable=False),
+    sa.Column("summary", sa.Text, nullable=False),
+    _created(),
+    sa.UniqueConstraint("organisation_id", "request_key", name="uq_planning_run_request"),
+)
+
 ENGINE_TABLES = (
     events,
     cases,
@@ -1163,6 +1230,9 @@ ENGINE_TABLES = (
     findings,
     reports,
     tickets,
+    planning_work,
+    planning_checkouts,
+    planning_runs,
     ticket_updates,
     ticket_links,
     pending_calls,

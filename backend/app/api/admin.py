@@ -227,9 +227,13 @@ class UndoBody(BaseModel):
 
 @router.post("/decisions/{decision_id}/undo")
 async def undo(decision_id: int, body: UndoBody, services: Svc, claims: Admin) -> dict[str, Any]:
+    from app.db.models import planning_work, reservations
+    from app.planning.service import PlanningError, lock_calendar, move_turnover
+
     await require_permission(services, claims, "decision:undo")
     now = services.now()
     async with services.db.tx() as tx:
+        await lock_calendar(tx)
         d = await tx.get(decisions, decision_id)
         if not d:
             raise ApiError(404, "not_found", "No such decision")
@@ -245,7 +249,32 @@ async def undo(decision_id: int, body: UndoBody, services: Svc, claims: Admin) -
         if not d["undo_until"] or d["undo_until"] < now:
             raise ApiError(409, "window_passed", "The undo window has passed")
         u = d["undo"]
-        if u.get("ticket_id") and u.get("restore"):
+        if move := u.get("planning_turnover"):
+            job = await tx.get(tickets, u["ticket_id"])
+            work = await tx.get(planning_work, u["ticket_id"])
+            departure = await tx.get(reservations, move["reservation_id"])
+            if (
+                not job
+                or not work
+                or not departure
+                or job["planned_at"] != datetime.fromisoformat(move["moved_to"])
+                or departure["check_out_time"] != move["revised_checkout_time"]
+            ):
+                raise ApiError(409, "assignment_changed", "The approved checkout move has changed")
+            try:
+                await move_turnover(
+                    tx,
+                    services,
+                    job,
+                    work,
+                    datetime.fromisoformat(move["planned_at"]),
+                    move["check_out_time"],
+                    by=claims.sub,
+                    reason=body.reason,
+                )
+            except PlanningError as exc:
+                raise ApiError(409, exc.code, str(exc)) from exc
+        elif u.get("ticket_id") and u.get("restore"):
             t = await tx.get(tickets, u["ticket_id"])
             restore = {
                 k: (datetime.fromisoformat(v) if k in ("planned_at",) and isinstance(v, str) else v)

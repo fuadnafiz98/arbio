@@ -38,6 +38,13 @@ export const arbioViews: ArbioViewItem[] = [
     group: "admin",
   },
   {
+    id: "admin-planner",
+    title: "Day Planner",
+    subtitle: "Building turnovers, readiness, allocations & intake",
+    href: "/admin/planner",
+    group: "admin",
+  },
+  {
     id: "admin-tasks",
     title: "Task Board",
     subtitle: "Board, AI agent & decisions",

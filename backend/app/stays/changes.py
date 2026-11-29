@@ -564,6 +564,9 @@ async def move_reservation(
     consent_ticket_id: int,
     case_id: int | None,
 ) -> dict[str, Any]:
+    from app.planning.service import lock_calendar, request_replan
+
+    await lock_calendar(tx)
     rsv = await tx.first(
         tx.select(reservations, reservations.c.resource_id == reservation_id).with_for_update()
     )
@@ -661,6 +664,9 @@ async def move_reservation(
         category="checkin_guide",
     )
     guide = await queue_checkin_guide(tx, services, moved, to_unit, case_id)
+    await request_replan(
+        tx, services, [rsv["unit_id"], to_unit_id], "booking_moved", key=f"move:{change['id']}"
+    )
     services.bus.publish(
         "case.updated",
         case_id,
@@ -690,6 +696,9 @@ async def cancel_reservation(
     case_id: int | None,
     reason: str,
 ) -> dict[str, Any]:
+    from app.planning.service import lock_calendar, request_replan
+
+    await lock_calendar(tx)
     rsv = await tx.first(
         tx.select(reservations, reservations.c.resource_id == reservation_id).with_for_update()
     )
@@ -745,6 +754,9 @@ async def cancel_reservation(
         tx.update(
             holds, holds.c.for_reservation == reservation_id, holds.c.status == "active"
         ).values(status="released", released_at=now, reason="stay cancelled")
+    )
+    await request_replan(
+        tx, services, [rsv["unit_id"]], "booking_cancelled", key=f"cancel:{change['id']}"
     )
     services.bus.publish(
         "case.updated",

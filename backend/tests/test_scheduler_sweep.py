@@ -24,8 +24,10 @@ SEEDED = {
     "mailbox",
     "commitments",
     "promises_due",
+    "queue_wait",
     "vendor_coverage",
     "fault_impacts",
+    "operations_plan",
 }
 
 

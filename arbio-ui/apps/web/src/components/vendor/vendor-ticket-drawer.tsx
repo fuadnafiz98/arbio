@@ -26,6 +26,7 @@ import { cn } from "@workspace/ui/lib/utils"
 import { formatTimeShort } from "@/components/admin/admin-helpers"
 import { SwipeChecklistRow, VendorBottomDrawer } from "@/components/vendor/vendor-gestures"
 import { VendorRepairEstimate } from "@/components/vendor/vendor-repair-estimate"
+import { VendorJobStartAndDeclineBar } from "@/components/vendor/vendor-unavailability-actions"
 import { useArbioStore } from "@/data/store"
 import type {
   ArbioUnit,
@@ -41,6 +42,8 @@ import { resolveMediaUrl } from "@/lib/api-client"
 export interface PrimaryCompletePayload {
   note?: string
   files?: File[]
+  offerGeneration?: number | null
+  startedAt?: string | null
   onResult?: (res: {
     ok: boolean
     status?: string
@@ -115,6 +118,8 @@ export function VendorTicketDrawer({
     addCaseComment,
     addJobComment,
     acceptVendorJob,
+    startVendorJob,
+    declineVendorJob,
     requestVendorEntry,
     triggerRemoteUnlock,
   } = useArbioStore()
@@ -155,6 +160,16 @@ export function VendorTicketDrawer({
 
   const photoInputRef = React.useRef<HTMLInputElement>(null)
   const videoFileInputRef = React.useRef<HTMLInputElement>(null)
+  const declineCloseTimerRef = React.useRef<number | null>(null)
+
+  React.useEffect(() => {
+    return () => {
+      if (declineCloseTimerRef.current) {
+        window.clearTimeout(declineCloseTimerRef.current)
+        declineCloseTimerRef.current = null
+      }
+    }
+  }, [])
 
   // Clean up active recorders/streams when drawer closes
   const cleanupMedia = React.useCallback(() => {
@@ -438,17 +453,32 @@ export function VendorTicketDrawer({
 
   const handlePrimaryCompleteClick = async () => {
     if (!onPrimaryComplete || isSubmittingComplete || isPostingProof) return
+    const trimmedNote = commentText.trim()
+    if (job?.ticketId != null && job.proofType === "staff_note" && !trimmedNote) {
+      setActionError(
+        "Observation note is required. Enter what you observed on site before marking finished."
+      )
+      return
+    }
     setActionError(null)
     setIsSubmittingComplete(true)
     let reportedError: string | null = null
     let reportedOk: boolean | null = null
+    const renderedOfferGeneration = job?.plannerManaged
+      ? (job.offerGeneration ?? null)
+      : undefined
+    const renderedStartedAt = job?.startedAt ?? null
     try {
       const files = pendingAttachments
         .filter((a) => a.file && a.kind === "image")
         .map((a) => a.file!)
       const result = await onPrimaryComplete({
-        note: commentText.trim() || undefined,
+        note: trimmedNote || undefined,
         files,
+        ...(renderedOfferGeneration !== undefined
+          ? { offerGeneration: renderedOfferGeneration }
+          : {}),
+        startedAt: renderedStartedAt,
         onResult: (res) => {
           reportedOk = res.ok
           if (!res.ok && res.message) {
@@ -467,7 +497,9 @@ export function VendorTicketDrawer({
           reportedError ??
             (job?.proofType === "photo"
               ? "Photo proof is required. Attach at least one work photo below, then click Mark Finished again."
-              : "Could not finish this ticket yet. Check the missing requirement above and try again.")
+              : job?.proofType === "staff_note"
+                ? "Observation note is required. Enter what you observed on site below, then click Mark Finished again."
+                : "Could not finish this ticket yet. Check the missing requirement above and try again.")
         )
       }
     } catch (err) {
@@ -499,8 +531,14 @@ export function VendorTicketDrawer({
     if (!job || job.ticketId == null || isAccepting) return
     setActionError(null)
     setIsAccepting(true)
+    const renderedOfferGeneration = job.plannerManaged
+      ? (job.offerGeneration ?? null)
+      : undefined
     try {
       await acceptVendorJob(job.jobId, vendorActor, {
+        ...(renderedOfferGeneration !== undefined
+          ? { offerGeneration: renderedOfferGeneration }
+          : {}),
         onError: (msg) => setActionError(msg),
       })
     } finally {
@@ -519,8 +557,17 @@ export function VendorTicketDrawer({
     .filter(Boolean)
     .join(" · ")
 
+  const isDoneClaimed = job?.rawStatus === "done_claimed"
+  const isOnHold = job?.rawStatus === "on_hold"
+  const isCancelled = job?.rawStatus === "cancelled"
+  const jobIsFinished = isJobDone(job)
+  const jobIsStarted = Boolean(job?.startedAt || job?.rawStatus === "in_progress")
+  const isStartedInProgress = Boolean(
+    jobIsStarted && !jobIsFinished && !isCancelled && !isDoneClaimed
+  )
+
   const ticketStatusVariant =
-    job?.rawStatus === "proven" || job?.rawStatus === "closed"
+    job?.rawStatus === "proven" || job?.rawStatus === "closed" || isStartedInProgress
       ? "success"
       : job?.rawStatus === "blocked" || job?.rawStatus === "needs_owner"
         ? "destructive"
@@ -531,12 +578,10 @@ export function VendorTicketDrawer({
   const ticketStatusLabel =
     job?.rawStatus === "done_claimed"
       ? "Awaiting proof"
-      : job?.rawStatus?.replace(/_/g, " ")
+      : isStartedInProgress
+        ? "In progress"
+        : job?.rawStatus?.replace(/_/g, " ")
 
-  const isDoneClaimed = job?.rawStatus === "done_claimed"
-  const isOnHold = job?.rawStatus === "on_hold"
-  const isCancelled = job?.rawStatus === "cancelled"
-  const jobIsFinished = isJobDone(job)
   const awaitingQuote = Boolean(
     isOnHold ||
       isCancelled ||
@@ -552,6 +597,14 @@ export function VendorTicketDrawer({
       !awaitingQuote &&
       !entryBlocked &&
       !hasAnyPhotoProof
+  )
+  const needsStaffNoteProof = Boolean(
+    job?.ticketId != null &&
+      job.proofType === "staff_note" &&
+      !jobIsFinished &&
+      !awaitingQuote &&
+      !entryBlocked &&
+      !commentText.trim()
   )
   const vendorActorMismatch = Boolean(
     job?.ticketId != null &&
@@ -572,6 +625,21 @@ export function VendorTicketDrawer({
     latestEntryConsent?.status === "pending"
   const entryDeclinedForJob = Boolean(job?.entryRequired && latestEntryConsent?.status === "declined")
   const entryGrantedForJob = Boolean(!job?.entryRequired && latestEntryConsent?.status === "granted")
+
+  const isLiveServerJob = Boolean(
+    job?.ticketId != null && !jobIsFinished && !isCancelled && !vendorActorMismatch
+  )
+  const canStart = Boolean(
+    isLiveServerJob &&
+      job?.rawStatus === "accepted" &&
+      !jobIsStarted &&
+      !isOnHold &&
+      !(job?.quoteRequired && job.costEstimateEur == null) &&
+      !job?.entryRequired
+  )
+  const canDecline = Boolean(
+    isLiveServerJob && ["offered", "open", "accepted"].includes(job?.rawStatus ?? "")
+  )
 
   const canPost = Boolean(
     !isPostingProof && !isSubmittingComplete && (commentText.trim() || pendingAttachments.length > 0)
@@ -766,6 +834,20 @@ export function VendorTicketDrawer({
             </div>
           )}
 
+          {isStartedInProgress && (
+            <div
+              role="status"
+              className="flex items-start gap-2 rounded-xl bg-success-muted px-3.5 py-2.5 text-xs font-medium text-success ring-1 ring-success/25"
+            >
+              <CircleCheckIcon className="mt-0.5 size-4 shrink-0" />
+              <span>
+                {job?.startedAt
+                  ? `In progress · Started ${formatTimeShort(job.startedAt)}`
+                  : "In progress · Started"}
+              </span>
+            </div>
+          )}
+
           {entryGrantedForJob && !jobIsFinished && (
             <div
               role="status"
@@ -805,9 +887,11 @@ export function VendorTicketDrawer({
               <span>
                 {job?.proofType === "photo"
                   ? "Awaiting photo proof — attach at least one work photo below, then click Mark Finished."
-                  : job?.proofType === "reading"
-                    ? "Awaiting verified reading — submit the required reading before closing."
-                    : "Awaiting proof — attach the required proof photo or note to verify completion."}
+                  : job?.proofType === "staff_note"
+                    ? "Awaiting observation note — enter what you observed on site below, then click Mark Finished."
+                    : job?.proofType === "reading"
+                      ? "Awaiting verified reading — submit the required reading before closing."
+                      : "Awaiting proof — attach the required proof photo or note to verify completion."}
               </span>
             </div>
           )}
@@ -819,6 +903,19 @@ export function VendorTicketDrawer({
             >
               <ImageIcon className="mt-0.5 size-4 shrink-0" />
               <span>Photo proof required — attach a photo below before clicking Mark Finished.</span>
+            </div>
+          )}
+
+          {needsStaffNoteProof && !isDoneClaimed && (
+            <div
+              role="status"
+              className="flex items-start gap-2 rounded-xl bg-warning-muted px-3.5 py-2.5 text-xs font-medium text-warning ring-1 ring-warning/25"
+            >
+              <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />
+              <span>
+                Observation note required — type what you observed on site in the proof composer
+                below before marking finished.
+              </span>
             </div>
           )}
 
@@ -861,6 +958,50 @@ export function VendorTicketDrawer({
             <span>{unlockFeedback.message}</span>
           </div>
         )}
+
+        {job?.ticketId != null &&
+          !jobIsFinished &&
+          !isCancelled &&
+          !vendorActorMismatch &&
+          (canStart || canDecline) && (
+            <VendorJobStartAndDeclineBar
+              ticketId={job.ticketId}
+              rawStatus={job.rawStatus}
+              canStart={canStart}
+              canDecline={canDecline}
+              onStartJob={async () => {
+                const renderedOfferGeneration = job.plannerManaged
+                  ? (job.offerGeneration ?? null)
+                  : undefined
+                return startVendorJob(job.jobId, vendorActor, {
+                  ...(renderedOfferGeneration !== undefined
+                    ? { offerGeneration: renderedOfferGeneration }
+                    : {}),
+                  startedAt: job.startedAt ?? null,
+                })
+              }}
+              onDeclineJob={async (_ticketId, reason) => {
+                const renderedOfferGeneration = job.plannerManaged
+                  ? (job.offerGeneration ?? null)
+                  : undefined
+                const res = await declineVendorJob(job.jobId, reason, vendorActor, {
+                  ...(renderedOfferGeneration !== undefined
+                    ? { offerGeneration: renderedOfferGeneration }
+                    : {}),
+                })
+                if (res.ok) {
+                  if (declineCloseTimerRef.current) {
+                    window.clearTimeout(declineCloseTimerRef.current)
+                  }
+                  declineCloseTimerRef.current = window.setTimeout(() => {
+                    declineCloseTimerRef.current = null
+                    handleDrawerOpenChange(false)
+                  }, 400)
+                }
+                return res
+              }}
+            />
+          )}
 
         {/* ── LAYER 1: ACTIONABLE CHECKLIST (Recessed bg-panel well so swipe rows pop cleanly) ── */}
         {caseRecord && caseRecord.tasks.length > 0 && (

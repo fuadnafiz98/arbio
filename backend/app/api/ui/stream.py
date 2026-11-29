@@ -39,6 +39,10 @@ def _activity(reservation_id, step_id, phase, label, status="done"):
 async def project(services: Services, item: Item) -> list[tuple[str, dict]]:
     body = item.body
     ref = body["id"]
+    if item.type == "investigation.updated":
+        return [(item.type, body)]
+    if item.type == "planning.updated":
+        return [(item.type, {"runId": ref, "unitIds": body.get("unit_ids", [])})]
     async with services.db.tx() as tx:
         if item.type == "message.created":
             row = await tx.get(db.messages, ref)
@@ -185,6 +189,7 @@ async def project(services: Services, item: Item) -> list[tuple[str, dict]]:
             "case.released",
             "assist.updated",
             "ticket.updated",
+            "ticket.offered",
             "need.updated",
             "reply.blocked",
             "reply.needs_staff",
@@ -193,7 +198,7 @@ async def project(services: Services, item: Item) -> list[tuple[str, dict]]:
 
         result = []
         case_ids = [body.get("case_id")]
-        if item.type in ("ticket.updated", "decision.requested", "decision.made"):
+        if item.type in ("ticket.updated", "ticket.offered", "decision.requested", "decision.made"):
             ticket = await tx.get(db.tickets, ref)
             if ticket:
                 case_ids.extend([ticket["case_id"], *ticket["case_ids"]])

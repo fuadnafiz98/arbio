@@ -397,7 +397,9 @@ async def _route_guest_message(tx: Tx, services: Any, batch: list[Row], routed: 
     if "legal" in flags and case["mode"] == "agent" and "danger" not in flags:
         values["flags"] = sorted(set(values["flags"]) | {"person_leads"})
     case = await tx.set(cases, case["id"], **values)
-    case = await apply_guest_safety(tx, services, case, ev, text, flags)
+    case = await apply_guest_safety(
+        tx, services, case, ev, text, flags, batch_event_ids=tuple(item["id"] for item in batch)
+    )
     if "danger" not in flags:
         # Step 5: Rank the case and its linked tickets and faults (section 7).
         from app.ranking.score import rank_linked
@@ -628,8 +630,11 @@ async def _pick_by_text(
 async def _vendor_note(
     tx: Tx, services: Any, ev: Row, sender: dict[str, Any], routed: Routed
 ) -> bool:
+    from app.db.models import planning_work
+    from app.planning.service import lock_calendar, request_replan
     from app.tickets.service import add_update, notify_sessions, transition
 
+    await lock_calendar(tx)
     now = services.now()
     rows = await _vendor_tickets(tx, sender["vendor_id"], sender.get("worker_id"), now)
     text = ev["text"] or ""
@@ -664,6 +669,15 @@ async def _vendor_note(
         at=now,
     )
     what = "note"
+    if await tx.get(planning_work, ticket["id"]):
+        if re.search(r"only at|part arrives|cannot|kann nicht", low):
+            await request_replan(
+                tx, services, [ticket["unit_id"]], "worker_report", key=f"worker-report:{ev['id']}"
+            )
+        await notify_sessions(
+            tx, services, ticket, what, by=sender["name"], extra={"note": text[:300]}
+        )
+        return True
     if re.search(r"set[s]? the .*job to finished|finished|erledigt|fertig", low) and ticket[
         "status"
     ] in ("accepted", "offered", "open", "blocked"):
@@ -698,8 +712,13 @@ async def _vendor_note(
 
 async def _route_world(tx: Tx, services: Any, batch: list[Row], routed: Routed) -> None:
     """Phone calls, emails, vendor notes, cleaning, partner updates."""
+    from app.investigations.service import MODEL_TIER, investigation, should_investigate
+
     ev = batch[0]
     now = services.now()
+    if ev["investigation"] or (should_investigate(ev) and services.llm.tiers_from(MODEL_TIER)):
+        await investigation(tx, services, ev)
+        return
     if (ev["refs"] or {}).get("linked_by_hand"):
         linked_cid = (ev["refs"] or {}).get("case_id")
         linked_fid = (ev["refs"] or {}).get("fault_id")
@@ -826,7 +845,10 @@ async def _route_world(tx: Tx, services: Any, batch: list[Row], routed: Routed) 
             goal_key=f"owner:{sender.get('person_id')}:{now.date().isoformat()}:{ev['id']}",
         )
         return
-    routed.unlinked = True
+    if should_investigate(ev):
+        await investigation(tx, services, ev)
+    else:
+        routed.unlinked = True
 
 
 async def _stay_in_unit(tx: Tx, unit_id: str, now: datetime) -> Row | None:
@@ -851,18 +873,35 @@ async def _route_device(tx: Tx, services: Any, batch: list[Row], routed: Routed)
 
 async def _route_stay_event(tx: Tx, services: Any, batch: list[Row], routed: Routed) -> None:
     """Arrival and checkout update the stay; a case for it hears about it."""
+    from app.planning.demand import at
+    from app.planning.service import lock_calendar, record_checkout
+    from app.timeutil import tz_for_unit
+
     ev = batch[0]
     rid = _ref(ev, "reservationResourceId", "reservation_id")
+    await lock_calendar(tx)
     rsv = await tx.get(reservations, rid) if rid else None
     if rsv is None:
         routed.unlinked = True
+        return
+    if rsv["lifecycle_state"] == "cancelled" or (
+        ev["kind"] == "arrival" and rsv["lifecycle_state"] == "post_checkout"
+    ):
+        return
+    if ev["kind"] == "checkout" and ev["at"] < at(
+        rsv, "arrival", await tz_for_unit(tx, rsv["unit_id"])
+    ):
+        routed.unlinked = True
+        return
+    first_checkout = ev["kind"] == "checkout" and await record_checkout(tx, services, rsv, ev)
+    if ev["kind"] == "checkout" and not first_checkout:
         return
     state = {"arrival": "during_stay", "checkout": "post_checkout"}.get(ev["kind"])
     if state:
         await tx.execute(
             tx.update(reservations, reservations.c.resource_id == rid).values(lifecycle_state=state)
         )
-    if ev["kind"] == "checkout":
+    if first_checkout:
         # The departure clean can start now; the vendor is told.
         from app.tickets.service import by_goal_key, notify_sessions
 
@@ -904,25 +943,55 @@ async def _route_automation(tx: Tx, services: Any, batch: list[Row], routed: Rou
 
 
 async def _route_new_booking(tx: Tx, services: Any, batch: list[Row], routed: Routed) -> None:
+    from app.planning.service import lock_calendar, request_replan
     from app.routing.bookings import record_new_booking
 
+    await lock_calendar(tx)
     for ev in batch:
-        await record_new_booking(tx, services, ev)
+        reservation_id = await record_new_booking(tx, services, ev)
+        if reservation_id and (reservation := await tx.get(reservations, reservation_id)):
+            await request_replan(
+                tx,
+                services,
+                [reservation["unit_id"]],
+                "new_booking",
+                key=f"booking:{ev['id']}",
+            )
+
+
+async def _route_booking_updated(tx: Tx, services: Any, batch: list[Row], routed: Routed) -> None:
+    from app.planning.service import lock_calendar, request_replan
+    from app.routing.bookings import update_booking_window
+
+    await lock_calendar(tx)
+    for ev in batch:
+        if stay := await update_booking_window(tx, ev):
+            await request_replan(
+                tx, services, [stay["unit_id"]], "booking_updated", key=f"booking-update:{ev['id']}"
+            )
 
 
 async def _route_outside_world(tx: Tx, services: Any, batch: list[Row], routed: Routed) -> None:
-    """Keep postcode outages on the existing path and route other advisories to Ops."""
+    """Handle structured advisories and investigate plain external reports."""
     from app.db.models import properties
+    from app.investigations.service import MODEL_TIER, investigation
     from app.routing.advisories import record_advisory
 
     ev = batch[0]
     text = ev["text"] or ""
     refs = ev["refs"] or {}
-    is_outage = re.search(r"\b(fiber|fibre|internet|dsl|glasfaser)\b", text, re.I)
-    if "readiness_advisory" in refs or not is_outage:
-        if text.strip() or "readiness_advisory" in refs:
-            await record_advisory(tx, services, ev)
-        else:
+    if "readiness_advisory" in refs and not ev["investigation"]:
+        await record_advisory(tx, services, ev)
+        return
+    legacy_outage = re.search(
+        r"\bprovider\b[^.\n]*\b(fiber|fibre|internet|dsl|glasfaser)\s+outage\b", text, re.I
+    )
+    if (
+        ev["investigation"]
+        or not legacy_outage
+        or (ev["source"] != "replay" and services.llm.tiers_from(MODEL_TIER))
+    ):
+        if await investigation(tx, services, ev, offline_advisory=True) is None:
             routed.unlinked = True
         return
 
@@ -939,7 +1008,7 @@ async def _route_outside_world(tx: Tx, services: Any, batch: list[Row], routed: 
         else []
     )
     if not props:
-        await record_advisory(tx, services, ev)
+        await investigation(tx, services, ev, offline_advisory=True)
         return
     eta = None
     if t := re.search(r"expected fix (\d{1,2}:\d{2})", text):
@@ -970,6 +1039,13 @@ async def _route_outside_world(tx: Tx, services: Any, batch: list[Row], routed: 
             )
             await fault_service.add_impact(tx, fault["id"], stay["resource_id"], case["id"])
         await _fault_target(tx, routed, fault["id"])
+
+
+async def _route_operational(tx: Tx, services: Any, batch: list[Row], routed: Routed) -> None:
+    from app.investigations.service import investigation
+
+    if await investigation(tx, services, batch[0]) is None:
+        routed.unlinked = True
 
 
 async def _route_review(tx: Tx, services: Any, batch: list[Row], routed: Routed) -> None:
@@ -1027,7 +1103,9 @@ ROUTES = {
     "checkout": _route_stay_event,
     "automation": _route_automation,
     "new_booking": _route_new_booking,
+    "booking_updated": _route_booking_updated,
     "outside_world": _route_outside_world,
+    "operational_message": _route_operational,
     "review": _route_review,
     "finding": _route_finding,
     "ticket_update": _route_ticket_update,

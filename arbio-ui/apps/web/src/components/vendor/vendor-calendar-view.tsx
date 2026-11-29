@@ -719,7 +719,10 @@ export function VendorCalendarView({
         const hasPhoto = (targetJob.proofLogs ?? []).some((log) =>
           (log.attachments ?? []).some((att) => att.kind === "image" && Boolean(att.url))
         )
-        if (targetJob.proofType === "photo" && !hasPhoto) {
+        if (
+          (targetJob.proofType === "photo" && !hasPhoto) ||
+          targetJob.proofType === "staff_note"
+        ) {
           setActiveEventId(null)
           onOpenTicket?.({ kind: "job", jobId: ev.jobId })
           return
@@ -727,12 +730,21 @@ export function VendorCalendarView({
         setCompletingEventId(ev.id)
         let failureMsg: string | null = null
         let missingProof = false
+        const renderedOfferGeneration = targetJob.plannerManaged
+          ? (targetJob.offerGeneration ?? null)
+          : undefined
         try {
           const ok = await completeJob(
             ev.jobId,
-            `Completed from ${role === "technician" ? "Technician" : "Cleaner"} Calendar`,
+            targetJob.plannerManaged
+              ? undefined
+              : `Completed from ${role === "technician" ? "Technician" : "Cleaner"} Calendar`,
             {
               actorOverride: vendorActor,
+              ...(renderedOfferGeneration !== undefined
+                ? { offerGeneration: renderedOfferGeneration }
+                : {}),
+              startedAt: targetJob.startedAt ?? null,
               onResult: (res) => {
                 if (!res.ok) {
                   failureMsg = res.message ?? "Could not mark this ticket done."

@@ -1,6 +1,6 @@
 import * as React from "react"
 import { Badge } from "@workspace/ui/components/badge"
-import { Button } from "@workspace/ui/components/button"
+import { Button, buttonVariants } from "@workspace/ui/components/button"
 import {
   Dialog,
   DialogContent,
@@ -10,6 +10,7 @@ import {
   DialogTitle,
 } from "@workspace/ui/components/dialog"
 import {
+  CalendarIcon,
   FrameIcon,
   ListOrderedIcon,
   PlusIcon,
@@ -35,7 +36,7 @@ import { TaskDetailSheet } from "@/components/admin/task-detail-sheet"
 import { SegmentedFilter } from "@/components/segmented-filter"
 import { useArbioStore } from "@/data/store"
 import type { CasePriority, CaseRecord, CaseScope, CaseStatus, TeamName } from "@/data/types"
-import { navigate, useLocation } from "@/lib/router"
+import { Link, navigate, useLocation } from "@/lib/router"
 
 type CityFilter = "All" | "Berlin" | "Vienna"
 type ScopeFilter = "all" | CaseScope
@@ -58,6 +59,7 @@ const PRIORITY_OPTIONS: CasePriority[] = ["urgent", "high", "medium", "low"]
 
 export function AdminTasksPage() {
   const {
+    backendConnected,
     cases,
     units,
     reservations,
@@ -66,6 +68,8 @@ export function AdminTasksPage() {
     updateCaseStatus,
   } = useArbioStore()
   const { hash } = useLocation()
+
+  const isServerCaseId = (caseId: string) => backendConnected && /^\d+$/.test(caseId)
 
   const [search, setSearch] = React.useState("")
   const [cityFilter, setCityFilter] = React.useState<CityFilter>("All")
@@ -203,6 +207,10 @@ export function AdminTasksPage() {
 
   // Drag & Drop handlers
   const handleCardDragStart = (event: React.DragEvent, caseId: string) => {
+    if (isServerCaseId(caseId)) {
+      event.preventDefault()
+      return
+    }
     setDraggedCaseId(caseId)
     event.dataTransfer.setData("text/plain", caseId)
     event.dataTransfer.effectAllowed = "move"
@@ -233,12 +241,14 @@ export function AdminTasksPage() {
     const caseId = event.dataTransfer.getData("text/plain") || draggedCaseId
     setDraggedCaseId(null)
     setDragOverColumn(null)
-    if (!caseId) return
+    if (!caseId || isServerCaseId(caseId)) return
     const current = cases.find((c) => c.id === caseId)
     if (current && current.status !== targetStatus) {
       updateCaseStatus(caseId, targetStatus)
     }
   }
+
+  const hasDraggableCases = filteredCases.some((cs) => !isServerCaseId(cs.id))
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
@@ -246,16 +256,29 @@ export function AdminTasksPage() {
         activeTab="tasks"
         title="Task Board"
         actions={
-          <Button
-            type="button"
-            variant="brand"
-            size="sm"
-            onClick={() => setCreateOpen(true)}
-            className="rounded-lg"
-          >
-            <PlusIcon className="size-3.5" />
-            <span>New Task</span>
-          </Button>
+          <div className="flex items-center gap-1.5">
+            <Link
+              href="/admin/planner"
+              className={buttonVariants({
+                variant: "outline",
+                size: "sm",
+                className: "rounded-lg",
+              })}
+            >
+              <CalendarIcon className="size-3.5" />
+              <span>Day Planner &amp; Inbox</span>
+            </Link>
+            <Button
+              type="button"
+              variant="brand"
+              size="sm"
+              onClick={() => setCreateOpen(true)}
+              className="rounded-lg"
+            >
+              <PlusIcon className="size-3.5" />
+              <span>New Task</span>
+            </Button>
+          </div>
         }
       />
 
@@ -302,7 +325,7 @@ export function AdminTasksPage() {
 
             <span className="hidden font-mono text-xs text-faint tabular-nums xl:inline">
               {filteredCases.length} {filteredCases.length === 1 ? "task" : "tasks"}
-              {viewMode === "board" ? " · Drag to move" : ""}
+              {viewMode === "board" && hasDraggableCases ? " · Drag to move" : ""}
             </span>
 
             <div
@@ -421,6 +444,7 @@ export function AdminTasksPage() {
                         const allDone = totalCount > 0 && doneCount === totalCount
                         const approvalInfo = pendingApprovalsByCase.get(cs.id)
                         const isSelected = selectedCaseId === cs.id
+                        const isServerCase = isServerCaseId(cs.id)
                         const isDragging = draggedCaseId === cs.id
 
                         return (
@@ -428,9 +452,11 @@ export function AdminTasksPage() {
                             key={cs.id}
                             role="button"
                             tabIndex={0}
-                            draggable
-                            onDragStart={(e) => handleCardDragStart(e, cs.id)}
-                            onDragEnd={handleCardDragEnd}
+                            draggable={!isServerCase}
+                            onDragStart={
+                              isServerCase ? undefined : (e) => handleCardDragStart(e, cs.id)
+                            }
+                            onDragEnd={isServerCase ? undefined : handleCardDragEnd}
                             onClick={() => setSelectedCaseId(cs.id)}
                             onKeyDown={(e) => {
                               if (e.key === "Enter" || e.key === " ") {
@@ -439,7 +465,10 @@ export function AdminTasksPage() {
                               }
                             }}
                             className={cn(
-                              "shrink-0 cursor-grab rounded-xl border bg-background p-3.5 text-left outline-none transition-transform duration-150 ease-out focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25 active:cursor-grabbing motion-safe:active:scale-[0.985] dark:bg-chip",
+                              "shrink-0 rounded-xl border bg-background p-3.5 text-left outline-none transition-transform duration-150 ease-out focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25 motion-safe:active:scale-[0.985] dark:bg-chip",
+                              isServerCase
+                                ? "cursor-pointer"
+                                : "cursor-grab active:cursor-grabbing",
                               isDragging && "opacity-45",
                               isSelected
                                 ? "border-foreground/40"
@@ -544,6 +573,7 @@ export function AdminTasksPage() {
                           const allDone = totalCount > 0 && doneCount === totalCount
                           const approvalInfo = pendingApprovalsByCase.get(cs.id)
                           const isSelected = selectedCaseId === cs.id
+                          const isServerCase = isServerCaseId(cs.id)
 
                           return (
                             <div
@@ -636,9 +666,17 @@ export function AdminTasksPage() {
                                   size="sm"
                                   aria-label={`Change status for ${cs.id}`}
                                   value={cs.status}
-                                  onChange={(e) =>
-                                    updateCaseStatus(cs.id, e.target.value as CaseStatus)
+                                  disabled={isServerCase}
+                                  title={
+                                    isServerCase
+                                      ? "Server case status is updated from authoritative case actions"
+                                      : undefined
                                   }
+                                  onChange={(e) => {
+                                    if (!isServerCase) {
+                                      updateCaseStatus(cs.id, e.target.value as CaseStatus)
+                                    }
+                                  }}
                                   className="w-full"
                                 >
                                   {CASE_STATUS_COLUMNS.map((opt) => (

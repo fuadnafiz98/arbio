@@ -517,9 +517,15 @@ async def _assign_permission(
     permission=_assign_permission,
 )
 async def assign_vendor(ctx: ToolCtx, tx: Tx, args: AssignVendor) -> dict[str, Any]:
+    from app.db.models import planning_work
+    from app.planning.service import lock_calendar
+
+    await lock_calendar(tx)
     t = await tx.get(tickets, args.ticket_id)
     if not t or t["type"] != "job":
         raise ToolError("No such job ticket")
+    if await tx.get(planning_work, t["id"]):
+        raise ToolError("Operations plans the person and time for this job")
     if args.vendor_id in (t["excluded_vendor_ids"] or []):
         raise ToolError("This vendor declined the ticket; pick another")
     v = await tx.get(vendors, args.vendor_id)
@@ -645,6 +651,11 @@ async def _move_decision(ctx: ToolCtx, tx: Tx, args: MoveJob, answer: Any) -> di
     decision=_move_decision,
 )
 async def move_job(ctx: ToolCtx, tx: Tx, args: MoveJob) -> dict[str, Any]:
+    from app.db.models import planning_work
+    from app.planning.service import PlanningError, lock_calendar, move_turnover
+    from app.timeutil import to_local, tz_for_unit
+
+    await lock_calendar(tx)
     t = await tx.get(tickets, args.ticket_id)
     if args.planned_at is None:
         if args.decision_ticket_id:
@@ -656,6 +667,49 @@ async def move_job(ctx: ToolCtx, tx: Tx, args: MoveJob) -> dict[str, Any]:
         raise ToolError("planned_at is required")
     if not t or not ticket_service.is_open(t):
         raise ToolError("No open ticket")
+    if work := await tx.get(planning_work, t["id"]):
+        if (
+            not args.chosen_option
+            or not args.joint_case_ids
+            or not _resumed_choice(ctx, args.decision_ticket_id, args.chosen_option)
+            or work["departure_reservation_id"] != ctx.reservation_id
+            or args.planned_at.utcoffset() is None
+        ):
+            raise ToolError("Operations plans the person and time for this job")
+        departure = await tx.get(reservations, work["departure_reservation_id"])
+        if not departure:
+            raise ToolError("The departure booking is no longer available")
+        timezone = await tz_for_unit(tx, work["unit_id"])
+        checkout_time = to_local(args.planned_at, timezone).time().isoformat(timespec="minutes")
+        try:
+            row = await move_turnover(
+                tx,
+                ctx.services,
+                t,
+                work,
+                args.planned_at,
+                checkout_time,
+                by="agent",
+                reason=args.reason,
+            )
+        except PlanningError as exc:
+            raise ToolError(str(exc)) from exc
+        return {
+            "ticket_id": t["id"],
+            "planned_at": row["planned_at"].isoformat(),
+            "moved": True,
+            "chosen_option": args.chosen_option,
+            "_undo": {
+                "ticket_id": t["id"],
+                "planning_turnover": {
+                    "reservation_id": departure["resource_id"],
+                    "planned_at": t["planned_at"].isoformat(),
+                    "check_out_time": departure["check_out_time"],
+                    "moved_to": row["planned_at"].isoformat(),
+                    "revised_checkout_time": checkout_time,
+                },
+            },
+        }
     row = await ticket_service.transition(
         tx,
         ctx.services,

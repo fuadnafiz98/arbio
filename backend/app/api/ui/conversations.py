@@ -25,6 +25,7 @@ from app.services import Services
 router = APIRouter()
 Svc = Annotated[Services, Depends(get_services)]
 TURN_TIMEOUT = 25
+TURN_RESULT_EVENTS = ("case.emergency_alert", "turn.completed")
 
 
 class InlinePhoto(schema.CamelModel):
@@ -63,6 +64,9 @@ async def _wait_for_turn(services: Services, event_id: int) -> list[int]:
     try:
         async with services.db.tx() as tx:
             event = await tx.get(db.events, event_id)
+        for item in reversed(services.bus.recent("case.emergency_alert", limit=2000)):
+            if event_id in item.body["event_ids"]:
+                return list(item.body["event_ids"])
         if event and event["status"] in ("done", "failed", "unlinked"):
             for item in services.bus.recent("turn.completed", limit=2000):
                 if event_id in item.body["event_ids"]:
@@ -71,10 +75,10 @@ async def _wait_for_turn(services: Services, event_id: int) -> list[int]:
         async with asyncio.timeout(TURN_TIMEOUT):
             while True:
                 item = await queue.get()
-                if item.type == "turn.completed" and event_id in item.body["event_ids"]:
-                    return item.body["event_ids"]
+                if item.type in TURN_RESULT_EVENTS and event_id in item.body["event_ids"]:
+                    return list(item.body["event_ids"])
     except TimeoutError:
-        return []
+        return [event_id]
     finally:
         services.bus.unsubscribe(queue)
 
@@ -99,10 +103,20 @@ async def submit(
         incoming = await tx.get(db.messages, accepted["message_id"])
         conv = await tx.get(db.conversations, incoming["conversation_id"])
         case = await tx.get(db.cases, incoming["case_id"]) if incoming["case_id"] else None
+        emergency = await tx.first(
+            tx.select(
+                db.messages,
+                db.messages.c.conversation_id == conv["id"],
+                db.messages.c.event_id.in_(event_ids),
+                db.messages.c.category == "alert",
+                db.messages.c.idem_key.startswith("emergency:"),
+            ).order_by(db.messages.c.id)
+        )
         outgoing = (
             await tx.get(db.messages, acknowledgment_id)
             if acknowledgment_id
-            else await tx.first(
+            else emergency
+            or await tx.first(
                 tx.select(
                     db.messages,
                     db.messages.c.conversation_id == conv["id"],
@@ -117,6 +131,7 @@ async def submit(
             ai_reply=mappers.message(outgoing, conv)
             if outgoing and guest._visible(outgoing, services.now())
             else None,
+            emergency_reply=mappers.message(emergency, conv) if emergency else None,
             case=await read.case_record(tx, case) if case else None,
             copilot_card=await read.card(tx, services, conv, case) if case else None,
             escalated_to_human=bool(case and case["mode"] == "person"),

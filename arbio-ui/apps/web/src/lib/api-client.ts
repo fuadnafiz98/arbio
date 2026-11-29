@@ -478,7 +478,7 @@ export async function postUploadPhoto(
 export async function postVendorAcceptTicket(
   ticketId: number,
   actor: DevActorClaims,
-  payload: { planned_at?: string; worker_id?: number } = {}
+  payload: { planned_at?: string; worker_id?: number; offer_generation?: number } = {}
 ): Promise<{ id: number; status?: string; [key: string]: unknown }> {
   const res = await fetch(`${API_V1}/vendor/tickets/${encodeURIComponent(String(ticketId))}/accept`, {
     method: "POST",
@@ -510,7 +510,12 @@ export async function postVendorUpdateTicket(
 export async function postVendorDoneTicket(
   ticketId: number,
   actor: DevActorClaims,
-  payload: { note?: string; photos?: string[]; reading?: Record<string, unknown> }
+  payload: {
+    note?: string
+    photos?: string[]
+    reading?: Record<string, unknown>
+    offer_generation?: number
+  }
 ): Promise<{ id: number; status?: string; reading?: Record<string, unknown> | null }> {
   const res = await fetch(`${API_V1}/vendor/tickets/${encodeURIComponent(String(ticketId))}/done`, {
     method: "POST",

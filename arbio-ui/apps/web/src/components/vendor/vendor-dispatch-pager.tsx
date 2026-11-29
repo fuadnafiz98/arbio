@@ -7,10 +7,12 @@ import {
   BoltIcon,
   CheckIcon,
   ChevronRightIcon,
+  CircleAlertIcon,
   CircleCheckIcon,
   CopyIcon,
   HouseIcon,
   InfoIcon,
+  Loader2Icon,
   PenIcon,
   RefreshIcon,
   SearchIcon,
@@ -27,11 +29,13 @@ import { getUnitPhotos } from "@/components/guest/guest-helpers"
 import { VendorBottomDrawer } from "@/components/vendor/vendor-gestures"
 import { VendorHeader } from "@/components/vendor/vendor-header"
 import { VendorTicketDrawer } from "@/components/vendor/vendor-ticket-drawer"
+import { VendorTimeOffCard } from "@/components/vendor/vendor-unavailability-actions"
 import { useArbioStore } from "@/data/store"
 import type {
   ArbioUnit,
   CaseRecord,
   DevActorClaims,
+  DevPersona,
   FieldJob,
   PersonRecord,
   SmartLockDevice,
@@ -75,13 +79,21 @@ interface DivertContact {
 
 interface OfferOutcome {
   offer: PagerOffer
-  action: "accepted" | "diverted" | "skipped"
+  action: "accepted" | "diverted" | "declined" | "skipped"
   divertedTo?: string
   divertNote?: string
+  handedTo?: string
+  declineReason?: string
   at: string
 }
 
 const OFFER_TIMER_SECONDS = 30
+const DECLINE_REASON_CHIPS = [
+  "Sick / unwell",
+  "Overrun on previous flat",
+  "Missing parts / tools",
+  "Schedule conflict",
+] as const
 const TECH_KEYWORD_RE = /boiler|heating|lock|smoke|internet|washing|repair|mould/i
 const NON_TECH_RE = /compensation|refund|extension|double booking/i
 
@@ -254,18 +266,44 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
     addJobComment,
     updateCaseStatus,
     acceptVendorJob,
+    declineVendorJob,
+    reportVendorTimeOff,
     completeJob,
   } = useArbioStore()
 
+  const declinePanelId = React.useId()
+  const declineReasonInputId = React.useId()
+
   const [online, setOnline] = React.useState(true)
-  const [selectedVendorSub, setSelectedVendorSub] = React.useState<string>("")
+  const [selectedVendorKey, setSelectedVendorKey] = React.useState<string>("")
   const [handledIds, setHandledIds] = React.useState<Set<string>>(() => new Set())
   const [outcomes, setOutcomes] = React.useState<OfferOutcome[]>([])
   const [acceptedSpotlight, setAcceptedSpotlight] = React.useState<PagerOffer | null>(null)
   const [isAcceptingOffer, setIsAcceptingOffer] = React.useState(false)
   const [acceptError, setAcceptError] = React.useState<string | null>(null)
+  const [declineOpenOfferId, setDeclineOpenOfferId] = React.useState<string | null>(null)
+  const [declineDraft, setDeclineDraft] = React.useState<{
+    offerId: string | null
+    reason: string
+    error: string | null
+  }>({ offerId: null, reason: "", error: null })
+  const [isDecliningOffer, setIsDecliningOffer] = React.useState(false)
+  const [reallocationNotice, setReallocationNotice] = React.useState<{
+    refCode: string
+    handedTo: string
+  } | null>(null)
   const [secondsLeft, setSecondsLeft] = React.useState<number>(OFFER_TIMER_SECONDS)
   const [offerTransitionKey, setOfferTransitionKey] = React.useState(0)
+
+  const declineInFlightRef = React.useRef(false)
+  const mountedRef = React.useRef(true)
+
+  React.useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   // Details & Divert bottom drawer states
   const [detailsOpen, setDetailsOpen] = React.useState(false)
@@ -314,6 +352,11 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
     [reservations]
   )
 
+  const getVendorPersonaKey = React.useCallback(
+    (persona: DevPersona) => persona.claims.sub,
+    []
+  )
+
   const vendorPersonas = React.useMemo(
     () => personas.filter((p) => p.claims.role === "vendor"),
     [personas]
@@ -334,26 +377,48 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
 
   const activeVendorPersona = React.useMemo(
     () =>
-      (selectedVendorSub
-        ? vendorPersonas.find((p) => p.claims.sub === selectedVendorSub)
+      (selectedVendorKey
+        ? vendorPersonas.find((p) => getVendorPersonaKey(p) === selectedVendorKey)
         : undefined) ?? defaultVendorPersona,
-    [vendorPersonas, selectedVendorSub, defaultVendorPersona]
+    [vendorPersonas, selectedVendorKey, defaultVendorPersona, getVendorPersonaKey]
   )
-  const selectedVendorActor: DevActorClaims | undefined = activeVendorPersona?.claims
+  const activeVendorPersonaKey = activeVendorPersona
+    ? getVendorPersonaKey(activeVendorPersona)
+    : ""
+  const selectedVendorActor: DevActorClaims | undefined = React.useMemo(() => {
+    const claims = activeVendorPersona?.claims
+    if (!claims) return undefined
+    return {
+      ...claims,
+      ...(claims.vendor_id != null ? { vendor_id: claims.vendor_id } : {}),
+      ...(claims.worker_id != null ? { worker_id: claims.worker_id } : {}),
+    }
+  }, [activeVendorPersona])
   const activeVendorAuthorName =
     activeVendorPersona?.claims.name ?? (role === "technician" ? "Sophie Wendt" : "Dario Lukić")
 
   const allOffers = React.useMemo<PagerOffer[]>(() => {
+    const matchesActorScope = (job: FieldJob): boolean => {
+      if (!selectedVendorActor || job.ticketId == null) return true
+      const selectedVendorId = selectedVendorActor.vendor_id ?? null
+      if (selectedVendorId != null && job.vendorId != null && job.vendorId !== selectedVendorId) {
+        return false
+      }
+      const selectedWorkerId = selectedVendorActor.worker_id ?? null
+      const jobWorkerId = job.workerId ?? null
+      if (selectedWorkerId != null && jobWorkerId != null && jobWorkerId !== selectedWorkerId) {
+        return false
+      }
+      return true
+    }
+
     if (role === "technician") {
       const selectedVendorId = selectedVendorActor?.vendor_id ?? null
       const openRepairJobs = jobs
         .filter((j) => {
           if (j.department === "housekeeping" || j.department === "cleaning") return false
           if (isJobDone(j) || j.rawStatus === "cancelled") return false
-          if (selectedVendorId != null && j.ticketId != null) {
-            return j.vendorId === selectedVendorId
-          }
-          return true
+          return matchesActorScope(j)
         })
         .sort((a, b) => {
           const aBackend = a.ticketId != null ? 0 : 1
@@ -371,42 +436,45 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
 
       const repairJobOffers: PagerOffer[] = openRepairJobs
         .filter((j) => j.ticketId != null)
-        .map((job, idx) => {
+        .map((job) => {
           const unit = unitsById.get(job.unitResourceId)
           const linkedCase = job.caseId
             ? cases.find((c) => c.id === job.caseId)
-            : cases.find(
-                (c) => c.status !== "resolved" && c.unitResourceIds.includes(job.unitResourceId)
-              )
+            : undefined
           const primaryLock = unit
             ? smartLocks.find(
                 (l) => unit.lockIds.includes(l.resourceId) && l.batteryLevel !== null && l.batteryLevel <= 35
               ) ?? smartLocks.find((l) => unit.lockIds.includes(l.resourceId))
             : undefined
           const floorText = unit ? (unit.floor === 0 ? "Ground floor" : `Floor ${unit.floor}`) : ""
-          const distances = ["1.4 km · 6 min", "2.1 km · 9 min", "3.4 km · 12 min", "1.9 km · 8 min"]
           const statusLabel =
             job.rawStatus === "done_claimed"
               ? "Awaiting proof"
               : job.rawStatus === "on_hold"
                 ? "On hold"
-                : job.rawStatus
-                  ? job.rawStatus.replace(/_/g, " ")
-                  : job.department
+                : job.startedAt || job.rawStatus === "in_progress"
+                  ? "In progress"
+                  : job.rawStatus
+                    ? job.rawStatus.replace(/_/g, " ")
+                    : job.department
           const payoutLabel =
             job.costEstimateEur != null
               ? formatEurCompact(job.costEstimateEur)
-              : "Estimate"
+              : job.quoteRequired
+                ? "Estimate"
+                : "Assigned"
           const payoutSublabel =
             job.rawStatus === "on_hold"
               ? "On hold"
-              : job.costEstimateEur == null
+              : job.quoteRequired && job.costEstimateEur == null
                 ? "Estimate requested"
                 : job.rawStatus === "offered"
                   ? "Live offer"
                   : job.rawStatus === "done_claimed"
                     ? "Awaiting proof"
-                    : "Approved"
+                    : job.startedAt || job.rawStatus === "in_progress"
+                      ? "In progress"
+                      : "Server ticket"
           return {
             id: `job-${job.jobId}`,
             kind: "job",
@@ -432,25 +500,25 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
             ]
               .filter(Boolean)
               .join(" · "),
-            arrivalLine:
-              getArrivalLine(unit) ??
-              (job.caseId
-                ? `Case #${job.caseId}`
-                : job.scheduledDate
-                  ? `${job.scheduledDate}${job.scheduledTime ? ` · ${job.scheduledTime}` : ""}`
-                  : "No visit scheduled"),
+            arrivalLine: job.caseId
+              ? `Case #${job.caseId}`
+              : job.scheduledDate
+                ? `${job.scheduledDate}${job.scheduledTime ? ` · ${job.scheduledTime}` : ""}`
+                : "No visit scheduled",
             guardrail:
               job.notes ??
               linkedCase?.contradiction ??
               linkedCase?.safetyChecks[0] ??
               (job.quoteRequired
                 ? "Submit a cost estimate before starting paid repair work."
-                : "Upload repair photo proof before marking finished."),
+                : job.proofType === "staff_note"
+                  ? "Enter an on-site observation note before marking finished."
+                  : "Upload repair photo proof before marking finished."),
             payoutLabel,
             payoutSublabel,
             slaLabel: job.scheduledTime ? `Slot ${job.scheduledTime}` : "No visit yet",
-            etaLabel: "~45 min repair",
-            distanceLabel: distances[idx % distances.length] ?? "2.0 km · 8 min",
+            etaLabel: job.scheduledTime ? `Slot ${job.scheduledTime}` : "Live ticket",
+            distanceLabel: unit?.city ?? "On site",
             doorCode: getDoorCode(unit),
           }
         })
@@ -539,7 +607,9 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
       .filter(
         (j) =>
           (j.department === "housekeeping" || j.department === "cleaning") &&
-          !isJobDone(j)
+          !isJobDone(j) &&
+          j.rawStatus !== "cancelled" &&
+          matchesActorScope(j)
       )
       .sort((a, b) => {
         const da = a.scheduledDate ?? "9999-99-99"
@@ -549,16 +619,27 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
       })
       .slice(0, 5)
 
-    return openCleanJobs.map((job, idx) => {
+    return openCleanJobs.map((job) => {
       const unit = unitsById.get(job.unitResourceId)
-      const linkedCase = cases.find(
-        (c) => c.status !== "resolved" && c.unitResourceIds.includes(job.unitResourceId)
-      )
+      const linkedCase =
+        job.ticketId != null
+          ? job.caseId
+            ? cases.find((c) => c.id === job.caseId)
+            : undefined
+          : cases.find(
+              (c) => c.status !== "resolved" && c.unitResourceIds.includes(job.unitResourceId)
+            )
       const isHold = linkedCase?.id === "CAS-11" || linkedCase?.id === "CAS-03"
       const isClash = linkedCase?.id === "CAS-06"
       const floorText = unit ? (unit.floor === 0 ? "Ground floor" : `Floor ${unit.floor}`) : ""
-      const distances = ["0.9 km · 5 min", "1.7 km · 8 min", "2.6 km · 11 min", "1.2 km · 6 min"]
-      const isSameDay = job.scheduledDate === "2026-11-28"
+      const statusLabel =
+        job.rawStatus === "done_claimed"
+          ? "Awaiting proof"
+          : job.startedAt || job.rawStatus === "in_progress"
+            ? "In progress"
+            : job.rawStatus
+              ? job.rawStatus.replace(/_/g, " ")
+              : "Turnover"
 
       return {
         id: `job-${job.jobId}`,
@@ -566,16 +647,14 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
         job,
         caseRecord: linkedCase,
         unit,
-        refCode: `#${job.jobId}`,
+        refCode: job.ticketId != null ? `Ticket #${job.ticketId}` : `#${job.jobId}`,
         urgencyLabel: isHold
           ? "Safety Hold"
           : isClash
             ? "Turnover Clash"
-            : isSameDay
-              ? "Same-Day Rush"
-              : "Priority Clean",
+            : `${job.department} · ${statusLabel}`,
         urgencyVariant: isHold ? "destructive" : isClash ? "warning" : "brand",
-        title: `Turnover clean · ${unit?.name ?? job.listingExternalId}`,
+        title: job.ticketId != null ? job.name : `Turnover clean · ${unit?.name ?? job.listingExternalId}`,
         locationLine: [
           unit?.propertyName ?? unit?.city,
           floorText,
@@ -584,23 +663,31 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
         ]
           .filter(Boolean)
           .join(" · "),
-        arrivalLine: getArrivalLine(unit) ?? `${job.scheduledDate ?? "Today"} · ${job.scheduledTime ?? "11:00"}`,
+        arrivalLine:
+          job.ticketId != null
+            ? job.scheduledDate
+              ? `${job.scheduledDate}${job.scheduledTime ? ` · ${job.scheduledTime}` : ""}`
+              : "Live cleaning ticket"
+            : getArrivalLine(unit) ?? `${job.scheduledDate ?? "Today"} · ${job.scheduledTime ?? "11:00"}`,
         guardrail:
+          job.notes ??
           linkedCase?.aiNextMove ??
           job.alreadyChecked?.[0] ??
-          "Verify fresh linen, bathroom sanitize & door code before marking ready.",
-        payoutLabel: isSameDay ? "€85" : "€65",
-        payoutSublabel: isSameDay ? "+€20 rush" : "Standard",
+          (job.proofType === "staff_note"
+            ? "Enter an on-site observation note before marking ready."
+            : "Upload completion photo proof before marking ready."),
+        payoutLabel: job.ticketId != null ? statusLabel : "Turnover",
+        payoutSublabel: job.ticketId != null ? "Server ticket" : "Scheduled",
         slaLabel: job.scheduledTime ? `Start ${job.scheduledTime}` : "Today",
-        etaLabel: "~90 min clean",
-        distanceLabel: distances[idx % distances.length] ?? "1.5 km · 7 min",
+        etaLabel: job.scheduledTime ? `Slot ${job.scheduledTime}` : "Live ticket",
+        distanceLabel: unit?.city ?? "On site",
         doorCode: getDoorCode(unit),
       }
     })
   }, [
     role,
     backendConnected,
-    selectedVendorActor?.vendor_id,
+    selectedVendorActor,
     cases,
     jobs,
     unitsById,
@@ -648,9 +735,52 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
     []
   )
 
-  // Live Uber-style countdown timer (pauses cleanly when offline, inspecting details, diverting, or spotlight open)
+  const currentOfferId = currentOffer?.id ?? null
+  const declineOpen = currentOfferId !== null && declineOpenOfferId === currentOfferId
+  const declineReason = declineDraft.offerId === currentOfferId ? declineDraft.reason : ""
+  const declineError = declineDraft.offerId === currentOfferId ? declineDraft.error : null
+
+  const setDeclineReasonForCurrent = React.useCallback(
+    (nextReason: string) => {
+      setDeclineDraft((prev) => ({
+        offerId: currentOfferId,
+        reason: nextReason,
+        error: prev.offerId === currentOfferId ? null : null,
+      }))
+    },
+    [currentOfferId]
+  )
+
+  const setDeclineErrorForCurrent = React.useCallback(
+    (nextError: string | null) => {
+      setDeclineDraft((prev) => ({
+        offerId: currentOfferId,
+        reason: prev.offerId === currentOfferId ? prev.reason : "",
+        error: nextError,
+      }))
+    },
+    [currentOfferId]
+  )
+
+  const clearDeclineState = React.useCallback(() => {
+    setDeclineOpenOfferId(null)
+    setDeclineDraft({ offerId: null, reason: "", error: null })
+  }, [])
+
+  // Live Uber-style countdown timer (pauses cleanly when offline, inspecting details, diverting, declining, or spotlight open)
   React.useEffect(() => {
-    if (!online || !currentOffer || detailsOpen || divertOpen || acceptedSpotlight) return
+    if (
+      !online ||
+      !currentOffer ||
+      detailsOpen ||
+      divertOpen ||
+      declineOpen ||
+      isDecliningOffer ||
+      isAcceptingOffer ||
+      acceptedSpotlight
+    ) {
+      return
+    }
     const timer = window.setInterval(() => {
       const next = secondsLeftRef.current - 1
       if (next <= 0) {
@@ -661,11 +791,96 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
       }
     }, 1000)
     return () => window.clearInterval(timer)
-  }, [online, currentOffer, detailsOpen, divertOpen, acceptedSpotlight, handleSkip])
+  }, [
+    online,
+    currentOffer,
+    detailsOpen,
+    divertOpen,
+    declineOpen,
+    isDecliningOffer,
+    isAcceptingOffer,
+    acceptedSpotlight,
+    handleSkip,
+  ])
+
+  const handleDeclineServerOffer = async (
+    offer: PagerOffer,
+    event: React.FormEvent<HTMLFormElement>
+  ) => {
+    event.preventDefault()
+    const serverJob = offer.job?.ticketId != null ? offer.job : undefined
+    if (
+      !serverJob ||
+      isDecliningOffer ||
+      isAcceptingOffer ||
+      declineInFlightRef.current
+    ) {
+      return
+    }
+    const trimmedReason = declineReason.trim()
+    if (!trimmedReason) {
+      setDeclineErrorForCurrent("Choose a quick reason or type why you can't take this job.")
+      return
+    }
+
+    declineInFlightRef.current = true
+    setIsDecliningOffer(true)
+    setDeclineErrorForCurrent(null)
+    setAcceptError(null)
+    try {
+      const renderedOfferGeneration = serverJob.plannerManaged
+        ? (serverJob.offerGeneration ?? null)
+        : undefined
+      const res = await declineVendorJob(serverJob.jobId, trimmedReason, selectedVendorActor, {
+        ...(renderedOfferGeneration !== undefined
+          ? { offerGeneration: renderedOfferGeneration }
+          : {}),
+      })
+      if (!mountedRef.current) return
+      if (res.ok) {
+        const handedTo = res.handedTo?.trim() || "operations"
+        setReallocationNotice({ refCode: offer.refCode, handedTo })
+        setHandledIds((prev) => new Set(prev).add(offer.id))
+        setOutcomes((prev) => [
+          {
+            offer,
+            action: "declined",
+            handedTo,
+            declineReason: trimmedReason,
+            at: nowTimeLabel(),
+          },
+          ...prev,
+        ])
+        clearDeclineState()
+        setDetailsOpen(false)
+        setDivertOpen(false)
+        secondsLeftRef.current = OFFER_TIMER_SECONDS
+        setSecondsLeft(OFFER_TIMER_SECONDS)
+        setOfferTransitionKey((k) => k + 1)
+      } else {
+        setDeclineErrorForCurrent(
+          res.error?.trim() || "Could not decline and reassign this job."
+        )
+      }
+    } catch (cause) {
+      if (!mountedRef.current) return
+      setDeclineErrorForCurrent(
+        cause instanceof Error && cause.message.trim()
+          ? cause.message
+          : "Could not decline and reassign this job."
+      )
+    } finally {
+      declineInFlightRef.current = false
+      if (mountedRef.current) {
+        setIsDecliningOffer(false)
+      }
+    }
+  }
 
   const handleAccept = async (offer: PagerOffer) => {
-    if (isAcceptingOffer) return
+    if (isAcceptingOffer || isDecliningOffer) return
     setAcceptError(null)
+    setDeclineErrorForCurrent(null)
     const linkedJob =
       offer.job ??
       (offer.caseRecord
@@ -680,8 +895,14 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
     if (linkedJob?.ticketId != null) {
       if (linkedJob.rawStatus === "offered") {
         setIsAcceptingOffer(true)
+        const renderedOfferGeneration = linkedJob.plannerManaged
+          ? (linkedJob.offerGeneration ?? null)
+          : undefined
         try {
           const ok = await acceptVendorJob(linkedJob.jobId, selectedVendorActor, {
+            ...(renderedOfferGeneration !== undefined
+              ? { offerGeneration: renderedOfferGeneration }
+              : {}),
             onError: (msg) => setAcceptError(msg),
           })
           if (!ok) return
@@ -786,6 +1007,8 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
     setHandledIds(new Set())
     setOutcomes([])
     setDetailsOpen(false)
+    clearDeclineState()
+    setReallocationNotice(null)
     setAcceptedSpotlight(null)
     secondsLeftRef.current = OFFER_TIMER_SECONDS
     setSecondsLeft(OFFER_TIMER_SECONDS)
@@ -809,7 +1032,10 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
   const isTimerLow = secondsLeft <= 10
   const acceptedCount = outcomes.filter((o) => o.action === "accepted").length
   const divertedCount = outcomes.filter((o) => o.action === "diverted").length
+  const declinedCount = outcomes.filter((o) => o.action === "declined").length
   const skippedCount = outcomes.filter((o) => o.action === "skipped").length
+  const passedCount = declinedCount + skippedCount
+  const isCurrentServerJobOffer = currentOffer?.job?.ticketId != null
   const backHref = role === "technician" ? "/vendor/technician" : "/vendor/cleaner"
   const backLabel = role === "technician" ? "Dispatch Queue" : "Turnover List"
 
@@ -914,22 +1140,27 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
                   </span>
                   <select
                     aria-label="Select active vendor persona"
-                    value={activeVendorPersona?.claims.sub ?? ""}
+                    value={activeVendorPersonaKey}
                     onChange={(e) => {
-                      setSelectedVendorSub(e.target.value)
+                      setSelectedVendorKey(e.target.value)
                       setAcceptedSpotlight(null)
                       setDetailsOpen(false)
                       setDivertOpen(false)
+                      clearDeclineState()
+                      setReallocationNotice(null)
                       setTicketTarget(null)
                       setAcceptError(null)
                     }}
                     className="max-w-40 truncate bg-transparent py-0.5 text-xs font-medium text-title outline-none"
                   >
-                    {vendorPersonas.map((p) => (
-                      <option key={p.claims.sub} value={p.claims.sub}>
-                        {p.label}
-                      </option>
-                    ))}
+                    {vendorPersonas.map((p) => {
+                      const personaKey = getVendorPersonaKey(p)
+                      return (
+                        <option key={personaKey} value={personaKey}>
+                          {p.label}
+                        </option>
+                      )
+                    })}
                   </select>
                 </label>
               )}
@@ -950,6 +1181,48 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
               </Button>
             </div>
           </div>
+
+          {/* Compact Collapsible Sick / Unavailable Control */}
+          <div className="mb-3 min-w-0 max-w-full">
+            <VendorTimeOffCard
+              key={activeVendorPersonaKey || "default"}
+              workerLabel={activeVendorPersona?.label ?? activeVendorAuthorName}
+              onSubmitTimeOff={({ from, to, reason }) =>
+                reportVendorTimeOff(
+                  {
+                    from,
+                    to,
+                    reason,
+                    workerId: selectedVendorActor?.worker_id ?? undefined,
+                  },
+                  selectedVendorActor
+                )
+              }
+            />
+          </div>
+
+          {reallocationNotice && (
+            <div
+              role="status"
+              className="mb-3 flex min-w-0 max-w-full items-start justify-between gap-2 rounded-xl border border-success/25 bg-success-muted px-3.5 py-2.5 text-xs font-medium text-success"
+            >
+              <div className="flex min-w-0 items-start gap-2">
+                <CircleCheckIcon className="mt-0.5 size-4 shrink-0" />
+                <p className="min-w-0 break-words leading-snug">
+                  {reallocationNotice.refCode} · Returned to {reallocationNotice.handedTo} for
+                  reallocation
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Dismiss reallocation notice"
+                onClick={() => setReallocationNotice(null)}
+                className="shrink-0 rounded-md p-0.5 text-success/80 hover:bg-success/10 hover:text-success"
+              >
+                <XIcon className="size-3.5" />
+              </button>
+            </div>
+          )}
 
           {/* STATE 1: ACCEPTED SPOTLIGHT (Uber "En Route" confirmation card) */}
           {acceptedSpotlight ? (
@@ -1293,7 +1566,7 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
                 <Button
                   type="button"
                   variant="brand"
-                  disabled={isAcceptingOffer}
+                  disabled={isAcceptingOffer || isDecliningOffer}
                   onClick={() => void handleAccept(currentOffer)}
                   className="relative min-h-14 w-full overflow-hidden rounded-xl bg-brand/75 text-base font-semibold text-brand-foreground hover:bg-brand/85 transition-transform duration-150 ease-out motion-safe:active:scale-[0.98]"
                 >
@@ -1313,27 +1586,172 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
                   <Button
                     type="button"
                     variant="tactile-soft"
+                    disabled={isAcceptingOffer || isDecliningOffer}
                     onClick={() => {
+                      setDeclineOpenOfferId(null)
+                      setDeclineErrorForCurrent(null)
                       setDivertSearch("")
                       setDivertNote("")
                       setDivertOpen(true)
                     }}
-                    className="min-h-12 gap-2 rounded-xl text-sm font-semibold text-title transition-transform duration-150 ease-out motion-safe:active:scale-[0.97]"
+                    className="min-h-12 min-w-0 gap-2 rounded-xl text-sm font-semibold text-title transition-transform duration-150 ease-out motion-safe:active:scale-[0.97]"
                   >
                     <UsersIcon className="size-4 shrink-0" />
-                    <span>Divert</span>
+                    <span className="truncate">Divert</span>
                   </Button>
 
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    onClick={() => handleSkip(currentOffer, false)}
-                    className="min-h-12 gap-2 rounded-xl text-sm font-medium text-muted-foreground hover:text-title transition-transform duration-150 ease-out motion-safe:active:scale-[0.97]"
-                  >
-                    <XIcon className="size-4 shrink-0" />
-                    <span>Skip</span>
-                  </Button>
+                  {isCurrentServerJobOffer ? (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={isAcceptingOffer || isDecliningOffer}
+                      aria-expanded={declineOpen}
+                      aria-controls={declinePanelId}
+                      onClick={() => {
+                        setDeclineOpenOfferId((prev) =>
+                          prev === currentOffer.id ? null : currentOffer.id
+                        )
+                        setDeclineErrorForCurrent(null)
+                      }}
+                      className={cn(
+                        "min-h-12 min-w-0 gap-2 rounded-xl text-sm font-semibold transition-transform duration-150 ease-out motion-safe:active:scale-[0.97]",
+                        declineOpen
+                          ? "bg-panel text-title ring-1 ring-foreground/25"
+                          : "text-muted-foreground hover:text-title"
+                      )}
+                    >
+                      <XIcon className="size-4 shrink-0" />
+                      <span className="truncate">Can&apos;t Take</span>
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      disabled={isAcceptingOffer}
+                      onClick={() => handleSkip(currentOffer, false)}
+                      className="min-h-12 min-w-0 gap-2 rounded-xl text-sm font-medium text-muted-foreground hover:text-title transition-transform duration-150 ease-out motion-safe:active:scale-[0.97]"
+                    >
+                      <XIcon className="size-4 shrink-0" />
+                      <span className="truncate">Skip</span>
+                    </Button>
+                  )}
                 </div>
+
+                {isCurrentServerJobOffer && declineOpen && (
+                  <form
+                    id={declinePanelId}
+                    onSubmit={(event) => void handleDeclineServerOffer(currentOffer, event)}
+                    className="min-w-0 max-w-full space-y-3 rounded-xl border border-border bg-panel p-3.5"
+                    aria-label="Can't take job — decline and return for reallocation"
+                  >
+                    <div className="flex min-w-0 items-center justify-between gap-2">
+                      <p className="min-w-0 truncate text-sm font-semibold text-title">
+                        Can&apos;t Take / Decline Job
+                      </p>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        disabled={isDecliningOffer}
+                        aria-label="Close decline panel"
+                        onClick={() => {
+                          setDeclineOpenOfferId(null)
+                          setDeclineErrorForCurrent(null)
+                        }}
+                      >
+                        <XIcon className="size-3.5" />
+                      </Button>
+                    </div>
+
+                    <div
+                      className="flex min-w-0 flex-wrap gap-1.5"
+                      role="group"
+                      aria-label="Quick decline reasons"
+                    >
+                      {DECLINE_REASON_CHIPS.map((chip) => {
+                        const selected = declineReason.trim() === chip
+                        return (
+                          <button
+                            key={chip}
+                            type="button"
+                            disabled={isDecliningOffer}
+                            aria-pressed={selected}
+                            onClick={() => setDeclineReasonForCurrent(chip)}
+                            className={cn(
+                              "min-h-8 max-w-full rounded-lg px-2.5 py-1 text-left text-xs font-medium whitespace-normal transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50",
+                              selected
+                                ? "bg-primary text-primary-foreground"
+                                : "bg-background text-foreground ring-1 ring-border hover:bg-chip"
+                            )}
+                          >
+                            {chip}
+                          </button>
+                        )
+                      })}
+                    </div>
+
+                    <div className="min-w-0 space-y-1.5">
+                      <label
+                        htmlFor={declineReasonInputId}
+                        className="block text-xs font-medium text-muted-foreground"
+                      >
+                        Reason
+                      </label>
+                      <Input
+                        id={declineReasonInputId}
+                        type="text"
+                        value={declineReason}
+                        disabled={isDecliningOffer}
+                        maxLength={500}
+                        placeholder="Briefly explain why you can't take this job…"
+                        className="h-10 w-full min-w-0 bg-background text-base sm:text-sm"
+                        onChange={(event) => setDeclineReasonForCurrent(event.target.value)}
+                      />
+                    </div>
+
+                    {declineError && (
+                      <div
+                        role="alert"
+                        className="flex min-w-0 items-start gap-2 rounded-lg border border-destructive/25 bg-destructive-muted px-3 py-2 text-xs text-destructive"
+                      >
+                        <CircleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
+                        <p className="min-w-0 break-words leading-snug">{declineError}</p>
+                      </div>
+                    )}
+
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
+                      <Button
+                        type="submit"
+                        variant="destructive"
+                        size="lg"
+                        disabled={isDecliningOffer || isAcceptingOffer}
+                        className="min-h-10 min-w-0 flex-1 whitespace-normal text-center"
+                      >
+                        {isDecliningOffer ? (
+                          <>
+                            <Loader2Icon className="size-4 shrink-0 animate-spin" />
+                            <span>Declining…</span>
+                          </>
+                        ) : (
+                          <span>Confirm Decline &amp; Reassign</span>
+                        )}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="lg"
+                        disabled={isDecliningOffer}
+                        onClick={() => {
+                          setDeclineOpenOfferId(null)
+                          setDeclineErrorForCurrent(null)
+                        }}
+                        className="min-h-10 shrink-0"
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  </form>
+                )}
               </div>
             </section>
           ) : (
@@ -1363,9 +1781,15 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
                   </div>
                   <div className="px-2 py-2.5">
                     <p className="font-mono text-base font-semibold text-muted-foreground tabular-nums">
-                      {skippedCount}
+                      {passedCount}
                     </p>
-                    <p className="text-[11px] text-muted-foreground">Skipped</p>
+                    <p className="text-[11px] text-muted-foreground">
+                      {declinedCount > 0 && skippedCount === 0
+                        ? "Declined"
+                        : declinedCount > 0
+                          ? "Declined / Skipped"
+                          : "Skipped"}
+                    </p>
                   </div>
                 </div>
 
@@ -1411,14 +1835,16 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
                               ? `Diverted to ${item.divertedTo}${item.divertNote ? ` · "${item.divertNote}"` : ""}`
                               : item.action === "accepted"
                                 ? `Accepted · ${item.offer.payoutLabel}`
-                                : "Skipped back to pool"}
+                                : item.action === "declined"
+                                  ? `Returned to ${item.handedTo ?? "operations"} for reallocation`
+                                  : "Skipped back to pool"}
                           </p>
                         </div>
                         <Badge
                           variant={
                             item.action === "accepted"
                               ? "success"
-                              : item.action === "diverted"
+                              : item.action === "diverted" || item.action === "declined"
                                 ? "warning"
                                 : "secondary"
                           }
@@ -1452,7 +1878,7 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
               <Button
                 type="button"
                 variant="brand"
-                disabled={isAcceptingOffer}
+                disabled={isAcceptingOffer || isDecliningOffer}
                 onClick={() => void handleAccept(currentOffer)}
                 className="min-h-11 flex-1 gap-1.5 font-semibold sm:min-h-9"
               >
@@ -1732,9 +2158,22 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
           activeTicketLinkedJob
             ? !isJobDone(activeTicketLinkedJob) && !isQuoteOrHoldBlocked(activeTicketLinkedJob)
               ? async (payload) => {
+                  const renderedOfferGeneration =
+                    payload?.offerGeneration !== undefined
+                      ? payload.offerGeneration
+                      : activeTicketLinkedJob.plannerManaged
+                        ? (activeTicketLinkedJob.offerGeneration ?? null)
+                        : undefined
                   const ok = await completeJob(activeTicketLinkedJob.jobId, payload?.note, {
                     files: payload?.files,
                     actorOverride: selectedVendorActor,
+                    ...(renderedOfferGeneration !== undefined
+                      ? { offerGeneration: renderedOfferGeneration }
+                      : {}),
+                    startedAt:
+                      payload && "startedAt" in payload
+                        ? payload.startedAt
+                        : (activeTicketLinkedJob.startedAt ?? null),
                     onResult: payload?.onResult,
                   })
                   if (ok) {

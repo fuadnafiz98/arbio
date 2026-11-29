@@ -95,9 +95,14 @@ async def test_the_harness_runs_a_models_tool_calls_through_the_gate(app_client,
     assert any(r["model"] == "gemini-tier-2" for r in services.analytics.history["llm_calls"])
 
 
-def test_voice_socket_in_text_mode(engine_env):
+def test_voice_socket_in_text_mode(engine_env, monkeypatch):
     from app.main import app
 
+    async def mute_synthesis(services, text):
+        return None
+
+    monkeypatch.setattr("app.voice.socket.synthesize", mute_synthesis)
+    monkeypatch.setenv("RUN_BACKGROUND", "true")
     with TestClient(app) as tc:
         from app.replay.pack_loader import load_pack
 

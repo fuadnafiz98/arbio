@@ -21,6 +21,7 @@ PACK_KINDS = (
     "review",
 )
 INTERNAL_KINDS = (
+    "operational_message",
     "finding",
     "timer",
     "ticket_update",
@@ -29,8 +30,9 @@ INTERNAL_KINDS = (
     "feedback",
     "staff_message",
     "voice_turn",
+    "planning_replan",
 )
-WEBHOOK_KINDS = ("notification_status", "verification_result", "policy_changed")
+WEBHOOK_KINDS = ("notification_status", "verification_result", "policy_changed", "booking_updated")
 ALL_KINDS = PACK_KINDS + INTERNAL_KINDS + WEBHOOK_KINDS
 EventKind = Literal[ALL_KINDS]  # type: ignore[valid-type]
 
@@ -48,6 +50,7 @@ WEBHOOK_KIND_MAP: dict[str, str] = {
     "notification.failed": "notification_status",
     "verification.completed": "verification_result",
     "policy.changed": "policy_changed",
+    "booking.updated": "booking_updated",
 }
 
 

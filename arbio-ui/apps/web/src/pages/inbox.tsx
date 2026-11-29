@@ -106,6 +106,7 @@ export function InboxPage() {
       activeCalls.filter(
         (c) =>
           (c.status === "ringing" || c.status === "handoff_ringing") &&
+          c.handoffStatus !== "acknowledged" &&
           c.sessionId !== joinedCall?.sessionId
       ),
     [activeCalls, joinedCall?.sessionId]
@@ -196,8 +197,12 @@ export function InboxPage() {
     }
   }
 
-  const handleAcceptIncomingCall = async (sessionId: string, reservationId: string) => {
-    const accepted = await acceptCallSession(sessionId, "Lena Hartmann")
+  const handleAcceptIncomingCall = async (
+    sessionId: string,
+    reservationId: string,
+    operatorId?: string | null
+  ) => {
+    const accepted = await acceptCallSession(sessionId, operatorId ?? undefined)
     if (accepted) {
       setJoinedCall({ sessionId, wsUrl: accepted.wsUrl, reservationId })
       const matchingConv = conversations.find((c) => c.reservationResourceId === reservationId)
@@ -227,11 +232,16 @@ export function InboxPage() {
               </div>
               <div className="min-w-0">
                 <p className="truncate font-semibold text-title">
-                  {call.status === "handoff_ringing" ? "Warm AI → Human Handoff" : "Incoming Call"}{" "}
+                  {call.handoffTicketId
+                    ? "Emergency Call Handoff"
+                    : call.status === "handoff_ringing"
+                      ? "Warm AI → Human Handoff"
+                      : "Incoming Call"}{" "}
                   · {callRsv?.guest.fullName ?? call.reservationId}
                 </p>
                 <p className="truncate text-xs text-muted-foreground">
-                  {callUnit?.name ?? "Apartment"} · {call.callKind.replace("_", " ")}
+                  {callUnit?.name ?? "Apartment"}
+                  {call.operatorId ? ` · Assigned to ${call.operatorId}` : ""}
                 </p>
               </div>
             </div>
@@ -240,7 +250,9 @@ export function InboxPage() {
                 type="button"
                 variant="brand"
                 size="sm"
-                onClick={() => void handleAcceptIncomingCall(call.sessionId, call.reservationId)}
+                onClick={() =>
+                  void handleAcceptIncomingCall(call.sessionId, call.reservationId, call.operatorId)
+                }
               >
                 <PhoneIcon className="size-3.5 shrink-0" />
                 Accept Call

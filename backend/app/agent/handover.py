@@ -13,9 +13,10 @@ from app.events.stream import Audience
 from app.messages.store import conversation_for, send_outbound
 
 EMERGENCY = {
-    "en": "If anyone is in danger, call the emergency number 112 now. A colleague is taking over your message right away.",
-    "de": "Wenn jemand in Gefahr ist, rufen Sie bitte sofort den Notruf 112. Eine Kollegin oder ein Kollege übernimmt Ihre Nachricht sofort.",
+    "en": "If anyone is in danger, call the emergency number 112 now. We have marked your report as urgent.",
+    "de": "Wenn jemand in Gefahr ist, rufen Sie sofort den Notruf 112. Wir haben Ihre Meldung als dringend markiert.",
 }
+GUEST_SUPPORT_TEAM = "guest_comm_de_at"
 
 
 async def hand_over(
@@ -24,7 +25,7 @@ async def hand_over(
     case: Row,
     reason: str,
     *,
-    team: str = "guest_comm_de_at",
+    team: str = GUEST_SUPPORT_TEAM,
     due_at: datetime | None = None,
 ) -> Row:
     if case["mode"] == "person" and due_at is None:

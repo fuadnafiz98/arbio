@@ -22,8 +22,11 @@ import {
   formatTimeShort,
   type AdminDecision,
 } from "@/components/admin/admin-helpers"
+import { ServerWorkInbox } from "@/components/admin/server-work-inbox"
 import { useArbioStore } from "@/data/store"
-import type { OwnerApproval, OwnerMessage } from "@/data/types"
+import type { DevActorClaims, OwnerApproval, OwnerMessage } from "@/data/types"
+import { fetchServerTickets } from "@/lib/peak-season-api"
+import type { ServerTicketRecord } from "@/lib/peak-season-types"
 import { Link } from "@/lib/router"
 
 type ApprovalFilter = "pending" | "quotes" | "decisions" | "completed"
@@ -73,6 +76,8 @@ function formatMultiplier(amount: number, limit: number): string | null {
 
 export function AdminApprovalsPage() {
   const {
+    backendConnected,
+    personas,
     cases,
     units,
     ownerApprovals,
@@ -80,6 +85,8 @@ export function AdminApprovalsPage() {
     respondOwnerApproval,
     sendOwnerMessage,
     recordCaseDecision,
+    completeHandoverTicket,
+    decideServerTicket,
   } = useArbioStore()
 
   const [filter, setFilter] = React.useState<ApprovalFilter>("pending")
@@ -94,7 +101,158 @@ export function AdminApprovalsPage() {
   const [submittingApprovalId, setSubmittingApprovalId] = React.useState<string | null>(null)
   const [approvalErrorById, setApprovalErrorById] = React.useState<Record<string, string>>({})
 
-  const decisions = React.useMemo(() => buildAdminDecisions(cases, units), [cases, units])
+  // Authoritative server work inbox state (async-only updates inside effect)
+  const [serverTickets, setServerTickets] = React.useState<ServerTicketRecord[]>([])
+  const [serverTicketsError, setServerTicketsError] = React.useState<string | null>(null)
+  const [loadedTicketsKey, setLoadedTicketsKey] = React.useState<string | null>(null)
+  const [ticketsRefreshNonce, setTicketsRefreshNonce] = React.useState(0)
+  const [manualRefreshingTickets, setManualRefreshingTickets] = React.useState(false)
+
+  const adminPersonas = React.useMemo(
+    () => personas.filter((p) => p.claims.role === "admin"),
+    [personas]
+  )
+  const firstAdminActor = React.useMemo<DevActorClaims | null>(() => {
+    const preferred =
+      adminPersonas.find((p) => p.claims.team === "central_ops") ??
+      adminPersonas.find((p) => p.claims.team === "property_management") ??
+      adminPersonas[0]
+    return preferred?.claims ?? null
+  }, [adminPersonas])
+
+  const ticketsRequestKey = `${firstAdminActor?.sub ?? ""}:${cases.length}:${ownerApprovals.length}:${ticketsRefreshNonce}`
+
+  React.useEffect(() => {
+    if (!backendConnected || !firstAdminActor) return
+    const actor = firstAdminActor
+    const controller = new AbortController()
+    let cancelled = false
+
+    async function loadServerTickets() {
+      try {
+        const items = await fetchServerTickets(actor, {
+          status: "open_any",
+          limit: 100,
+          signal: controller.signal,
+        })
+        if (cancelled || controller.signal.aborted) return
+        setServerTickets(items)
+        setServerTicketsError(null)
+      } catch (err) {
+        if (cancelled || controller.signal.aborted) return
+        setServerTicketsError(
+          err instanceof Error && err.message.trim()
+            ? err.message.trim()
+            : "Failed to load open server tickets."
+        )
+      } finally {
+        if (!cancelled && !controller.signal.aborted) {
+          setLoadedTicketsKey(ticketsRequestKey)
+        }
+      }
+    }
+
+    void loadServerTickets()
+
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
+  }, [backendConnected, firstAdminActor, ticketsRequestKey])
+
+  const serverTicketsLoading = Boolean(
+    backendConnected &&
+      firstAdminActor &&
+      (loadedTicketsKey !== ticketsRequestKey || manualRefreshingTickets)
+  )
+
+  const handleRefreshServerTickets = React.useCallback(async () => {
+    if (!backendConnected || !firstAdminActor) return
+    setManualRefreshingTickets(true)
+    try {
+      const items = await fetchServerTickets(firstAdminActor, {
+        status: "open_any",
+        limit: 100,
+      })
+      setServerTickets(items)
+      setServerTicketsError(null)
+    } catch (err) {
+      setServerTicketsError(
+        err instanceof Error && err.message.trim()
+          ? err.message.trim()
+          : "Failed to refresh open server tickets."
+      )
+    } finally {
+      setManualRefreshingTickets(false)
+      setTicketsRefreshNonce((n) => n + 1)
+    }
+  }, [backendConnected, firstAdminActor])
+
+  const handleCompleteHandover = React.useCallback(
+    async (
+      ticketId: number,
+      note: string,
+      actor: DevActorClaims,
+      expectedOwnerRef?: string | null
+    ) => {
+      const result = await completeHandoverTicket(ticketId, note, actor, {
+        expectedOwnerRef,
+      })
+      if (result.ok) {
+        await handleRefreshServerTickets()
+      }
+      return result
+    },
+    [completeHandoverTicket, handleRefreshServerTickets]
+  )
+
+  const handleDecideServerTicket = React.useCallback(
+    async (
+      ticketId: number,
+      payload: { option_id?: string; answer?: string; note?: string },
+      actor: DevActorClaims
+    ) => {
+      const result = await decideServerTicket(ticketId, payload, actor)
+      if (result.ok) {
+        await handleRefreshServerTickets()
+      }
+      return result
+    },
+    [decideServerTicket, handleRefreshServerTickets]
+  )
+
+  const openServerTickets = React.useMemo(
+    () => (backendConnected ? serverTickets : []),
+    [backendConnected, serverTickets]
+  )
+
+  const teamDecisions = React.useMemo(
+    () =>
+      openServerTickets.filter(
+        (t) =>
+          t.type === "decision" &&
+          t.kind !== "guest_consent" &&
+          t.kind !== "owner_consent" &&
+          t.status === "open"
+      ),
+    [openServerTickets]
+  )
+
+  const standaloneHandovers = React.useMemo(
+    () =>
+      openServerTickets.filter(
+        (t) =>
+          t.type === "handover" &&
+          t.case_id == null &&
+          !["proven", "closed", "cancelled"].includes(t.status)
+      ),
+    [openServerTickets]
+  )
+
+  const decisions = React.useMemo(
+    () => (backendConnected ? [] : buildAdminDecisions(cases, units)),
+    [backendConnected, cases, units]
+  )
 
   const getDecisionRecord = React.useCallback(
     (dec: AdminDecision): RecordedDecision | undefined => {
@@ -141,7 +299,12 @@ export function AdminApprovalsPage() {
     [decisions, getDecisionRecord]
   )
 
-  const pendingTotalCount = pendingQuotes.length + pendingDecisions.length
+  const serverWorkPendingCount = backendConnected
+    ? teamDecisions.length + standaloneHandovers.length
+    : 0
+  const pendingOpsCount = backendConnected ? serverWorkPendingCount : pendingDecisions.length
+
+  const pendingTotalCount = pendingQuotes.length + pendingOpsCount
   const completedTotalCount = completedQuotes.length + completedDecisions.length
   const pendingQuoteTotalEur = pendingQuotes.reduce((sum, q) => sum + q.amountEur, 0)
 
@@ -254,11 +417,25 @@ export function AdminApprovalsPage() {
   const filterTabs: { id: ApprovalFilter; label: string; count: number }[] = [
     { id: "pending", label: "All pending", count: pendingTotalCount },
     { id: "quotes", label: "Owner quotes", count: ownerApprovals.length },
-    { id: "decisions", label: "Ops decisions", count: decisions.length },
+    {
+      id: "decisions",
+      label: "Ops decisions",
+      count: backendConnected ? serverWorkPendingCount : decisions.length,
+    },
     { id: "completed", label: "Completed", count: completedTotalCount },
   ]
 
-  const isEmpty = visibleQuotes.length === 0 && visibleDecisions.length === 0
+  const showServerWorkInbox =
+    backendConnected &&
+    (filter === "decisions" ||
+      (filter === "pending" &&
+        (teamDecisions.length > 0 ||
+          standaloneHandovers.length > 0 ||
+          serverTicketsLoading ||
+          Boolean(serverTicketsError))))
+
+  const isEmpty =
+    visibleQuotes.length === 0 && visibleDecisions.length === 0 && !showServerWorkInbox
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
@@ -294,7 +471,7 @@ export function AdminApprovalsPage() {
                     {pendingTotalCount}
                   </span>
                   <span className="truncate text-xs text-muted-foreground tabular-nums">
-                    {pendingQuotes.length} quotes · {pendingDecisions.length} ops
+                    {pendingQuotes.length} quotes · {pendingOpsCount} ops
                   </span>
                 </dd>
               </div>
@@ -457,7 +634,24 @@ export function AdminApprovalsPage() {
                 </section>
               )}
 
-              {/* Operational Decisions Section */}
+              {/* Authoritative Server Work Inbox (Live Mode) */}
+              {showServerWorkInbox && (
+                <section aria-label="Server work inbox">
+                  <ServerWorkInbox
+                    adminPersonas={adminPersonas}
+                    standaloneHandovers={standaloneHandovers}
+                    teamDecisions={teamDecisions}
+                    openServerTickets={openServerTickets}
+                    loading={serverTicketsLoading}
+                    loadError={serverTicketsError}
+                    onRefresh={handleRefreshServerTickets}
+                    onCompleteHandover={handleCompleteHandover}
+                    onDecideTicket={handleDecideServerTicket}
+                  />
+                </section>
+              )}
+
+              {/* Operational Decisions Section (Offline Demo Mode) */}
               {visibleDecisions.length > 0 && (
                 <section aria-labelledby="ops-decisions-heading" className="space-y-3.5">
                   <div className="flex min-h-7 flex-wrap items-baseline justify-between gap-2 px-0.5">

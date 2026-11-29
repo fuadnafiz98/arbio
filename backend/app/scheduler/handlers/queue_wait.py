@@ -1,6 +1,6 @@
 """``queue_wait``: band 1 or band 2 events waiting past first-reply deadline (plan sections 7, 21).
 
-Also pages the on-call person if a band 1 case assigned to a person has not been acted on
+Also flags the team handover if a band 1 case assigned to a person has not been acted on
 within 5 minutes.
 """
 
@@ -75,7 +75,7 @@ async def run(services: Any, task: Any) -> dict[str, Any]:
             if finding is not None:
                 found += 1
 
-        # 2. Band 1 cases assigned to a person with no staff action within 5 minutes -> page on-call.
+        # 2. Flag staff-owned band 1 cases with no staff action within 5 minutes.
         band1_person = await tx.all(
             tx.select(
                 cases,
@@ -89,18 +89,23 @@ async def run(services: Any, task: Any) -> dict[str, Any]:
         )
         for c in band1_person:
             flags = set(c["flags"] or [])
-            if "on_call_paged" in flags:
+            if "on_call_attention_required" in flags:
                 continue
-            await tx.set(cases, c["id"], flags=sorted(flags | {"on_call_paged"}))
+            c = await hand_over(
+                tx, services, c, "Band 1 case still needs staff attention", due_at=now
+            )
+            await tx.set(
+                cases, c["id"], flags=sorted(set(c["flags"] or []) | {"on_call_attention_required"})
+            )
             tx.after_commit(
                 lambda cid=c["id"]: services.bus.publish(
                     "case.updated",
                     cid,
-                    "band 1 case unworked for 5 minutes; on-call person paged",
+                    "Band 1 case unworked for 5 minutes; staff attention required",
                     now,
                     Audience(),
                     case_id=cid,
-                    paged=True,
+                    staff_attention_required=True,
                 )
             )
             found += 1

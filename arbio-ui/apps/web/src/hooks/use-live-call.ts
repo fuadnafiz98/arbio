@@ -1,6 +1,6 @@
 import * as React from "react"
 
-import type { CallKind, CallStatus } from "@/data/types"
+import type { CallKind, CallSession, CallStatus } from "@/data/types"
 import { buildWsUrl } from "@/lib/api-client"
 
 export interface LiveTranscriptItem {
@@ -81,6 +81,8 @@ export function useLiveCall({
   const [callKind, setCallKind] = React.useState<CallKind>("ai_voice")
   const [interactionStatus, setInteractionStatus] = React.useState<"IDLE" | "IN_PROGRESS">("IDLE")
   const [operatorName, setOperatorName] = React.useState<string | null>(null)
+  const [handoffStatus, setHandoffStatus] = React.useState<CallSession["handoffStatus"]>(null)
+  const [handoffNotice, setHandoffNotice] = React.useState<string | null>(null)
   const [transcripts, setTranscripts] = React.useState<LiveTranscriptItem[]>([])
   const [toolActivity, setToolActivity] = React.useState<LiveToolActivity | null>(null)
   const [chatDispatched, setChatDispatched] = React.useState<ChatDispatchedNotice | null>(null)
@@ -109,6 +111,8 @@ export function useLiveCall({
   const nextPlayTimeRef = React.useRef(0)
   const activeSourcesRef = React.useRef<Set<AudioBufferSourceNode>>(new Set())
   const speakingTimerRef = React.useRef<number | null>(null)
+  const fallbackSpeechRef = React.useRef<SpeechSynthesisUtterance | null>(null)
+  const fallbackMuteUntilRef = React.useRef(0)
   const videoElRef = React.useRef<HTMLVideoElement | null>(null)
   const onCallEndedRef = React.useRef(onCallEnded)
 
@@ -141,6 +145,12 @@ export function useLiveCall({
   )
 
   const flushPlaybackQueue = React.useCallback(() => {
+    if (fallbackSpeechRef.current) {
+      fallbackSpeechRef.current = null
+      window.speechSynthesis.cancel()
+      fallbackMuteUntilRef.current = performance.now() + 250
+    }
+    if (speakingTimerRef.current) window.clearTimeout(speakingTimerRef.current)
     for (const src of activeSourcesRef.current) {
       try {
         src.stop()
@@ -218,6 +228,30 @@ export function useLiveCall({
     }
   }, [recordAudioTrackChunk])
 
+  const speakFallback = React.useCallback((text: string, language: string) => {
+    if (!window.speechSynthesis || !text.trim()) return
+    flushPlaybackQueue()
+    const utterance = new SpeechSynthesisUtterance(text)
+    utterance.lang = language
+    fallbackSpeechRef.current = utterance
+    fallbackMuteUntilRef.current = performance.now() + 15000
+    setAiSpeaking(true)
+    const stop = () => {
+      if (fallbackSpeechRef.current !== utterance) return
+      fallbackSpeechRef.current = null
+      if (speakingTimerRef.current) window.clearTimeout(speakingTimerRef.current)
+      fallbackMuteUntilRef.current = performance.now() + 250
+      setAiSpeaking(false)
+    }
+    utterance.onend = stop
+    utterance.onerror = stop
+    speakingTimerRef.current = window.setTimeout(() => {
+      window.speechSynthesis.cancel()
+      stop()
+    }, 15000)
+    window.speechSynthesis.speak(utterance)
+  }, [flushPlaybackQueue])
+
   const sendJson = React.useCallback((payload: Record<string, unknown>) => {
     const ws = wsRef.current
     if (ws && ws.readyState === WebSocket.OPEN) {
@@ -260,12 +294,26 @@ export function useLiveCall({
         if (type === "session_ready") {
           if (msg.callKind) setCallKind(msg.callKind as CallKind)
           if (msg.status) setCallStatus(msg.status as CallStatus)
+          if (typeof msg.operatorId === "string") setOperatorName(msg.operatorId)
+          if (typeof msg.handoffStatus === "string") {
+            setHandoffStatus(msg.handoffStatus as CallSession["handoffStatus"])
+          }
           if (typeof msg.cameraEnabled === "boolean") {
             setCameraOverride({ sid: sessionId, enabled: msg.cameraEnabled })
           }
         } else if (type === "call_state") {
           if (msg.status) setCallStatus(msg.status as CallStatus)
-          if (typeof msg.operatorName === "string") setOperatorName(msg.operatorName)
+          setOperatorName(typeof msg.operatorName === "string" ? msg.operatorName : null)
+          if (typeof msg.handoffStatus === "string") {
+            setHandoffStatus(msg.handoffStatus as CallSession["handoffStatus"])
+            if (msg.handoffStatus === "ringing" || msg.handoffStatus === "connected") {
+              setHandoffNotice(null)
+            }
+          }
+        } else if (type === "handoff_unavailable" && typeof msg.message === "string") {
+          setHandoffNotice(msg.message)
+        } else if (type === "speech_fallback" && typeof msg.text === "string") {
+          speakFallback(msg.text, typeof msg.language === "string" ? msg.language : "en")
         } else if (type === "interaction_status") {
           setInteractionStatus(msg.status === "IN_PROGRESS" ? "IN_PROGRESS" : "IDLE")
         } else if (type === "transcript") {
@@ -353,7 +401,7 @@ export function useLiveCall({
         playbackCtxRef.current = null
       }
     }
-  }, [sessionId, wsUrl, role, playPcmChunk, flushPlaybackQueue])
+  }, [sessionId, wsUrl, role, playPcmChunk, flushPlaybackQueue, speakFallback])
 
   // Microphone capture -> 16kHz PCM binary frames tagged 0x01
   React.useEffect(() => {
@@ -396,7 +444,7 @@ export function useLiveCall({
         processor = captureCtx.createScriptProcessor(4096, 1, 1)
         const sampleRate = captureCtx.sampleRate
         processor.onaudioprocess = (ev) => {
-          if (mutedRef.current) return
+          if (mutedRef.current || performance.now() < fallbackMuteUntilRef.current) return
           const ws = wsRef.current
           if (!ws || ws.readyState !== WebSocket.OPEN) return
           const channel = ev.inputBuffer.getChannelData(0)
@@ -634,6 +682,8 @@ export function useLiveCall({
     setChatDispatched(null)
     setPeerVideoFrame(null)
     setOperatorName(null)
+    setHandoffStatus(null)
+    setHandoffNotice(null)
     setError(null)
   }, [])
 
@@ -643,6 +693,8 @@ export function useLiveCall({
     callKind,
     interactionStatus,
     operatorName,
+    handoffNotice,
+    handoffStatus,
     transcripts,
     toolActivity,
     chatDispatched,

@@ -522,6 +522,13 @@ async def hand_back(
         tickets.c.owner_ref == str(vendor_id),
         tickets.c.status.in_(statuses),
     ]
+    from app.db.models import planning_work
+
+    where.append(
+        ~tx.select_cols(planning_work, planning_work.c.ticket_id)
+        .where(planning_work.c.ticket_id == tickets.c.id)
+        .exists()
+    )
     if worker_id is not None:
         where.append(tickets.c.worker_id == worker_id)
     rows = await tx.all(tx.select(tickets, *where).order_by(tickets.c.id).with_for_update())

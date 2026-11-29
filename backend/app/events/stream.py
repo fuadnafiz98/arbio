@@ -21,6 +21,7 @@ class Audience:
     reservation_ids: tuple[str, ...] = ()
     vendor_ids: tuple[int, ...] = ()
     property_ids: tuple[str, ...] = ()
+    worker_ids: tuple[int, ...] = ()
 
 
 @dataclass
@@ -92,7 +93,12 @@ def visible(item: Item, claims: Any) -> bool:
             set(a.reservation_ids) & set(claims.reservation_ids)
         )
     if role == "vendor":
-        return item.type in VENDOR_TYPES and claims.vendor_id in a.vendor_ids
+        worker_id = getattr(claims, "worker_id", None)
+        return (
+            item.type in VENDOR_TYPES
+            and claims.vendor_id in a.vendor_ids
+            and (worker_id is None or not a.worker_ids or worker_id in a.worker_ids)
+        )
     if role == "property_manager":
         return item.type in PROPERTY_TYPES and bool(set(a.property_ids) & set(claims.property_ids))
     return False

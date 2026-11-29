@@ -16,6 +16,7 @@ from app.api.deps import ApiError, get_services, jsonable, page, require_permiss
 from app.db.models import units, vendors
 from app.identity.claims import ADMIN, Claims
 from app.identity.scope import not_found
+from app.planning.service import calendar_change, lock_calendar
 from app.services import Services
 from app.vendors import store
 from app.vendors.coverage import coverage
@@ -251,6 +252,7 @@ async def vendor_patch(
     await require_permission(services, claims, "vendor:edit", {"vendor_id": vendor_id})
     data = _dump(body, partial=True)
     async with services.db.tx() as tx:
+        await lock_calendar(tx)
         if await tx.get(vendors, vendor_id) is None:
             raise not_found("vendor")
         await _check_trades(tx, data)
@@ -258,6 +260,13 @@ async def vendor_patch(
             await store.update_vendor(tx, vendor_id, data)
         except store.StoreError as exc:
             raise _store_error(exc) from exc
+        await calendar_change(
+            tx,
+            services,
+            vendor_id,
+            "vendor_record_changed",
+            key=f"vendor-record:{vendor_id}:{services.now().isoformat()}",
+        )
         return await _record(tx, services, vendor_id)
 
 
@@ -266,6 +275,7 @@ async def vendor_status(
     vendor_id: int, body: StatusIn, claims: Who, services: Svc
 ) -> dict[str, Any]:
     async with services.db.tx() as tx:
+        await lock_calendar(tx)
         v = await tx.get(vendors, vendor_id)
         if v is None:
             raise not_found("vendor")
@@ -282,6 +292,13 @@ async def vendor_status(
             )
         except store.StoreError as exc:
             raise _store_error(exc) from exc
+        await calendar_change(
+            tx,
+            services,
+            vendor_id,
+            "vendor_status_changed",
+            key=f"vendor-status:{vendor_id}:{body.status}:{services.now().isoformat()}",
+        )
         rec = await _record(tx, services, vendor_id)
     return {**rec, "handed_back": handed}
 

@@ -1,6 +1,7 @@
 """Read the same engine records for bootstrap, mutation responses and live updates."""
 
 from collections import defaultdict
+from datetime import timedelta
 from pathlib import Path
 
 import sqlalchemy as sa
@@ -14,6 +15,7 @@ from app.db.session import Row, Tx
 from app.ingest.redact import HANDLE_RE
 from app.replay.situations import read_situations
 from app.services import Services
+from app.timeutil import format_utc
 
 
 def public_payload(services: Services, payload: schema.CamelModel | dict) -> dict:
@@ -302,6 +304,29 @@ async def vendor_job_updates(tx: Tx, job_ids: list[int]) -> dict[int, list[Row]]
 
 async def field_job(tx: Tx, services: Services, job: Row, updates: list[Row]) -> schema.FieldJob:
     view = mappers.job(job, updates)
+    view.worker_id = job["worker_id"]
+    if work := await tx.get(db.planning_work, job["id"]):
+        view.planner_managed = True
+        view.started_at = format_utc(work["started_at"])
+        view.offer_generation = job["offer_count"]
+        view.duration_minutes = work["duration_minutes"]
+        view.work_window_end = format_utc(work["window_end"])
+        view.planned_start = format_utc(job["planned_at"])
+        if job["planned_at"]:
+            view.planned_end = format_utc(
+                job["planned_at"] + timedelta(minutes=work["duration_minutes"])
+            )
+        worker = await tx.get(db.vendor_workers, view.worker_id) if view.worker_id else None
+        vendor = await tx.get(db.vendors, view.vendor_id) if view.vendor_id and not worker else None
+        assignee = worker or vendor
+        view.assignees = [assignee["name"]] if assignee else []
+        view.scheduled_time = (
+            job["planned_at"].astimezone(mappers.BERLIN).strftime("%H:%M")
+            if job["planned_at"]
+            else None
+        )
+        if work["started_at"] and job["status"] in ("accepted", "blocked"):
+            view.status, view.status_name = ("in_progress", "In progress")
     if (
         view.quote_required
         and job["status"] == "accepted"

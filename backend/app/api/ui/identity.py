@@ -27,8 +27,12 @@ def guest_claims(reservation: Row) -> Claims:
     )
 
 
-async def staff_claims(tx: Tx, services: Services, name: str | None = None) -> Claims:
-    identity = people.c.name == name if name else people.c.id == services.settings.ui_staff_sub
+async def staff_claims(
+    tx: Tx, services: Services, name: str | None = None, *, sub: str | None = None
+) -> Claims:
+    identity = people.c.id == (sub or services.settings.ui_staff_sub)
+    if name and sub is None:
+        identity = people.c.name == name
     person = await tx.first(tx.select(people, people.c.type == "Employee", identity))
     if person is None:
         raise ApiError(404, "not_found", "Demo staff persona is unavailable")

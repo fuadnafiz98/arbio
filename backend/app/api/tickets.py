@@ -6,8 +6,17 @@ from fastapi import APIRouter, Depends
 from pydantic import AwareDatetime, BaseModel
 
 from app.api.deps import ApiError, get_services, jsonable, page, require_permission
-from app.db.models import OPEN_TICKET_STATUSES, feedback, ticket_updates, tickets, units, vendors
+from app.db.models import (
+    OPEN_TICKET_STATUSES,
+    feedback,
+    planning_work,
+    ticket_updates,
+    tickets,
+    units,
+    vendors,
+)
 from app.identity.claims import ADMIN, Claims
+from app.planning.service import lock_calendar
 from app.services import Services
 from app.tickets import decisions as decision_tickets
 from app.tickets import service as ticket_service
@@ -187,6 +196,16 @@ async def _ticket(tx: Any, ticket_id: int) -> Any:
     return t
 
 
+async def _unmanaged_ticket(tx: Any, ticket_id: int) -> Any:
+    await lock_calendar(tx)
+    row = await _ticket(tx, ticket_id)
+    if await tx.get(planning_work, ticket_id):
+        raise ApiError(
+            409, "planner_managed", "Use the Operations assignment workflow for this job"
+        )
+    return row
+
+
 def _require_repair_authorization(ticket: Any) -> None:
     if not decision_tickets.repair_authorized(ticket):
         raise ApiError(409, "quote_required", "The repair quote needs approval before work")
@@ -211,7 +230,7 @@ async def accept(
     ticket_id: int, services: Svc, claims: Admin, body: AcceptBody | None = None
 ) -> dict[str, Any]:
     async with services.db.tx() as tx:
-        t = await _ticket(tx, ticket_id)
+        t = await _unmanaged_ticket(tx, ticket_id)
         if t["owner_type"] != "team" or t["owner_ref"] != claims.team:
             raise ApiError(403, "wrong_team", "Only the owning team accepts a hand-over")
         _require_repair_authorization(t)
@@ -239,7 +258,7 @@ class ReasonBody(BaseModel):
 @router.post("/tickets/{ticket_id}/decline")
 async def decline(ticket_id: int, body: ReasonBody, services: Svc, claims: Admin) -> dict[str, Any]:
     async with services.db.tx() as tx:
-        t = await _ticket(tx, ticket_id)
+        t = await _unmanaged_ticket(tx, ticket_id)
         if t["status"] not in ("open", "offered", "accepted"):
             raise ApiError(409, "bad_state", f"Ticket is {t['status']}")
         t = await ticket_service.transition(tx, services, t, "open", by=claims.sub)
@@ -265,7 +284,7 @@ class DoneBody(BaseModel):
 @router.post("/tickets/{ticket_id}/done")
 async def done(ticket_id: int, body: DoneBody, services: Svc, claims: Admin) -> dict[str, Any]:
     async with services.db.tx() as tx:
-        t = await _ticket(tx, ticket_id)
+        t = await _unmanaged_ticket(tx, ticket_id)
         _require_completion_authority(t, claims)
         if t["status"] not in ("open", "accepted", "blocked", "offered"):
             raise ApiError(409, "bad_state", f"Ticket is {t['status']}")
@@ -294,7 +313,7 @@ async def proof(ticket_id: int, body: ProofBody, services: Svc, claims: Admin) -
     from app.ingest import credentials as vault_store
 
     async with services.db.tx() as tx:
-        t = await _ticket(tx, ticket_id)
+        t = await _unmanaged_ticket(tx, ticket_id)
         _require_completion_authority(t, claims)
         item: dict[str, Any] = {"kind": body.kind, "by_role": "admin"}
         if body.kind == "photo":
@@ -338,7 +357,7 @@ async def reassign(
 ) -> dict[str, Any]:
     await require_permission(services, claims, "ticket:reassign")
     async with services.db.tx() as tx:
-        t = await _ticket(tx, ticket_id)
+        t = await _unmanaged_ticket(tx, ticket_id)
         reason = (
             "wrong_vendor"
             if t["owner_type"] == "vendor" and body.owner_type == "vendor"

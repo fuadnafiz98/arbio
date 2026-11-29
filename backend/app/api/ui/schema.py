@@ -298,6 +298,14 @@ class CallSession(CamelModel):
     language: str = "en"
     translate_target_language: str | None = None
     operator_id: str | None = None
+    handoff_operator_sub: str | None = None
+    handoff_status: Literal[
+        "ringing", "acknowledged", "connected", "unavailable", "unanswered", "declined"
+    ] | None = None
+    handoff_ticket_id: int | None = None
+    handoff_deadline_at: str | None = None
+    handoff_shift_ends_at: str | None = None
+    handoff_acknowledged_at: str | None = None
     external_call_uuid: str | None = None
     recording_disclosed: bool = True
     recording_url: str | None = None
@@ -463,6 +471,13 @@ class FieldJob(CamelModel):
     already_checked: list[str] = Field(default_factory=list)
     blocker: str | None = None
     offer_generation: int = 1
+    planner_managed: bool = False
+    started_at: str | None = None
+    worker_id: int | None = None
+    duration_minutes: int | None = None
+    planned_start: str | None = None
+    planned_end: str | None = None
+    work_window_end: str | None = None
 
 
 class KnowledgeEntry(CamelModel):
@@ -585,6 +600,7 @@ class BootstrapPayload(CamelModel):
 class GuestMessageResponse(CamelModel):
     guest_message: ChatMessage
     ai_reply: ChatMessage | None = None
+    emergency_reply: ChatMessage | None = None
     case: CaseRecord | None = None
     copilot_card: CopilotCard | None = None
     escalated_to_human: bool = False

@@ -18,8 +18,15 @@ from app.ingest.redact import Scope
 
 
 def _default_key(ev: EventIn) -> str:
+    sender = {"source": ev.source, "by": ev.by} if ev.kind == "operational_message" else {}
     body = json.dumps(
-        {"k": ev.kind, "at": ev.at.isoformat() if ev.at else None, "r": ev.refs, "t": ev.text},
+        {
+            "k": ev.kind,
+            "at": ev.at.isoformat() if ev.at else None,
+            "r": ev.refs,
+            "t": ev.text,
+            **sender,
+        },
         sort_keys=True,
         default=str,
     )

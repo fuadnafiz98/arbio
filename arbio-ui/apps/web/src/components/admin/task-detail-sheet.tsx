@@ -128,6 +128,7 @@ export function TaskDetailSheet({ activeCase, onOpenChange }: TaskDetailSheetPro
     sendAgentMessage,
     completeHandoverTicket,
     completeJob,
+    releaseCaseToAi,
   } = useArbioStore()
 
   const activeCaseId = activeCase?.id ?? ""
@@ -195,6 +196,8 @@ export function TaskDetailSheet({ activeCase, onOpenChange }: TaskDetailSheetPro
     tickets: ServerTicketSummary[]
     error: string | null
   }>({ key: "", tickets: [], error: null })
+  const [releasingCaseId, setReleasingCaseId] = React.useState<string | null>(null)
+  const releaseInFlightRef = React.useRef<string | null>(null)
   const guestScrollRef = React.useRef<HTMLDivElement>(null)
 
   const adminPersonas = React.useMemo(
@@ -384,6 +387,23 @@ export function TaskDetailSheet({ activeCase, onOpenChange }: TaskDetailSheetPro
       resolveStaffPersonaForHandover,
     ]
   )
+
+  const isReleasingToAi = releasingCaseId !== null && releasingCaseId === activeCaseId
+  const handleReleaseCaseToAi = React.useCallback(async () => {
+    if (!activeCase || !isServerCase) return
+    const targetCaseId = activeCase.id
+    if (releaseInFlightRef.current === targetCaseId) return
+    releaseInFlightRef.current = targetCaseId
+    setReleasingCaseId(targetCaseId)
+    try {
+      await releaseCaseToAi(targetCaseId, undefined, firstAdminActor)
+    } finally {
+      if (releaseInFlightRef.current === targetCaseId) {
+        releaseInFlightRef.current = null
+      }
+      setReleasingCaseId((prev) => (prev === targetCaseId ? null : prev))
+    }
+  }, [activeCase, firstAdminActor, isServerCase, releaseCaseToAi])
 
   const linkedUnits = React.useMemo(
     () => (activeCase ? getCaseUnits(activeCase, units) : []),
@@ -2116,10 +2136,24 @@ export function TaskDetailSheet({ activeCase, onOpenChange }: TaskDetailSheetPro
               </div>
 
               {rightPane === "guest" && linkedConversation && (
-                <span className="truncate font-mono text-[11px] text-faint">
-                  {formatChannelName(linkedConversation.channel)} ·{" "}
-                  {primaryGuest?.guest?.preferredLanguage?.toUpperCase() ?? "EN"}
-                </span>
+                <div className="flex min-w-0 items-center gap-2">
+                  {isServerCase && linkedConversation.speaker === "human_staff" && (
+                    <button
+                      type="button"
+                      disabled={isReleasingToAi}
+                      onClick={() => void handleReleaseCaseToAi()}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-chip px-2 py-0.5 text-[11px] font-medium text-muted-foreground ring-1 ring-border/70 transition-colors hover:bg-background hover:text-title focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
+                      title="Resume Arbio AI replies on this guest thread"
+                    >
+                      <SparklesIcon className="size-3 shrink-0" />
+                      <span>{isReleasingToAi ? "Resuming…" : "AI paused · Resume"}</span>
+                    </button>
+                  )}
+                  <span className="truncate font-mono text-[11px] text-faint">
+                    {formatChannelName(linkedConversation.channel)} ·{" "}
+                    {primaryGuest?.guest?.preferredLanguage?.toUpperCase() ?? "EN"}
+                  </span>
+                </div>
               )}
               {rightPane === "agent" && (
                 <span className="font-mono text-[11px] text-faint">Live context</span>

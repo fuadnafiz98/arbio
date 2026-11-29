@@ -16,6 +16,7 @@ import {
   loadAdminApprovals,
   loadAdminDashboard,
   loadAdminOperations,
+  loadAdminPlanner,
   loadAdminTasks,
   loadCases,
   loadDemo,
@@ -42,6 +43,7 @@ import { registerAppRouter, useLocation } from "@/lib/router"
 
 const HomePage = pageComponent(loadHome, (m) => m.HomePage)
 const AdminDashboardPage = pageComponent(loadAdminDashboard, (m) => m.AdminDashboardPage)
+const AdminDayPlannerPage = pageComponent(loadAdminPlanner, (m) => m.AdminDayPlannerPage)
 const AdminTasksPage = pageComponent(loadAdminTasks, (m) => m.AdminTasksPage)
 const AdminApprovalsPage = pageComponent(loadAdminApprovals, (m) => m.AdminApprovalsPage)
 const AdminOperationsPage = pageComponent(loadAdminOperations, (m) => m.AdminOperationsPage)
@@ -82,6 +84,7 @@ function pageLabelFor(pathname: string) {
   if (pathname.startsWith("/vendor/cleaner/pager")) return "Cleaner Pager"
   if (pathname.startsWith("/vendor/cleaner")) return "Cleaner"
   if (pathname.startsWith("/vendor")) return "Technician"
+  if (pathname.startsWith("/admin/planner")) return "Day Planner"
   if (pathname.startsWith("/admin/tasks")) return "Task Board"
   if (pathname.startsWith("/admin/approvals")) return "Approvals"
   if (pathname.startsWith("/admin/operations")) return "Operations"
@@ -185,6 +188,7 @@ const router = createBrowserRouter([
         path: "admin",
         children: [
           { index: true, Component: AdminDashboardPage },
+          { path: "planner", Component: AdminDayPlannerPage },
           { path: "tasks", Component: AdminTasksPage },
           { path: "approvals", Component: AdminApprovalsPage },
           { path: "operations", Component: AdminOperationsPage },

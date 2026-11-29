@@ -16,12 +16,14 @@ from typing import Annotated, Any, Literal
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, Query, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from sqlalchemy.dialects.postgresql import Range
 
 from app.api.deps import ApiError, get_services, jsonable, page
 from app.cases.service import ensure_case
 from app.db.models import (
     OPEN_TICKET_STATUSES,
     cases,
+    planning_work,
     properties,
     reservations,
     ticket_updates,
@@ -38,6 +40,7 @@ from app.identity.claims import VENDOR, Claims
 from app.identity.scope import not_found, vendor_tickets
 from app.ingest import credentials as vault_store
 from app.ingest.redact import Scope
+from app.planning import service as planning
 from app.services import Services
 from app.tickets import decisions
 from app.tickets.proof import any_satisfies
@@ -73,7 +76,11 @@ class OfferIn(BaseModel):
     slots: list[OfferSlot] = Field(min_length=1, max_length=6)
 
 
-class AcceptIn(BaseModel):
+class AssignmentAction(BaseModel):
+    offer_generation: int | None = Field(default=None, ge=0)
+
+
+class AcceptIn(AssignmentAction):
     planned_at: AwareDatetime | None = None
     worker_id: int | None = None
 
@@ -82,7 +89,7 @@ class EntryRequestIn(BaseModel):
     planned_at: AwareDatetime | None = None
 
 
-class DeclineIn(BaseModel):
+class DeclineIn(AssignmentAction):
     reason: str = Field(min_length=1, max_length=2000)
 
 
@@ -94,7 +101,7 @@ class UpdateIn(BaseModel):
     photos: list[str] = []
 
 
-class DoneIn(BaseModel):
+class DoneIn(AssignmentAction):
     note: str | None = Field(default=None, max_length=4000)
     photos: list[str] = []
     reading: dict[str, Any] | None = None
@@ -141,6 +148,11 @@ def _ticket_error(exc: TicketError) -> ApiError:
 
 def _store_error(exc: store.StoreError) -> ApiError:
     return ApiError(exc.status, exc.code, str(exc), exc.details)
+
+
+def _require_current_offer(job: Row, body: AssignmentAction) -> None:
+    if body.offer_generation != job["offer_count"]:
+        raise ApiError(409, "assignment_changed", "This offer changed. Reload the assignment.")
 
 
 async def _ticket(tx: Tx, claims: Claims, ticket_id: int, *, lock: bool = False) -> Row:
@@ -248,7 +260,28 @@ def _summary(t: Row, info: dict[str, dict[str, Any]]) -> dict[str, Any]:
 async def _summaries(tx: Tx, rows: list[Row]) -> list[dict[str, Any]]:
     info = await _units(tx, [r["unit_id"] for r in rows])
     names = await _guest_names(tx, rows)
-    return [_scrub(_summary(r, info), names) for r in rows]
+    work = (
+        {
+            item["ticket_id"]: item
+            for item in await tx.all(
+                tx.select(planning_work, planning_work.c.ticket_id.in_([row["id"] for row in rows]))
+            )
+        }
+        if rows
+        else {}
+    )
+    return [
+        _scrub(
+            {
+                **_summary(row, info),
+                "planner_managed": row["id"] in work,
+                "started_at": work[row["id"]]["started_at"] if row["id"] in work else None,
+                "offer_generation": row["offer_count"],
+            },
+            names,
+        )
+        for row in rows
+    ]
 
 
 def _clean_note(services: Services, text: str | None, t: Row, prop: str | None) -> str | None:
@@ -338,6 +371,15 @@ async def _how_to_get_in(
         return None, "This repair is outside the flat."
     if t["status"] not in ("accepted", "blocked"):
         return None, "Access details are shown once you have accepted the job."
+    work = await tx.get(planning_work, t["id"])
+    if work and not work["started_at"]:
+        return None, "Start the assignment after Operations confirms vacancy and any earlier work."
+    if work:
+        from app.planning.calendar import Calendar
+
+        calendar = await Calendar.read(tx, now)
+        if calendar.occupied(work, now, now + timedelta(minutes=1), forecast=False):
+            return None, "A guest is in the flat or vacancy has not been confirmed."
     planned = t["planned_at"]
     if planned is None:
         return None, "The job has no planned time yet."
@@ -516,6 +558,7 @@ async def vendor_ticket(ticket_id: int, claims: Who, services: Svc) -> dict[str,
     now = services.now()
     async with services.db.tx() as tx:
         t = await _ticket(tx, claims, ticket_id)
+        work = await tx.get(planning_work, ticket_id)
         info = (await _units(tx, [t["unit_id"]])).get(t["unit_id"] or "", {})
         changes = await _changes(tx, t, t["seen_by_owner_at"], claims)
         how, why = await _how_to_get_in(tx, services, t, info, now)
@@ -543,6 +586,9 @@ async def vendor_ticket(ticket_id: int, claims: Who, services: Svc) -> dict[str,
             "proof_type": t["proof_type"],
             "status": t["status"],
             "worker_id": t["worker_id"],
+            "planner_managed": work is not None,
+            "offer_generation": t["offer_count"],
+            "started_at": work["started_at"] if work else None,
             "changes": changes,
             "how_to_get_in_reason": why,
         },
@@ -570,7 +616,12 @@ async def vendor_offer(ticket_id: int, body: OfferIn, claims: Who, services: Svc
     vid = _vendor_id(claims)
     now = services.now()
     async with services.db.tx() as tx:
+        await planning.lock_calendar(tx)
         t = await _ticket(tx, claims, ticket_id, lock=True)
+        if await tx.get(planning_work, ticket_id):
+            raise ApiError(
+                409, "planner_managed", "Decline this slot if Operations needs to replan it"
+            )
         if not decisions.repair_authorized(t):
             raise ApiError(409, "quote_required", "Submit the repair quote before offering work")
         if t["status"] not in ("offered", "open", "accepted"):
@@ -652,6 +703,7 @@ async def vendor_accept(ticket_id: int, body: AcceptIn, claims: Who, services: S
     vid = _vendor_id(claims)
     now = services.now()
     async with services.db.tx() as tx:
+        await planning.lock_calendar(tx)
         # Looked up at vendor level, so a worker learns that a colleague was first.
         row = await tx.first(
             tx.select(
@@ -663,13 +715,54 @@ async def vendor_accept(ticket_id: int, body: AcceptIn, claims: Who, services: S
         )
         if row is None:
             raise not_found("ticket")
+        work = await tx.get(planning_work, ticket_id)
+        if work:
+            _require_current_offer(row, body)
         mine = claims.worker_id is None or row["worker_id"] in (None, claims.worker_id)
+        if work and row["status"] == "accepted" and mine and row["accepted_by"] == claims.sub:
+            if body.planned_at not in (None, row["planned_at"]) or body.worker_id not in (
+                None,
+                row["worker_id"],
+            ):
+                raise ApiError(
+                    409,
+                    "assignment_changed",
+                    "The accepted assignment has a reserved person and time",
+                )
+            return jsonable((await _summaries(tx, [row]))[0])
         if row["status"] not in ("offered", "open") or not mine:
             if not mine and row["status"] not in ("accepted", "blocked", "done_claimed"):
                 raise not_found("ticket")
             code = "already_accepted" if row["status"] in ("accepted", "blocked") else "bad_state"
             raise ApiError(409, code, f"Ticket is {row['status']}")
         worker = body.worker_id if body.worker_id is not None else claims.worker_id
+        if work:
+            if worker not in (None, row["worker_id"]) or body.planned_at not in (
+                None,
+                row["planned_at"],
+            ):
+                raise ApiError(
+                    409, "assignment_changed", "The offer has a reserved person and time"
+                )
+            worker = row["worker_id"]
+            person = await tx.get(vendor_workers, worker) if worker else None
+            if (person and person["status"] != "active") or not row["planned_at"]:
+                raise ApiError(409, "assignment_changed", "This assignment is no longer available")
+            from app.planning.calendar import Calendar
+
+            calendar = await Calendar.read(tx, now)
+            assignment = calendar.assignment(row)
+            scheduled = [
+                slot for job in calendar.tickets.values() if (slot := calendar.assignment(job))
+            ]
+            if (
+                not assignment
+                or now >= assignment.end
+                or not calendar.existing_valid(
+                    work, row, assignment, work["window_start"], scheduled
+                )
+            ):
+                raise ApiError(409, "assignment_changed", "Operations must replan this slot")
         if claims.worker_id is not None and worker != claims.worker_id:
             raise ApiError(403, "not_your_worker", "A worker accepts only for themselves")
         if worker is not None:
@@ -718,6 +811,40 @@ async def vendor_accept(ticket_id: int, body: AcceptIn, claims: Who, services: S
     return jsonable(items[0])
 
 
+@router.post("/vendor/tickets/{ticket_id}/start")
+async def vendor_start(ticket_id: int, body: AssignmentAction, claims: Who, services: Svc):
+    now = services.now()
+    async with services.db.tx() as tx:
+        await planning.lock_calendar(tx)
+        job = await _ticket(tx, claims, ticket_id, lock=True)
+        work = await tx.get(planning_work, ticket_id)
+        if not work:
+            raise ApiError(409, "not_planned", "This ticket has no Operations assignment")
+        _require_current_offer(job, body)
+        if work["started_at"]:
+            return jsonable(
+                {"id": ticket_id, "status": "in_progress", "started_at": work["started_at"]}
+            )
+        try:
+            actual = await planning.ensure_start(tx, services, job, work)
+        except planning.PlanningError as exc:
+            raise ApiError(409, exc.code, str(exc)) from exc
+        await tx.set(
+            planning_work,
+            ticket_id,
+            started_at=now,
+            updated_at=now,
+            person_key=actual.person_key,
+            reserved_period=Range(actual.start, actual.end, bounds="[)"),
+        )
+        await add_update(
+            tx, ticket_id, by=claims.sub, kind="change", body={"outcome": "started"}, at=now
+        )
+        await transition(tx, services, job, "accepted", by=claims.sub)
+        tx.after_commit(lambda: planning.publish_change(services, [job["unit_id"]]))
+    return jsonable({"id": ticket_id, "status": "in_progress", "started_at": now})
+
+
 async def _cancel_entry_request(
     tx: Tx, services: Services, job: Row, request: Row | None, by: str
 ) -> None:
@@ -737,7 +864,12 @@ async def request_entry(
     vendor_id = _vendor_id(claims)
     now = services.now()
     async with services.db.tx() as tx:
+        await planning.lock_calendar(tx)
         job = await _ticket(tx, claims, ticket_id, lock=True)
+        if await tx.get(planning_work, ticket_id):
+            raise ApiError(
+                409, "planner_managed", "Start the assigned visit after confirmed vacancy"
+            )
         brief = job["brief"] or {}
         if not (job["kind"] == "quote_request" or brief.get("quote_required")):
             raise ApiError(409, "not_quote_repair", "Use the existing entry process for this job")
@@ -832,11 +964,27 @@ async def vendor_decline(ticket_id: int, body: DeclineIn, claims: Who, services:
     vid = _vendor_id(claims)
     now = services.now()
     async with services.db.tx() as tx:
+        await planning.lock_calendar(tx)
         t = await _ticket(tx, claims, ticket_id, lock=True)
         if t["status"] not in ("offered", "open", "accepted"):
             raise ApiError(409, "bad_state", f"Ticket is {t['status']}")
         team = await store.pm_team_for_unit(tx, services, t["unit_id"])
         reason = _clean_note(services, body.reason, t, await _property_of(tx, t["unit_id"]))
+        if work := await tx.get(planning_work, ticket_id):
+            _require_current_offer(t, body)
+            try:
+                await planning.decline(
+                    tx,
+                    services,
+                    t,
+                    work,
+                    by=claims.sub,
+                    reason=reason or "Declined",
+                    worker_id=claims.worker_id,
+                )
+            except planning.PlanningError as exc:
+                raise ApiError(409, exc.code, str(exc)) from exc
+            return {"id": ticket_id, "status": "open", "handed_to": "central_ops"}
         excluded = sorted(set(t["excluded_vendor_ids"] or []) | {vid})
         await add_update(
             tx,
@@ -1096,6 +1244,7 @@ async def vendor_update(ticket_id: int, body: UpdateIn, claims: Who, services: S
     vid = _vendor_id(claims)
     now = services.now()
     async with services.db.tx() as tx:
+        await planning.lock_calendar(tx)
         t = await _ticket(tx, claims, ticket_id, lock=True)
         if t["status"] not in ("accepted", "blocked", "on_hold"):
             raise ApiError(409, "bad_state", f"Ticket is {t['status']}")
@@ -1158,7 +1307,35 @@ async def vendor_done(ticket_id: int, body: DoneIn, claims: Who, services: Svc):
     vid = _vendor_id(claims)
     now = services.now()
     async with services.db.tx() as tx:
+        await planning.lock_calendar(tx)
         t = await _ticket(tx, claims, ticket_id, lock=True)
+        work = await tx.get(planning_work, ticket_id)
+        proof_type = t["proof_type"]
+        submitted_note = body.note
+        if work:
+            if t["worker_id"] != claims.worker_id:
+                raise not_found("ticket")
+            if claims.worker_id is not None:
+                worker = await tx.get(vendor_workers, claims.worker_id)
+                if not worker or worker["vendor_id"] != vid or worker["status"] != "active":
+                    raise not_found("ticket")
+            _require_current_offer(t, body)
+            if not work["started_at"]:
+                raise ApiError(
+                    409, "work_not_started", "Start the assignment before submitting proof"
+                )
+            if proof_type == "staff_note":
+                submitted_note = (submitted_note or "").strip()
+                if not submitted_note:
+                    raise ApiError(422, "proof_required", "Enter a note about the completed work")
+            if t["status"] == "proven":
+                return jsonable(
+                    {
+                        "id": ticket_id,
+                        "status": "proven",
+                        "reading": (t["result"] or {}).get("reading"),
+                    }
+                )
         if not decisions.repair_authorized(t):
             raise ApiError(409, "quote_required", "The repair quote needs approval before work")
         brief = t["brief"] or {}
@@ -1166,18 +1343,26 @@ async def vendor_done(ticket_id: int, body: DoneIn, claims: Who, services: Svc):
             stay = await _live_stay(tx, t["unit_id"], t["planned_at"] or now)
             if stay and await _consent_for(tx, t, stay) is None:
                 raise ApiError(409, "guest_consent_required", "The guest must agree to a visit")
-        proof_type = t["proof_type"]
         existing_proof = list(t["proof"] or [])
-        adding_missing_photo = (
+        supplementing_proof = (
             t["status"] == "done_claimed"
-            and proof_type == "photo"
-            and bool(body.photos)
             and not any_satisfies(proof_type, existing_proof)
+            and (
+                proof_type == "photo"
+                and bool(body.photos)
+                or work is not None
+                and (
+                    proof_type == "staff_note"
+                    and bool(submitted_note)
+                    or proof_type == "reading"
+                    and body.reading is not None
+                )
+            )
         )
-        if t["status"] not in ("accepted", "blocked") and not adding_missing_photo:
+        if t["status"] not in ("accepted", "blocked") and not supplementing_proof:
             raise ApiError(409, "bad_state", f"Ticket is {t['status']}")
         photos = await _uploaded_photos(tx, claims, body.photos)
-        note = _clean_note(services, body.note, t, await _property_of(tx, t["unit_id"]))
+        note = _clean_note(services, submitted_note, t, await _property_of(tx, t["unit_id"]))
         stamp = now.isoformat()
         items: list[dict[str, Any]] = []
         if photos:
@@ -1223,9 +1408,15 @@ async def vendor_done(ticket_id: int, body: DoneIn, claims: Who, services: Svc):
                 reading = {"given": True}
         proof = existing_proof + items
         note_body = {"note": note, "photos": photos, "reading": reading, "vendor_id": vid}
-        if adding_missing_photo:
-            status = "proven"
-            result_body = {**(t["result"] or {}), "photos": photos}
+        if supplementing_proof:
+            status = "done_claimed"
+            result_body = dict(t["result"] or {})
+            if proof_type == "photo":
+                result_body["photos"] = photos
+            elif proof_type == "staff_note":
+                result_body["note"] = note
+            elif reading is not None:
+                result_body["reading"] = reading
             note_body["outcome"] = "proof_added"
         else:
             status = "done_claimed"
@@ -1242,8 +1433,7 @@ async def vendor_done(ticket_id: int, body: DoneIn, claims: Who, services: Svc):
         await add_update(tx, t["id"], by=claims.sub, kind="note", body=note_body, at=now)
         what = "done_claimed"
         if proof_type != "device_reading" and any_satisfies(proof_type, proof):
-            if not adding_missing_photo:
-                row = await transition(tx, services, row, "proven", by=claims.sub)
+            row = await transition(tx, services, row, "proven", by=claims.sub)
             await add_update(
                 tx,
                 t["id"],
@@ -1256,6 +1446,9 @@ async def vendor_done(ticket_id: int, body: DoneIn, claims: Who, services: Svc):
         elif reading is not None and reading.get("match") is False:
             what = "reading_mismatch"
         await notify_sessions(tx, services, row, what, by=claims.sub, extra={"vendor_id": vid})
+        if work:
+            await planning.finish(tx, services, row, work)
+            tx.after_commit(lambda: planning.publish_change(services, [row["unit_id"]]))
     return jsonable({"id": ticket_id, "status": row["status"], "reading": reading})
 
 
@@ -1272,6 +1465,7 @@ async def vendor_availability(body: AvailabilityIn, claims: Who, services: Svc):
         if h["from"] == h["to"]:
             raise ApiError(422, "bad_hours", "'from' and 'to' are the same")
     async with services.db.tx() as tx:
+        await planning.lock_calendar(tx)
         if await tx.get(vendors, vid) is None:
             raise not_found("vendor")
         current = await tx.all(
@@ -1286,6 +1480,9 @@ async def vendor_availability(body: AvailabilityIn, claims: Who, services: Svc):
         await store.replace_hours(tx, vid, hours)
         if body.max_parallel_jobs is not None:
             await tx.set(vendors, vid, max_parallel_jobs=body.max_parallel_jobs)
+        await planning.calendar_change(
+            tx, services, vid, "hours_changed", key=f"hours:{vid}:{services.now().isoformat()}"
+        )
         return jsonable(await store.profile(tx, vid, services.now()))
 
 
@@ -1296,6 +1493,20 @@ async def vendor_time_off_add(body: TimeOffIn, claims: Who, services: Svc):
     if claims.worker_id is not None and worker != claims.worker_id:
         raise ApiError(403, "not_your_worker", "A worker sets only their own time off")
     async with services.db.tx() as tx:
+        await planning.lock_calendar(tx)
+        if body.to <= body.from_:
+            raise ApiError(422, "bad_period", "'to' must be after 'from'")
+        existing = await tx.first(
+            tx.select(
+                vendor_time_off,
+                vendor_time_off.c.vendor_id == vid,
+                vendor_time_off.c.worker_id.is_not_distinct_from(worker),
+                vendor_time_off.c.period == Range(body.from_, body.to, bounds="[)"),
+                vendor_time_off.c.set_by == claims.sub,
+            )
+        )
+        if existing:
+            return jsonable({**store.time_off_out([existing])[0], "handed_back": []})
         try:
             row, handed = await store.add_time_off(
                 tx,
@@ -1309,6 +1520,15 @@ async def vendor_time_off_add(body: TimeOffIn, claims: Who, services: Svc):
             )
         except store.StoreError as exc:
             raise _store_error(exc) from exc
+        await planning.calendar_change(
+            tx,
+            services,
+            vid,
+            "worker_unavailable",
+            worker_id=worker,
+            period=(body.from_, body.to),
+            key=f"time-off:{row['id']}",
+        )
     out = store.time_off_out([row])[0]
     return jsonable({**out, "handed_back": handed})
 
@@ -1317,10 +1537,19 @@ async def vendor_time_off_add(body: TimeOffIn, claims: Who, services: Svc):
 async def vendor_time_off_delete(time_off_id: int, claims: Who, services: Svc) -> Response:
     vid = _vendor_id(claims)
     async with services.db.tx() as tx:
+        await planning.lock_calendar(tx)
         row = await tx.get(vendor_time_off, time_off_id)
         if row is None or row["vendor_id"] != vid:
             raise not_found("time off")
         if claims.worker_id is not None and row["worker_id"] != claims.worker_id:
             raise not_found("time off")
         await store.delete_time_off(tx, vid, time_off_id)
+        await planning.calendar_change(
+            tx,
+            services,
+            vid,
+            "time_off_removed",
+            worker_id=row["worker_id"],
+            key=f"time-off-removed:{time_off_id}",
+        )
     return Response(status_code=204)

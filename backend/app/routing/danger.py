@@ -2,7 +2,7 @@
 
 If routing flags danger (gas, fire, smoke, carbon monoxide, violence, medical emergency),
 code acts immediately: sends the templated safety message with 112 in the guest's language,
-puts the case in band 1 and person mode, pages the on-call person, and writes a decision
+puts the case in band 1 and person mode, opens an urgent handover, and writes a decision
 record. The turn then continues as an assist turn.
 """
 
@@ -22,6 +22,7 @@ async def screen_danger(
     text: str,
     *,
     event_id: int | None = None,
+    batch_event_ids: tuple[int, ...] = (),
     session_id: int | None = None,
 ) -> Row:
     """Apply hard rule 1 immediately before any lane runs."""
@@ -43,9 +44,10 @@ async def screen_danger(
         case_id=case["id"],
         category="alert",
         priority="urgent",
+        event_id=event_id,
         idem_key=f"emergency:{case['id']}:{event_id or now.isoformat()}",
     )
-    row = await hand_over(tx, services, case, "Possible danger: " + text[:150])
+    row = await hand_over(tx, services, case, "Possible danger: " + text[:150], due_at=now)
     row = await tx.set(
         cases,
         case["id"],
@@ -55,7 +57,7 @@ async def screen_danger(
         rank_score=10_000,
         rank_reasons=["danger flagged"],
         ranked_at=now,
-        flags=sorted(set(row["flags"] or []) | {"danger", "on_call_paged"}),
+        flags=sorted(set(row["flags"] or []) | {"danger"}),
     )
     assert row is not None
     await tx.insert(
@@ -66,7 +68,7 @@ async def screen_danger(
             "case_id": case["id"],
             "actor": "agent",
             "tool": "danger_screen",
-            "decided": "danger_screen: safety template sent, band 1, person mode, on-call paged",
+            "decided": "danger_screen: safety message recorded, band 1, urgent staff handover opened",
             "lane": "danger",
             "rule_ids": [],
             "verdict": "done",
@@ -79,7 +81,7 @@ async def screen_danger(
         lambda: services.bus.publish(
             "case.ranked",
             case["id"],
-            "band 1: danger flagged, on-call paged",
+            "band 1: danger flagged, urgent staff handover opened",
             now,
             Audience(),
             case_id=case["id"],
@@ -88,4 +90,14 @@ async def screen_danger(
             rank_reasons=["danger flagged"],
         )
     )
+    if event_id is not None:
+        tx.after_commit(
+            lambda: services.bus.publish(
+                "case.emergency_alert",
+                msg["id"],
+                "Emergency message recorded",
+                now,
+                event_ids=batch_event_ids or (event_id,),
+            )
+        )
     return row

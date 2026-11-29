@@ -15,6 +15,7 @@ function once<T>(load: () => Promise<T>): PageLoader<T> {
 
 export const loadHome = once(() => import("@/pages/home"))
 export const loadAdminDashboard = once(() => import("@/pages/admin-dashboard"))
+export const loadAdminPlanner = once(() => import("@/pages/admin-day-planner"))
 export const loadAdminTasks = once(() => import("@/pages/admin-tasks"))
 export const loadAdminApprovals = once(() => import("@/pages/admin-approvals"))
 export const loadAdminOperations = once(() => import("@/pages/admin-operations"))
@@ -49,6 +50,7 @@ export function loaderFor(href: string) {
   if (href.startsWith("/vendor/cleaner/pager")) return loadVendorCleanerPager
   if (href.startsWith("/vendor/cleaner")) return loadVendorCleaner
   if (href.startsWith("/vendor")) return loadVendorTechnician
+  if (href.startsWith("/admin/planner")) return loadAdminPlanner
   if (href.startsWith("/admin/tasks")) return loadAdminTasks
   if (href.startsWith("/admin/approvals")) return loadAdminApprovals
   if (href.startsWith("/admin/operations")) return loadAdminOperations
@@ -77,6 +79,7 @@ export function preloadPagesWhenIdle() {
     void loadTeamsCleaner()
     void loadTeamsApprovals()
     void loadAdminDashboard()
+    void loadAdminPlanner()
     void loadAdminTasks()
     void loadAdminApprovals()
     void loadAdminOperations()

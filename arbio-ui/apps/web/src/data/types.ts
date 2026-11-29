@@ -160,6 +160,8 @@ export interface CallSession {
   status: CallStatus
   initiatedBy: "guest" | "operator" | string
   operatorId?: string | null
+  handoffStatus?: "ringing" | "acknowledged" | "connected" | "unavailable" | "unanswered" | "declined" | null
+  handoffTicketId?: number | null
   cameraEnabled?: boolean
   language?: string | null
   startedAt?: string | null
@@ -242,7 +244,11 @@ export interface FieldJob {
   ticketId?: number
   caseId?: string | null
   vendorId?: number | null
+  workerId?: number | null
   rawStatus?: string
+  startedAt?: string | null
+  plannerManaged?: boolean
+  offerGeneration?: number | null
   proofType?: string | null
   quoteRequired?: boolean
   costEstimateEur?: number | null

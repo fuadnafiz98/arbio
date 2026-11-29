@@ -479,7 +479,12 @@ class _Loader:
                     time.fromisoformat(j.get("scheduledTime") or "10:00"),
                     BERLIN,
                 )
-            status = "proven" if finished else ("accepted" if planned else "blocked")
+            planning = j.get("planning") or {}
+            status = (
+                "proven"
+                if finished
+                else ("accepted" if planned else "open" if planning.get("ready") else "blocked")
+            )
             goal_key = None
             if not finished:
                 goal_key = for_pack_job(
@@ -499,6 +504,7 @@ class _Loader:
                         "body": j["name"],
                         "notes": notes,
                         "checklist": [],
+                        "planning": planning,
                         "pack": {
                             key: j.get(key)
                             for key in (
@@ -517,6 +523,7 @@ class _Loader:
                     "owner_type": "vendor" if vendor_id else "team",
                     "owner_ref": str(vendor_id) if vendor_id else "property_management_de",
                     "trade": trade_for(j["name"], j["department"]),
+                    "skills": planning.get("skills", []),
                     "worker_id": worker_id,
                     "accepted_by": assignee,
                     "planned_at": planned,
@@ -529,7 +536,9 @@ class _Loader:
                     else None,
                     "status": status,
                     "source": "pack",
-                    "created_at": planned or datetime(2026, 11, 1, tzinfo=UTC),
+                    "created_at": _ts(planning.get("created_at"))
+                    or planned
+                    or datetime(2026, 11, 1, tzinfo=UTC),
                     "updated_at": _ts(j.get("finishedAt"))
                     or planned
                     or datetime(2026, 11, 1, tzinfo=UTC),

@@ -17,6 +17,7 @@ import {
   TriangleAlertIcon,
   UsersIcon,
 } from "@workspace/ui/components/icons"
+import { NativeSelect, NativeSelectOption } from "@workspace/ui/components/native-select"
 import { toast } from "@workspace/ui/components/toast"
 import { cn } from "@workspace/ui/lib/utils"
 
@@ -32,11 +33,14 @@ import {
 } from "@/components/vendor/vendor-gestures"
 import { VendorHeader } from "@/components/vendor/vendor-header"
 import { VendorTicketDrawer } from "@/components/vendor/vendor-ticket-drawer"
+import { VendorTimeOffCard } from "@/components/vendor/vendor-unavailability-actions"
 import { useArbioStore } from "@/data/store"
 import type {
   AccessCode,
   ArbioUnit,
   CaseRecord,
+  DevActorClaims,
+  DevPersona,
   FieldJob,
   Reservation,
   SmartLockDevice,
@@ -295,17 +299,54 @@ interface UrgencyBadge {
   variant: "brand" | "warning" | "destructive" | "success" | "secondary"
 }
 
+function isCleaningDepartment(department?: string | null): boolean {
+  return department === "housekeeping" || department === "cleaning"
+}
+
+function isCleanerJobDone(job: FieldJob): boolean {
+  if (job.ticketId != null) {
+    return job.rawStatus === "proven" || job.rawStatus === "closed"
+  }
+  return job.status === "finished"
+}
+
+function hasCleanerPhotoProof(job: FieldJob): boolean {
+  return (job.proofLogs ?? []).some((log) =>
+    (log.attachments ?? []).some((att) => att.kind === "image" && Boolean(att.url))
+  )
+}
+
+function matchesCleanerScope(job: FieldJob, actor?: DevActorClaims): boolean {
+  if (!actor || job.ticketId == null) return true
+  const selectedVendorId = actor.vendor_id ?? null
+  if (selectedVendorId != null && job.vendorId != null && job.vendorId !== selectedVendorId) {
+    return false
+  }
+  const selectedWorkerId = actor.worker_id ?? null
+  const jobWorkerId = job.workerId ?? null
+  if (selectedWorkerId != null && jobWorkerId != null && jobWorkerId !== selectedWorkerId) {
+    return false
+  }
+  return true
+}
+
 function getUrgencyBadge(
   job: FieldJob,
   arrivingRsv: Reservation | undefined,
   activeCases: CaseRecord[],
   todayStr: string
 ): UrgencyBadge {
-  if (job.status === "finished") {
+  if (isCleanerJobDone(job)) {
     return { label: "Ready", variant: "success" }
   }
-  if (job.status === "blocked") {
+  if (job.status === "blocked" || job.rawStatus === "blocked") {
     return { label: "Blocked", variant: "destructive" }
+  }
+  if (job.rawStatus === "done_claimed") {
+    return { label: "Awaiting proof", variant: "warning" }
+  }
+  if (job.startedAt || job.rawStatus === "in_progress") {
+    return { label: "In progress", variant: "warning" }
   }
   if (
     activeCases.some((c) => c.id === "CAS-11") &&
@@ -335,6 +376,7 @@ function getUrgencyBadge(
 export function VendorCleanerPage() {
   const {
     snapshotAt,
+    personas,
     jobs,
     units,
     reservations,
@@ -342,6 +384,8 @@ export function VendorCleanerPage() {
     cases,
     smartLocks,
     toggleJobChecklist,
+    acceptVendorJob,
+    reportVendorTimeOff,
     completeJob,
     flagJobBlocker,
     triggerRemoteUnlock,
@@ -367,8 +411,73 @@ export function VendorCleanerPage() {
   )
 
   const [cityFilter, setCityFilter] = React.useState<CityFilter>("all")
+  const [selectedCleanerSub, setSelectedCleanerSub] = React.useState<string>("")
+  const [acceptingJobId, setAcceptingJobId] = React.useState<number | null>(null)
   const [copiedCodeKey, setCopiedCodeKey] = React.useState<string | null>(null)
   const copyTimerRef = React.useRef<number | null>(null)
+
+  const housekeepingVendorIds = React.useMemo(() => {
+    const ids = new Set<number>()
+    for (const job of jobs) {
+      if (isCleaningDepartment(job.department) && job.vendorId != null) {
+        ids.add(job.vendorId)
+      }
+    }
+    return ids
+  }, [jobs])
+
+  const cleanerPersonas = React.useMemo(() => {
+    const vendorOnly = personas.filter((p) => p.claims.role === "vendor")
+    const CLEANER_RE = /clean|sauber|housekeep|turnover|maid|reinigung/i
+    const score = (persona: DevPersona): number => {
+      const text = `${persona.label} ${persona.claims.name ?? ""} ${persona.claims.sub}`
+      let pts = 0
+      if (
+        persona.claims.vendor_id != null &&
+        housekeepingVendorIds.has(persona.claims.vendor_id)
+      ) {
+        pts += 4
+      }
+      if (CLEANER_RE.test(text)) pts += 2
+      if (persona.claims.worker_id != null) pts += 1
+      return pts
+    }
+    return [...vendorOnly].sort((a, b) => score(b) - score(a))
+  }, [personas, housekeepingVendorIds])
+
+  const defaultCleanerPersona = cleanerPersonas[0]
+
+  const activeCleanerPersona = React.useMemo(
+    () =>
+      (selectedCleanerSub
+        ? cleanerPersonas.find((p) => p.claims.sub === selectedCleanerSub)
+        : undefined) ?? defaultCleanerPersona,
+    [selectedCleanerSub, cleanerPersonas, defaultCleanerPersona]
+  )
+
+  const selectedCleanerActor: DevActorClaims | undefined = activeCleanerPersona?.claims
+  const actingCleanerLabel =
+    activeCleanerPersona?.label ?? activeCleanerPersona?.claims.name ?? "CleanCrew Berlin"
+
+  const handleAcceptCleanerJob = React.useCallback(
+    async (job: FieldJob) => {
+      if (acceptingJobId !== null) return
+      setAcceptingJobId(job.jobId)
+      const renderedOfferGeneration = job.plannerManaged
+        ? (job.offerGeneration ?? null)
+        : undefined
+      try {
+        await acceptVendorJob(job.jobId, selectedCleanerActor, {
+          ...(renderedOfferGeneration !== undefined
+            ? { offerGeneration: renderedOfferGeneration }
+            : {}),
+        })
+      } finally {
+        setAcceptingJobId((prev) => (prev === job.jobId ? null : prev))
+      }
+    },
+    [acceptVendorJob, acceptingJobId, selectedCleanerActor]
+  )
 
   // Bottom drawer state
   const [roomDrawerJobId, setRoomDrawerJobId] = React.useState<number | null>(null)
@@ -433,7 +542,8 @@ export function VendorCleanerPage() {
 
   const housekeepingJobs = React.useMemo(() => {
     return jobs
-      .filter((j) => j.department === "housekeeping")
+      .filter((j) => isCleaningDepartment(j.department))
+      .filter((j) => matchesCleanerScope(j, selectedCleanerActor))
       .filter((j) => {
         if (cityFilter === "all") return true
         return unitById.get(j.unitResourceId)?.city === cityFilter
@@ -446,20 +556,26 @@ export function VendorCleanerPage() {
         const tb = b.scheduledTime ?? "99:99"
         return ta.localeCompare(tb)
       })
-  }, [jobs, cityFilter, unitById])
+  }, [jobs, selectedCleanerActor, cityFilter, unitById])
 
   const todayAllJobs = React.useMemo(
-    () => housekeepingJobs.filter((j) => j.scheduledDate === todayStr),
+    () =>
+      housekeepingJobs.filter(
+        (j) =>
+          j.scheduledDate === todayStr ||
+          (j.ticketId != null &&
+            (!j.scheduledDate || j.scheduledDate <= todayStr))
+      ),
     [housekeepingJobs, todayStr]
   )
 
   const todayOpenJobs = React.useMemo(
-    () => todayAllJobs.filter((j) => j.status !== "finished"),
+    () => todayAllJobs.filter((j) => !isCleanerJobDone(j)),
     [todayAllJobs]
   )
 
   const todayFinishedJobs = React.useMemo(
-    () => todayAllJobs.filter((j) => j.status === "finished"),
+    () => todayAllJobs.filter((j) => isCleanerJobDone(j)),
     [todayAllJobs]
   )
 
@@ -467,7 +583,7 @@ export function VendorCleanerPage() {
     () =>
       housekeepingJobs.filter(
         (j) =>
-          j.status !== "finished" &&
+          !isCleanerJobDone(j) &&
           Boolean(j.scheduledDate) &&
           j.scheduledDate! > todayStr
       ),
@@ -475,7 +591,7 @@ export function VendorCleanerPage() {
   )
 
   const doneJobs = React.useMemo(
-    () => housekeepingJobs.filter((j) => j.status === "finished"),
+    () => housekeepingJobs.filter((j) => isCleanerJobDone(j)),
     [housekeepingJobs]
   )
 
@@ -503,13 +619,37 @@ export function VendorCleanerPage() {
     return groups
   }, [upcomingJobs, todayStr])
 
+  const getScopedCasesForJob = React.useCallback(
+    (job: FieldJob): CaseRecord[] => {
+      if (job.ticketId != null) {
+        if (!job.caseId) return []
+        const exact = cases.find((c) => c.id === job.caseId)
+        return exact ? [exact] : []
+      }
+      return unresolvedCasesByUnit.get(job.unitResourceId) ?? []
+    },
+    [cases, unresolvedCasesByUnit]
+  )
+
+  const getScopedArrivalForJob = React.useCallback(
+    (job: FieldJob): Reservation | undefined => {
+      if (job.ticketId != null) {
+        if (!job.reservationResourceId) return undefined
+        const exact = reservationById.get(job.reservationResourceId)
+        return exact && exact.unitResourceId === job.unitResourceId ? exact : undefined
+      }
+      return findNextArrival(job.unitResourceId, job.scheduledDate)
+    },
+    [findNextArrival, reservationById]
+  )
+
   // Active room alerts across the active city filter (mobile Alerts tab + desktop rail)
   const roomAlerts = React.useMemo(() => {
     const list: { job: FieldJob; alert: RoomAlertInfo; unit?: ArbioUnit }[] = []
     const seenUnits = new Set<string>()
     for (const job of [...todayOpenJobs, ...upcomingJobs]) {
       if (seenUnits.has(job.unitResourceId)) continue
-      const activeCases = unresolvedCasesByUnit.get(job.unitResourceId) ?? []
+      const activeCases = getScopedCasesForJob(job)
       const alert = buildRoomAlerts(job, activeCases, todayStr)
       if (alert) {
         seenUnits.add(job.unitResourceId)
@@ -517,7 +657,7 @@ export function VendorCleanerPage() {
       }
     }
     return list
-  }, [todayOpenJobs, upcomingJobs, unresolvedCasesByUnit, todayStr, unitById])
+  }, [todayOpenJobs, upcomingJobs, getScopedCasesForJob, todayStr, unitById])
 
   const priorityAlertJobs = React.useMemo(() => roomAlerts.slice(0, 4), [roomAlerts])
 
@@ -529,12 +669,15 @@ export function VendorCleanerPage() {
     totalTodayCount > 0 ? Math.round((readyTodayCount / totalTodayCount) * 100) : 0
 
   const blockedOpenCount = React.useMemo(
-    () => housekeepingJobs.filter((j) => j.status === "blocked").length,
+    () => housekeepingJobs.filter((j) => j.status === "blocked" || j.rawStatus === "blocked").length,
     [housekeepingJobs]
   )
 
   const getLinkedCaseForJob = React.useCallback(
     (job: FieldJob): CaseRecord | undefined => {
+      if (job.ticketId != null) {
+        return job.caseId ? cases.find((c) => c.id === job.caseId) : undefined
+      }
       const unitCases = unresolvedCasesByUnit.get(job.unitResourceId) ?? []
       if (unitCases.length === 0) return undefined
       return (
@@ -547,7 +690,7 @@ export function VendorCleanerPage() {
         unitCases[0]
       )
     },
-    [unresolvedCasesByUnit]
+    [cases, unresolvedCasesByUnit]
   )
 
   const getJobProofCommentCount = React.useCallback(
@@ -609,6 +752,40 @@ export function VendorCleanerPage() {
     setTicketJobId(jobId)
   }, [])
 
+  const handleQuickCompleteCleanerJob = React.useCallback(
+    async (job: FieldJob): Promise<boolean> => {
+      if (job.ticketId != null && job.proofType === "photo" && !hasCleanerPhotoProof(job)) {
+        toast.add({
+          title: `Photo proof required for Ticket #${job.ticketId}`,
+          description: "Attach a completion photo in the proof drawer before marking ready.",
+          type: "warning",
+        })
+        openTicketDrawer(job.jobId)
+        return false
+      }
+      if (job.ticketId != null && job.proofType === "staff_note") {
+        toast.add({
+          title: `Observation note required for Ticket #${job.ticketId}`,
+          description: "Enter what you observed on site in the proof drawer before marking ready.",
+          type: "warning",
+        })
+        openTicketDrawer(job.jobId)
+        return false
+      }
+      const renderedOfferGeneration = job.plannerManaged
+        ? (job.offerGeneration ?? null)
+        : undefined
+      return await completeJob(job.jobId, undefined, {
+        actorOverride: selectedCleanerActor,
+        ...(renderedOfferGeneration !== undefined
+          ? { offerGeneration: renderedOfferGeneration }
+          : {}),
+        startedAt: job.startedAt ?? null,
+      })
+    },
+    [completeJob, openTicketDrawer, selectedCleanerActor]
+  )
+
   const openIssueDrawer = React.useCallback((jobId: number) => {
     setRoomDrawerJobId(null)
     setTicketJobId(null)
@@ -633,7 +810,7 @@ export function VendorCleanerPage() {
         : selectedIssueChip
       : trimmed
     if (!payload) return
-    flagJobBlocker(issueDrawerJobId, payload)
+    flagJobBlocker(issueDrawerJobId, payload, selectedCleanerActor)
     closeIssueDrawer()
   }
 
@@ -721,15 +898,12 @@ export function VendorCleanerPage() {
   )
 
   const activeRoomUnit = activeRoomJob ? unitById.get(activeRoomJob.unitResourceId) : undefined
-  const activeRoomArriving = activeRoomJob
-    ? findNextArrival(activeRoomJob.unitResourceId, activeRoomJob.scheduledDate)
-    : undefined
-  const activeRoomDeparting = activeRoomJob?.reservationResourceId
-    ? reservationById.get(activeRoomJob.reservationResourceId)
-    : undefined
-  const activeRoomCases = activeRoomJob
-    ? unresolvedCasesByUnit.get(activeRoomJob.unitResourceId) ?? []
-    : []
+  const activeRoomArriving = activeRoomJob ? getScopedArrivalForJob(activeRoomJob) : undefined
+  const activeRoomDeparting =
+    activeRoomJob?.reservationResourceId && activeRoomJob.ticketId == null
+      ? reservationById.get(activeRoomJob.reservationResourceId)
+      : undefined
+  const activeRoomCases = activeRoomJob ? getScopedCasesForJob(activeRoomJob) : []
   const activeRoomLocks = activeRoomUnit
     ? activeRoomUnit.lockIds
         .map((id) => lockById.get(id))
@@ -750,8 +924,8 @@ export function VendorCleanerPage() {
     const unit = unitById.get(job.unitResourceId)
     const unitName = unit?.name ?? job.name.replace(/^Departure clean\s+/i, "")
     const photoUrl = getUnitPhotos(unit?.resourceId)[0]
-    const arrivingRsv = findNextArrival(job.unitResourceId, job.scheduledDate)
-    const activeCases = unresolvedCasesByUnit.get(job.unitResourceId) ?? []
+    const arrivingRsv = getScopedArrivalForJob(job)
+    const activeCases = getScopedCasesForJob(job)
     const access = resolveUnitAccess(unit, job, arrivingRsv, accessCodes)
     const roomAlert = buildRoomAlerts(job, activeCases, todayStr)
     const urgencyBadge = getUrgencyBadge(job, arrivingRsv, activeCases, todayStr)
@@ -962,17 +1136,31 @@ export function VendorCleanerPage() {
           </div>
         )}
 
-        {/* Fewest-Click Action Bar — Symmetrical mobile grid (Row 1: Mark Ready; Row 2: Proof & Notes | Report Issue) */}
+        {/* Fewest-Click Action Bar — Symmetrical mobile grid (Row 1: Accept / Mark Ready; Row 2: Proof & Notes | Report Issue) */}
         <div className="grid grid-cols-2 gap-2 pt-0.5 sm:flex sm:items-center">
-          <Button
-            type="button"
-            variant={allChecked ? "brand" : "tactile-soft"}
-            onClick={() => completeJob(job.jobId)}
-            className="col-span-2 min-h-11 text-sm font-semibold sm:min-h-9 sm:flex-1"
-          >
-            <CheckIcon className="size-4 shrink-0" />
-            Mark Ready
-          </Button>
+          {job.ticketId != null &&
+          (job.rawStatus === "offered" || job.rawStatus === "open") ? (
+            <Button
+              type="button"
+              variant="brand"
+              disabled={acceptingJobId === job.jobId}
+              onClick={() => void handleAcceptCleanerJob(job)}
+              className="col-span-2 min-h-11 text-sm font-semibold sm:min-h-9 sm:flex-1"
+            >
+              <CheckIcon className="size-4 shrink-0" />
+              {acceptingJobId === job.jobId ? "Accepting…" : "Accept Job"}
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              variant={allChecked ? "brand" : "tactile-soft"}
+              onClick={() => void handleQuickCompleteCleanerJob(job)}
+              className="col-span-2 min-h-11 text-sm font-semibold sm:min-h-9 sm:flex-1"
+            >
+              <CheckIcon className="size-4 shrink-0" />
+              Mark Ready
+            </Button>
+          )}
           <Button
             type="button"
             variant="tactile-soft"
@@ -1005,8 +1193,8 @@ export function VendorCleanerPage() {
     const unit = unitById.get(job.unitResourceId)
     const unitName = unit?.name ?? job.name.replace(/^Departure clean\s+/i, "")
     const photoUrl = getUnitPhotos(unit?.resourceId)[0]
-    const arrivingRsv = findNextArrival(job.unitResourceId, job.scheduledDate)
-    const activeCases = unresolvedCasesByUnit.get(job.unitResourceId) ?? []
+    const arrivingRsv = getScopedArrivalForJob(job)
+    const activeCases = getScopedCasesForJob(job)
     const badge = getUrgencyBadge(job, arrivingRsv, activeCases, todayStr)
     const assignee = job.assignees[0] ?? getPartnerLabel(unit?.city)
     const proofCommentCount = getJobProofCommentCount(job)
@@ -1067,7 +1255,7 @@ export function VendorCleanerPage() {
 
       {/* Compact Shift Filter Bar — aligned to 16px/24px page grid */}
       <div className="shrink-0 border-b border-border/60 bg-background px-4 py-2 sm:px-6">
-        <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2">
+        <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-2">
           {/* Desktop Quick View Pills: Today | Upcoming | Done (hidden on < lg where native bottom tabs take over) */}
           <div
             role="tablist"
@@ -1117,8 +1305,8 @@ export function VendorCleanerPage() {
             })}
           </div>
 
-          {/* City Segmented Filter + Ready Today Pill */}
-          <div className="flex min-w-0 flex-1 items-center justify-between gap-2 lg:flex-initial lg:justify-end">
+          {/* City Segmented Filter + Ready Today Pill + Acting Cleaner Selector */}
+          <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2 lg:flex-initial lg:justify-end">
             <div
               role="tablist"
               aria-label="Filter by city"
@@ -1165,6 +1353,34 @@ export function VendorCleanerPage() {
                 {readyTodayCount}/{totalTodayCount} ready today
               </span>
             </div>
+
+            {cleanerPersonas.length > 0 && (
+              <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto sm:max-w-72">
+                <label
+                  htmlFor="acting-cleaner-select"
+                  className="shrink-0 font-mono text-[10px] font-semibold tracking-wide text-faint uppercase"
+                >
+                  Acting cleaner
+                </label>
+                <NativeSelect
+                  id="acting-cleaner-select"
+                  size="sm"
+                  aria-label="Acting cleaner or worker"
+                  value={activeCleanerPersona?.claims.sub ?? ""}
+                  onChange={(e) => setSelectedCleanerSub(e.target.value)}
+                  className="w-full min-w-0 flex-1 sm:w-52 sm:flex-none"
+                >
+                  {cleanerPersonas.map((persona) => (
+                    <NativeSelectOption
+                      key={persona.claims.sub}
+                      value={persona.claims.sub}
+                    >
+                      {persona.label}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -1196,6 +1412,24 @@ export function VendorCleanerPage() {
             <div className="min-w-0 space-y-5 lg:col-span-7 xl:col-span-8">
               {activeTab === "today" && (
                 <>
+                  {/* Cleaner Sick / Unavailability Reporting */}
+                  <VendorTimeOffCard
+                    key={activeCleanerPersona?.claims.sub ?? "default"}
+                    workerLabel={actingCleanerLabel}
+                    defaultDate={todayStr}
+                    onSubmitTimeOff={({ from, to, reason }) =>
+                      reportVendorTimeOff(
+                        {
+                          from,
+                          to,
+                          reason,
+                          workerId: selectedCleanerActor?.worker_id ?? undefined,
+                        },
+                        selectedCleanerActor
+                      )
+                    }
+                  />
+
                   {/* PRIORITY 1: TODAY'S TURNOVERS */}
                   <section aria-label="Today's turnovers" className="min-w-0 space-y-3">
                     <div className="flex min-w-0 items-center justify-between gap-2">
@@ -1767,8 +2001,9 @@ export function VendorCleanerPage() {
                     : "tactile-soft"
                 }
                 onClick={() => {
-                  completeJob(activeRoomJob.jobId)
+                  const target = activeRoomJob
                   setRoomDrawerJobId(null)
+                  void handleQuickCompleteCleanerJob(target)
                 }}
                 className="min-h-11 flex-1 text-sm font-semibold sm:min-h-9"
               >
@@ -2128,18 +2363,38 @@ export function VendorCleanerPage() {
           if (!open) setTicketJobId(null)
         }}
         role="cleaner"
-        authorName={activeTicketJob?.assignees[0] ?? "Dario Lukić"}
+        authorName={
+          activeCleanerPersona?.claims.name ??
+          activeTicketJob?.assignees[0] ??
+          "Dario Lukić"
+        }
+        vendorActor={selectedCleanerActor}
         job={activeTicketJob ?? undefined}
         caseRecord={linkedCaseForJob}
         unit={activeTicketUnit}
         primaryLock={activeTicketPrimaryLock}
         onPrimaryComplete={
-          activeTicketJob && activeTicketJob.status !== "finished"
-            ? (payload) =>
-                completeJob(activeTicketJob.jobId, payload?.note, {
+          activeTicketJob && !isCleanerJobDone(activeTicketJob)
+            ? (payload) => {
+                const renderedOfferGeneration =
+                  payload?.offerGeneration !== undefined
+                    ? payload.offerGeneration
+                    : activeTicketJob.plannerManaged
+                      ? (activeTicketJob.offerGeneration ?? null)
+                      : undefined
+                return completeJob(activeTicketJob.jobId, payload?.note, {
                   files: payload?.files,
+                  actorOverride: selectedCleanerActor,
+                  ...(renderedOfferGeneration !== undefined
+                    ? { offerGeneration: renderedOfferGeneration }
+                    : {}),
+                  startedAt:
+                    payload && "startedAt" in payload
+                      ? payload.startedAt
+                      : (activeTicketJob.startedAt ?? null),
                   onResult: payload?.onResult,
                 })
+              }
             : undefined
         }
         primaryCompleteLabel="Mark Ready"

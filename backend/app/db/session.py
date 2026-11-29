@@ -5,16 +5,36 @@ Every engine module talks to the database through ``Tx``. Its helpers add the
 so no query can forget it (plan section 5).
 """
 
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
+import asyncio
+import logging
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
 from uuid import UUID
 
 import sqlalchemy as sa
 from sqlalchemy.engine import RowMapping
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 Row = RowMapping
+log = logging.getLogger(__name__)
+
+
+async def retry_deadlock[T](operation: Callable[[], Awaitable[T]]) -> T:
+    """Retry a rolled-back PostgreSQL deadlock at an idempotent operation boundary."""
+    for delay in (0.01, 0.03):
+        try:
+            return await operation()
+        except DBAPIError as exc:
+            if getattr(exc.orig, "sqlstate", None) != "40P01":
+                raise
+            log.warning(
+                "PostgreSQL deadlock rolled back, retrying %s",
+                getattr(operation, "__name__", type(operation).__name__),
+            )
+            await asyncio.sleep(delay)
+    return await operation()
 
 
 class Tx:

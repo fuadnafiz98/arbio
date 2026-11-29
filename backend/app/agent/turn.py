@@ -35,7 +35,7 @@ from app.db.models import (
     pending_calls,
     tickets,
 )
-from app.db.session import Row
+from app.db.session import Row, retry_deadlock
 from app.events.stream import Audience
 from app.gate import gate
 from app.llm.types import ModelOutput, ToolCall
@@ -583,36 +583,39 @@ async def run_turn(
                 event_id=ev["id"],
             )
 
-        # Step 3 & 4: Build fact snapshot (using routing's observations) and re-rank linked records.
-        async with services.db.tx() as tx:
-            intake_acknowledged = bool(
-                case
-                and await tx.count(
-                    messages,
-                    messages.c.case_id == case["id"],
-                    messages.c.event_id.in_([event["id"] for event in batch]),
-                    messages.c.category == ACKNOWLEDGMENT,
+        # Retry the snapshot and ranks without repeating the event append or later tool calls.
+        async def snapshot_and_rank() -> tuple[FactSnapshot, Row | None, bool]:
+            async with services.db.tx() as tx:
+                intake_acknowledged = bool(
+                    case
+                    and await tx.count(
+                        messages,
+                        messages.c.case_id == case["id"],
+                        messages.c.event_id.in_([event["id"] for event in batch]),
+                        messages.c.category == ACKNOWLEDGMENT,
+                    )
                 )
-            )
-            snap = await build_snapshot(
-                tx,
-                services,
-                case=case,
-                need=need,
-                fault=fault,
-                observations=observations,
-                event=batch[-1],
-            )
-            await rank_linked(
-                tx,
-                services,
-                case_id=case["id"] if case else None,
-                fault_id=fault["id"] if fault else None,
-                snap=snap,
-                observations=observations,
-            )
-            if case:
-                case = await tx.get(cases, case["id"]) or case
+                snap = await build_snapshot(
+                    tx,
+                    services,
+                    case=case,
+                    need=need,
+                    fault=fault,
+                    observations=observations,
+                    event=batch[-1],
+                )
+                await rank_linked(
+                    tx,
+                    services,
+                    case_id=case["id"] if case else None,
+                    fault_id=fault["id"] if fault else None,
+                    snap=snap,
+                    observations=observations,
+                )
+                ranked_case = (await tx.get(cases, case["id"]) or case) if case else None
+                return snap, ranked_case, intake_acknowledged
+
+        snap, case, intake_acknowledged = await retry_deadlock(snapshot_and_rank)
 
         turn_reply = TurnReply(
             reservation_id=case["reservation_id"] if case else None,

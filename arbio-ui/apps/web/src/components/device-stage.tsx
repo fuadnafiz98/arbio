@@ -18,21 +18,41 @@ const DEFAULT_SAFARI_TABS: SafariTabItem[] = [
   { id: "inbox", label: "Inbox", url: "/inbox" },
 ]
 
-const TECHNICIAN_VIEWS = [
+export interface DeviceViewOption {
+  id: string
+  label: string
+  url: string
+}
+
+export type DemoStageMode = "repair" | "peak-season"
+
+const DEMO_STAGE_MODES: readonly {
+  id: DemoStageMode
+  label: string
+  href: string
+}[] = [
+  { id: "repair", label: "Repair", href: "/demo" },
+  { id: "peak-season", label: "Peak-Season", href: "/demo?mode=peak-season" },
+]
+
+const TECHNICIAN_VIEWS: readonly DeviceViewOption[] = [
   { id: "pager", label: "Pager", url: "/vendor/technician/pager" },
   { id: "queue", label: "Queue", url: "/vendor/technician" },
-] as const
+]
 
 export interface DeviceStageProps {
   title?: string
   subtitle?: string
   leftLabel?: string
   leftSrc?: string
+  leftViews?: readonly DeviceViewOption[]
   centerLabel?: string
   centerSrc?: string
   rightLabel?: string
   rightSrc?: string
+  rightViews?: readonly DeviceViewOption[]
   safariTabs?: SafariTabItem[]
+  activeMode?: DemoStageMode
   className?: string
 }
 
@@ -130,16 +150,24 @@ function formatDisplayUrl(path: string) {
   return `${host}${path.startsWith("/") ? path : `/${path}`}`
 }
 
+function matchesViewUrl(currentSrc: string, viewUrl: string) {
+  const clean = currentSrc.split("?")[0] ?? currentSrc
+  return clean === viewUrl
+}
+
 export function DeviceStage({
   title = "Arbio repair",
   subtitle = "Local demo · Live Gemini · Three browser sessions",
   leftLabel = "Guest chat",
   leftSrc = "/guest/messages",
+  leftViews,
   centerLabel = "Operations & owner dashboard",
   centerSrc = "/cases",
   rightLabel = "Technician dashboard",
   rightSrc = "/vendor/technician/pager",
+  rightViews = TECHNICIAN_VIEWS,
   safariTabs = DEFAULT_SAFARI_TABS,
+  activeMode = "repair",
   className,
 }: DeviceStageProps) {
   const leftFrameRef = React.useRef<HTMLIFrameElement>(null)
@@ -150,6 +178,10 @@ export function DeviceStage({
   const [centerKey, setCenterKey] = React.useState(0)
   const [rightKey, setRightKey] = React.useState(0)
 
+  const [leftSelection, setLeftSelection] = React.useState<{
+    base: string
+    src: string
+  } | null>(null)
   const [centerSelection, setCenterSelection] = React.useState<{
     base: string
     src: string
@@ -163,6 +195,8 @@ export function DeviceStage({
     src: string
   } | null>(null)
 
+  const activeLeftSrc =
+    leftSelection && leftSelection.base === leftSrc ? leftSelection.src : leftSrc
   const activeCenterSrc =
     centerSelection && centerSelection.base === centerSrc ? centerSelection.src : centerSrc
   const displayCenterPath =
@@ -235,6 +269,30 @@ export function DeviceStage({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          <nav
+            aria-label="Demo scenario"
+            className="inline-flex items-center rounded-md bg-panel p-0.5 ring-1 ring-border/70"
+          >
+            {DEMO_STAGE_MODES.map((mode) => {
+              const active = activeMode === mode.id
+              return (
+                <Link
+                  key={mode.id}
+                  href={mode.href}
+                  aria-current={active ? "page" : undefined}
+                  className={cn(
+                    "rounded-[5px] px-2 py-0.5 text-[11px] font-medium whitespace-nowrap transition-colors duration-150 ease-out",
+                    active
+                      ? "bg-background text-title ring-1 ring-border/70"
+                      : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  {mode.label}
+                </Link>
+              )
+            })}
+          </nav>
+
           <Badge variant="success" className="hidden gap-1.5 sm:inline-flex">
             <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
             <span>3 live sessions</span>
@@ -250,6 +308,7 @@ export function DeviceStage({
           <Button
             variant="secondary"
             size="sm"
+            nativeButton={false}
             render={<Link href="/" />}
           >
             <ArrowLeftIcon data-icon="inline-start" />
@@ -271,7 +330,36 @@ export function DeviceStage({
               <span className="truncate text-xs font-semibold text-title">{leftLabel}</span>
             </div>
             <div className="flex shrink-0 items-center gap-1">
-              <span className="font-mono text-[11px] text-faint">iPhone 18 Pro Max</span>
+              {leftViews && leftViews.length > 0 ? (
+                <div
+                  role="tablist"
+                  aria-label={`${leftLabel} view`}
+                  className="inline-flex items-center rounded-md bg-panel p-0.5 ring-1 ring-border/70"
+                >
+                  {leftViews.map((view) => {
+                    const active = matchesViewUrl(activeLeftSrc, view.url)
+                    return (
+                      <button
+                        key={view.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => setLeftSelection({ base: leftSrc, src: view.url })}
+                        className={cn(
+                          "rounded-[5px] px-1.5 py-0.5 text-[10px] font-medium transition-colors duration-150 ease-out",
+                          active
+                            ? "bg-background text-title ring-1 ring-border/70"
+                            : "text-muted-foreground hover:text-foreground"
+                        )}
+                      >
+                        {view.label}
+                      </button>
+                    )
+                  })}
+                </div>
+              ) : (
+                <span className="font-mono text-[11px] text-faint">iPhone 18 Pro Max</span>
+              )}
               <button
                 type="button"
                 onClick={() => setLeftKey((k) => k + 1)}
@@ -281,7 +369,7 @@ export function DeviceStage({
                 <RefreshIcon className="size-3" />
               </button>
               <a
-                href={leftSrc}
+                href={activeLeftSrc}
                 target="_blank"
                 rel="noreferrer"
                 aria-label={`Open ${leftLabel} in new tab`}
@@ -302,9 +390,9 @@ export function DeviceStage({
             >
               <Iphone className="size-full" statusTime="10:00">
                 <ViewportFrame
-                  key={`left-${leftKey}`}
+                  key={`left-${activeLeftSrc}-${leftKey}`}
                   iframeRef={leftFrameRef}
-                  src={leftSrc}
+                  src={activeLeftSrc}
                   title={leftLabel}
                   logicalWidth={390}
                 />
@@ -360,32 +448,36 @@ export function DeviceStage({
               <span className="truncate text-xs font-semibold text-title">{rightLabel}</span>
             </div>
             <div className="flex shrink-0 items-center gap-1">
-              <div
-                role="tablist"
-                aria-label="Technician view"
-                className="inline-flex items-center rounded-md bg-panel p-0.5 ring-1 ring-border/70"
-              >
-                {TECHNICIAN_VIEWS.map((view) => {
-                  const active = activeRightSrc === view.url
-                  return (
-                    <button
-                      key={view.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => setRightSelection({ base: rightSrc, src: view.url })}
-                      className={cn(
-                        "rounded-[5px] px-1.5 py-0.5 text-[10px] font-medium transition-colors duration-150 ease-out",
-                        active
-                          ? "bg-background text-title ring-1 ring-border/70"
-                          : "text-muted-foreground hover:text-foreground"
-                      )}
-                    >
-                      {view.label}
-                    </button>
-                  )
-                })}
-              </div>
+              {rightViews && rightViews.length > 0 ? (
+                <div
+                  role="tablist"
+                  aria-label={`${rightLabel} view`}
+                  className="inline-flex items-center rounded-md bg-panel p-0.5 ring-1 ring-border/70"
+                >
+                  {rightViews.map((view) => {
+                    const active = matchesViewUrl(activeRightSrc, view.url)
+                    return (
+                      <button
+                        key={view.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => setRightSelection({ base: rightSrc, src: view.url })}
+                        className={cn(
+                          "rounded-[5px] px-1.5 py-0.5 text-[10px] font-medium transition-colors duration-150 ease-out",
+                          active
+                            ? "bg-background text-title ring-1 ring-border/70"
+                            : "text-muted-foreground hover:text-foreground"
+                        )}
+                      >
+                        {view.label}
+                      </button>
+                    )
+                  })}
+                </div>
+              ) : (
+                <span className="font-mono text-[11px] text-faint">iPhone 18 Pro Max</span>
+              )}
               <button
                 type="button"
                 onClick={() => setRightKey((k) => k + 1)}

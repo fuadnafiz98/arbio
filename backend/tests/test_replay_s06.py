@@ -6,8 +6,19 @@ wakes both sessions when it is made. Each family is told what it means for them.
 """
 
 import pytest
+from sqlalchemy.dialects.postgresql import Range
 
-from app.db.models import cases, conversations, messages, pending_calls, tickets
+from app.db.models import (
+    cases,
+    conversations,
+    decisions,
+    messages,
+    pending_calls,
+    planning_work,
+    reservations,
+    tickets,
+    vendor_time_off,
+)
 from app.events.worker import drain
 from tests.conftest import ADMIN_GC, at, start_replay, stop_replay
 
@@ -77,8 +88,49 @@ async def test_one_decision_names_both_cases_and_wakes_both(replay):
         clean = await tx.first(
             tx.select(tickets, tickets.c.goal_key == f"reservation:{HOFFMANN}:departure_clean")
         )
+        work = await tx.get(planning_work, clean["id"])
+        departure = await tx.get(reservations, HOFFMANN)
     assert clean["planned_at"] == at("2026-11-28T12:00:00+01:00")
+    assert work["reserved_period"].lower == clean["planned_at"]
+    assert departure["check_out_time"] == "12:00"
     hoffmann = (await to(services, HOFFMANN))[before_h:]
     berger = (await to(services, BERGER))[before_b:]
     assert hoffmann and "12:00" in hoffmann[-1]["text"]
     assert berger and "15:00" in berger[-1]["text"]  # 12:00 plus the three-hour clean
+
+    async with services.db.tx() as tx:
+        move = await tx.first(
+            tx.select(decisions, decisions.c.tool == "move_job", decisions.c.verdict == "done")
+        )
+        absence = await tx.insert(
+            vendor_time_off,
+            {
+                "vendor_id": int(clean["owner_ref"]),
+                "worker_id": clean["worker_id"],
+                "period": Range(at("2026-11-28T11:00:00+01:00"), at("2026-11-28T11:45:00+01:00")),
+                "reason": "The assigned worker is unavailable in the original slot",
+            },
+        )
+
+    undo_path = f"/api/v1/decisions/{move['id']}/undo"
+    denied = await client.post(
+        undo_path, json={"reason": "Restore the original time"}, headers=ADMIN_GC
+    )
+    assert denied.status_code == 409 and denied.json()["error"]["code"] == "assignment_changed"
+    async with services.db.tx() as tx:
+        assert (await tx.get(tickets, clean["id"]))["planned_at"] == clean["planned_at"]
+        assert (await tx.get(reservations, HOFFMANN))["check_out_time"] == "12:00"
+        await tx.execute(tx.delete(vendor_time_off, vendor_time_off.c.id == absence["id"]))
+
+    undone = await client.post(
+        undo_path, json={"reason": "Restore the original time"}, headers=ADMIN_GC
+    )
+    assert undone.status_code == 200, undone.text
+    await drain(services)
+    async with services.db.tx() as tx:
+        original = await tx.get(tickets, clean["id"])
+        restored_work = await tx.get(planning_work, clean["id"])
+        restored_departure = await tx.get(reservations, HOFFMANN)
+    assert original["planned_at"] == at("2026-11-28T11:00:00+01:00")
+    assert restored_work["reserved_period"].lower == original["planned_at"]
+    assert restored_departure["check_out_time"] == "10:00"

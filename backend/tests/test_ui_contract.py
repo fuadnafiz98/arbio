@@ -245,9 +245,14 @@ def test_live_call_handoff_and_summary(engine_env, monkeypatch):
             )
             assert request.json()["status"] == "handoff_ringing"
             accepted = client.post(f"/api/v1/voice/sessions/{sid}/accept")
-            assert accepted.json()["status"] == "active_human"
+            assert accepted.json()["status"] == "handoff_ringing"
+            assert accepted.json()["session"]["handoffStatus"] == "acknowledged"
+            assert accepted.json()["session"]["answeredAt"] is None
             with client.websocket_connect(accepted.json()["wsUrl"]) as operator:
-                assert operator.receive_json()["type"] == "session_ready"
+                ready = operator.receive_json()
+                assert ready["type"] == "session_ready"
+                assert ready["status"] == "active_human"
+                assert ready["answeredAt"]
                 assert operator.receive_json()["status"] == "IDLE"
                 guest.send_bytes(b"\x01\x01\x02")
                 assert operator.receive_bytes() == b"\x03\x01\x02"

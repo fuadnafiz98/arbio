@@ -31,7 +31,7 @@ class CreateCall(schema.CamelModel):
 
 
 class AcceptCall(schema.CamelModel):
-    operator_id: str = "Lena Hartmann"
+    operator_id: str | None = None
 
 
 class DeclineCall(schema.CamelModel):
@@ -56,7 +56,11 @@ CallsDep = Annotated[Calls, Depends(calls_for)]
 
 
 def call_response(
-    session: schema.CallSession, services: Services, *, role: str | None = None
+    session: schema.CallSession,
+    services: Services,
+    *,
+    role: str | None = None,
+    operator_token: str | None = None,
 ) -> dict:
     result = {
         "sessionId": session.id,
@@ -66,6 +70,8 @@ def call_response(
     }
     if role:
         result["wsUrl"] = f"/api/v1/voice/live/{session.id}?role={role}"
+        if operator_token:
+            result["wsUrl"] += f"&access={operator_token}"
     return result
 
 
@@ -86,7 +92,14 @@ async def create_session(body: CreateCall, calls: CallsDep, services: Svc) -> di
         case_id=body.case_id,
         language=body.language,
     )
-    return call_response(session, services, role=body.initiated_by)
+    return call_response(
+        session,
+        services,
+        role=body.initiated_by,
+        operator_token=calls.operator_token(session.id)
+        if body.initiated_by == "operator"
+        else None,
+    )
 
 
 @router.post("/voice/sessions/{session_id}/accept")
@@ -94,7 +107,12 @@ async def accept_session(
     session_id: str, calls: CallsDep, services: Svc, body: AcceptCall | None = None
 ) -> dict:
     session = await calls.accept(session_id, (body or AcceptCall()).operator_id)
-    return {**call_response(session, services, role="operator"), "copilotLive": True}
+    return {
+        **call_response(
+            session, services, role="operator", operator_token=calls.operator_token(session.id)
+        ),
+        "copilotLive": session.status == "active_human",
+    }
 
 
 @router.post("/voice/sessions/{session_id}/decline")
@@ -103,7 +121,7 @@ async def decline_session(
 ) -> dict:
     fallback = (body or DeclineCall()).fallback_to_ai
     session = await calls.decline(session_id, fallback)
-    return {**call_response(session, services), "fallbackToAi": fallback}
+    return {**call_response(session, services), "fallbackToAi": session.status == "active_ai"}
 
 
 @router.post("/voice/sessions/{session_id}/handoff")
@@ -111,7 +129,9 @@ async def handoff_session(
     session_id: str, calls: CallsDep, services: Svc, body: HandoffCall | None = None
 ) -> dict:
     body = body or HandoffCall()
-    session = await calls.handoff(session_id, body.operator_id)
+    session = await calls.handoff(
+        session_id, body.operator_id if body.reason == "operator_takeover" else None
+    )
     return {**call_response(session, services), "reason": body.reason}
 
 
@@ -122,16 +142,21 @@ socket_router = APIRouter()
 
 @socket_router.websocket("/voice/live/{session_id}")
 async def live(
-    websocket: WebSocket, session_id: str, role: Literal["guest", "operator"] = "guest"
+    websocket: WebSocket,
+    session_id: str,
+    role: Literal["guest", "operator"] = "guest",
+    access: str | None = None,
 ) -> None:
     calls: Calls = websocket.app.state.calls
-    if calls.services.settings.auth_mode != "dev":
+    if calls.services.settings.auth_mode != "dev" or (
+        role == "operator" and not calls.valid_operator_token(session_id, access)
+    ):
         await websocket.close(code=4403)
         return
     try:
         await Connection(calls, websocket, session_id, role).run()
     except ApiError as exc:
-        if exc.status_code not in (403, 404):
+        if exc.status_code not in (403, 404, 409):
             raise
         await websocket.close(code=4404)
 

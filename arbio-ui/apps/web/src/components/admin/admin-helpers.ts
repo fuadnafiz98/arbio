@@ -104,6 +104,7 @@ export const CASE_SCOPE_META: Record<
 
 export const ADMIN_TABS = [
   { id: "dashboard", label: "Dashboard", href: "/admin" },
+  { id: "planner", label: "Day Planner", href: "/admin/planner" },
   { id: "tasks", label: "Task Board", href: "/admin/tasks" },
   { id: "approvals", label: "Approvals", href: "/admin/approvals" },
   { id: "operations", label: "Operations", href: "/admin/operations" },

@@ -184,8 +184,9 @@ export function GuestVoiceModal({
   }
 
   const handleTransferToHuman = async () => {
-    if (sessionInfo && onHandoffSession) {
+    if (sessionInfo && live.connected) {
       live.requestHandoff("guest_requested")
+    } else if (sessionInfo && onHandoffSession) {
       await onHandoffSession(sessionInfo.sessionId, "guest_requested")
     } else {
       handleOpenChange(false)
@@ -210,7 +211,9 @@ export function GuestVoiceModal({
     live.callStatus === "active_human"
       ? `Live with ${live.operatorName ?? "Arbio Concierge"}`
       : live.callStatus === "handoff_ringing"
-        ? "Ringing human concierge · Stay on the line…"
+        ? live.handoffStatus === "acknowledged"
+          ? "Staff accepted · Connecting…"
+          : `Ringing ${live.operatorName ?? "the duty operator"}…`
         : live.guestSpeaking
           ? "Listening to you…"
           : live.interactionStatus === "IN_PROGRESS"
@@ -361,6 +364,12 @@ export function GuestVoiceModal({
               <BadgeCheckIcon className="mt-0.5 size-4 shrink-0" />
               <p className="text-pretty">{live.chatDispatched.note}</p>
             </div>
+          )}
+
+          {live.handoffNotice && (
+            <p role="status" className="w-full rounded-xl bg-panel px-3.5 py-2.5 text-sm">
+              {live.handoffNotice}
+            </p>
           )}
 
           {/* Evidence snap or tool activity status */}

@@ -17,6 +17,7 @@ from app.scheduler.handlers import (
     fault_impacts,
     lock_health,
     mailbox,
+    operations_plan,
     promises_due,
     queue_wait,
     unanswered,
@@ -38,6 +39,7 @@ HANDLERS: dict[str, Handler] = {
     "fault_impacts": fault_impacts.run,
     "wake_session": wake_session.run,
     "agent_check": agent_check.run,
+    "operations_plan": operations_plan.run,
 }
 
 

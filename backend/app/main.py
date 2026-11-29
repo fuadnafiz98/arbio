@@ -70,12 +70,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
                     await services.analytics.ensure_tables()
                     background = asyncio.create_task(run_forever(services))
-                yield
-                if background:
-                    background.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await background
-                await services.analytics.flush()
+                try:
+                    yield
+                finally:
+                    app.state.calls.close()
+                    if background:
+                        background.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await background
+                    await services.analytics.flush()
     finally:
         await engine.dispose()
 
