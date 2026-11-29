@@ -9,9 +9,9 @@
 <main>
 <small>Arbio / Engineering</small>
 <h1>Operations build</h1>
-<p id="summary">Follow the build and verification of event investigation and turnover planning.</p>
+<p id="summary">Follow the guest report, team assignments, calendar and learning review.</p>
 <h2>Task list</h2>
-<div id="tasks"><article>Connecting investigation, turnover planning and the live screens.</article></div>
+<div id="tasks"><article>Loading the six milestones from the shared message board.</article></div>
 <section id="videos" hidden><h2>Full walkthrough</h2><div id="clips"></div></section>
 <h2>Latest update</h2>
 <p id="update">Implementation and test preparation are under way.</p>
@@ -24,9 +24,9 @@ async function refresh() {
     const response = await fetch('REPAIR_WORKFLOW_BOARD.md', {cache:'no-store'})
     if (!response.ok) throw Error('Board unavailable')
     const board = await response.text()
-    const rows = board.split('\n').filter(line => /^\|\s*R\d+\s*\|/.test(line))
-    const tasks = rows.filter(line => /^\| R(?:9|1[0-3]) /.test(line)).map(line => {
-      const [id, owner, status, detail] = line.split('|').slice(1,-1).map(value => value.trim())
+    const rows = board.split('\n').filter(line => /^\| M[1-6] \|/.test(line))
+    const tasks = rows.map(line => {
+      const [, owner, status, detail] = line.split('|').slice(1,-1).map(value => value.trim())
       const article = document.createElement('article')
       const title = document.createElement('strong')
       const description = document.createElement('p')

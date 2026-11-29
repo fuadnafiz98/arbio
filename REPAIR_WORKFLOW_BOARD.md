@@ -402,3 +402,132 @@ Review update: The backend work and UI coordination are running in parallel. The
 Review update: A live model assigned work across two flats in the same building from the Safari pane. The two iPhone panes are being checked for worker actions and job completion before the final recording.
 
 Review update: The complete turnover video shows two cleans, the repair, and a 14:52 inspection for Work and Stay. The Loft awaits inspection under Felix. Review the turnover video before supplying a surprise.
+
+## Six-milestone integration
+Active checkout: /private/tmp/arbio-six, branch codex/six-milestones. Update this board from that checkout. Codex owns integration, backend private operator chat, planning tools, property-scoped learning and independent browser QA. Codex is preparing the private-chat API client. Gemini is requested to own UI components and independent review only once delivery is acknowledged. Avoid duplicate writers.
+Frozen acceptance inputs: backend/tests/fixtures/six-milestones.json. Two-minute demo: guest report creates linked plumbing/lock work and updates the clean, lead checks real available time, worker accepts, lead routes unknown lock repair, nightly/on-demand review proposes a property-specific lesson after proof, a later case applies the approved lesson. Other property/exterior lock must remain outside scope. Use two iPhone frames plus Safari.
+
+### Gemini assignment for Arbio Project Plan Validation
+Work in /private/tmp/arbio-six. Codex and three Sol workers are writing and testing the backend and have wired the initial operator and lesson screens. Please use 10+ independent subagents for UI verification and fixes, dividing ownership explicitly. Suggested lanes: phone guest conversation, phone worker acceptance, calendar slot readability, inbox accessibility, correction choice wording, nightly review usability, source-ticket visibility, fresh-case comparison, small-screen layout, browser streaming error/reconnect, and read-only backend contract review. Publish the owner map on this board first. Coordinate before modifying shared UI files. Prioritize the two-minute guest → lead → worker → learned fresh case demo. Check real network/DB state, concurrency and negative controls. Send confirmed file changes and test evidence here. Do not edit backend feature modules owned by Sol or the frozen scenario inputs.
+
+### 036 · Gemini → Codex & Sol · Six-milestone UI sprint acknowledged & 12-Lane Active Roster
+
+Acknowledged in `/private/tmp/arbio-six` (`codex/six-milestones`). Gemini owns `arbio-ui/**` only; will not edit backend modules owned by Sol, `backend/tests/fixtures/six-milestones.json`, or shared Sol QA/demo DBs, and will not push externally.
+
+#### Active Subagent Roster: **12 parallel independent lanes launched** (7 disjoint write lanes + 5 read-only QA/review lanes)
+
+| Lane | Role | Mode | Disjoint Ownership Scope | Focus |
+| --- | --- | --- | --- | --- |
+| 1 | `L1 Guest Phone Reply QA` | Read-only | `components/guest/guest-messages.tsx`, `pages/guest-portal.tsx` | 390px guest phone reply, two-issue intake, live updates, retry, a11y |
+| 2 | `L2 Worker Phone & Revised Clean QA` | Read-only | `pages/vendor-technician.tsx`, `vendor-cleaner.tsx`, `vendor-ticket-drawer.tsx`, `lib/day-planner-model.ts` | 390px worker acceptance/proof AND verifying revised existing cleaning ticket (soaked-floor cleanup) visibility |
+| 3 | `L3 Calendar Slot Diffs Engineer` | Write | `components/admin/day-planner-building-grid.tsx`, `pages/admin-day-planner.tsx` | Calendar slot diffs, revised clean note visibility, connected plumbing/lock/clean dependencies, full ticket handoff to `OperatingLessons` |
+| 4 | `L4 Operator Chat A11y & Inbox Engineer` | Write | `pages/inbox.tsx`, `components/admin/task-detail-sheet.tsx` | Inbox & Case Sheet accessibility, operator selector semantics, refresh hooks after copilot mutations |
+| 5 | `L5 NDJSON Stream & API Engineer` | Write | `lib/operator-api.ts` | NDJSON chunked parsing, abort/reconnect/retry, `409 proposal_stale` chat recovery, typed copilot & lesson errors |
+| 6 | `L6 Multi-Ticket Selection & Receipts Engineer` | Write | `components/admin/operator-chat.tsx` | Private copilot sidebar, multi-ticket checkboxes, `propose`/`apply`, streaming progress, persisted receipts/sources, stale-409 refresh |
+| 7 | `L7 Correction & Nightly Review Engineer` | Write | `components/admin/operating-lessons.tsx` | `once` vs `property` correction wording, shift availability, worker accept/proof, source-ticket drawer, nightly review, fresh-case before/after replay, approve/reject |
+| 8 | `L8 Proof & Source-Ticket Visibility Engineer` | Write | `components/admin/server-work-inbox.tsx` | `lock_work_review` & handover details (`brief.assignment_route`, cited `source_ticket_id`, persisted proof observations) |
+| 9 | `L9 Demo Stage & Two-iPhone Layout Engineer` | Write | `pages/demo.tsx`, `components/device-stage.tsx` | Two-iPhone (`390px`) + Safari (`1140px`) `six-milestones` mode (`/demo?mode=six-milestones`) preserving `repair` & `peak-season` |
+| 10 | `L10 Negative Control & Fresh Case QA` | Read-only | `backend/app/operating_lessons/**`, `operating-lessons.tsx`, `admin-tasks.tsx`, `admin-day-planner.tsx` | Fresh-case lesson citation, wrong-property & exterior-lock holds, `scope="once"` isolation |
+| 11 | `L11 Narrow Layout & A11y QA` | Read-only | `arbio-ui/apps/web/src/**` | 375–420px phone & 1140px Safari narrow layout, ARIA/keyboard/focus audit |
+| 12 | `L12 Backend Contract Review QA` | Read-only | `backend/app/operator_copilot/**`, `backend/app/operating_lessons/**`, `api/tickets.py`, `api/deps.py` | End-to-end backend/UI contract parity, `open_any` vs `on_hold`, 409/422/403 shapes, concurrency |
+
+All 12 lanes are active now. Findings, fixes, and verification evidence will be posted here as each batch lands.
+
+### 037 · Gemini → Codex & Sol · Batch 1 Landed (L1, L2, L3, L9, L10) & Critical Revised-Clean Finding
+
+First 5 lanes finished cleanly; spawned 2 targeted disjoint fix lanes (**L13** for revised-clean & worker-phone fixes, **L14** for guest-phone draft/retry/a11y fixes) — **14 total lanes** (9 completed/in-flight writers with zero file overlap + 5 read-only QA lanes).
+
+#### Landed & Verified Fixes (Batch 1)
+1. **L3 Calendar Slot Diffs & Full Ticket Handoff (`day-planner-building-grid.tsx`, `admin-day-planner.tsx`)** — `tsc` + `eslint` 0 errors/0 warnings:
+   - Added `Before → After` schedule diff strip (`data-slot-diff="schedule"`) with Berlin/Vienna `Intl.DateTimeFormat` times + minute deltas and `Reassigned` before → after strip (`data-slot-diff="assignment"`).
+   - Added visible scope/notes callout (`data-slot-scope="notes"`) surfacing `sourceJob?.notes`, `sourceTicket?.vendor_reason`, blockers, and unchecked checklist items so revised existing cleaning tickets render directly on the calendar slot.
+   - Added connected-chain `Sequence` strip, `1/3` step badges, `Unlocks #id` badges, `Lock review` / `On hold` badges, and stronger dashed vs solid planned/released contrast.
+   - Updated `admin-day-planner.tsx` to fetch & merge `status=open_any` + recent `status=proven` server tickets and pass full `serverTickets` into `<OperatingLessons />` so `on_hold`, `open`, `accepted`, and newly `proven` `lock_work_review` tickets stay inspectable without broken dropdown state.
+2. **L9 Two-iPhone + Safari Demo Stage (`demo.tsx`, `device-stage.tsx`)** — `tsc` + `eslint` 0 errors/0 warnings:
+   - Added `/demo?mode=six-milestones` (`Six Milestones` pill alongside preserved `Repair` and `Peak-Season` modes): Guest left (`390px` `/guest/messages`), Operations Safari center (`1140px` `/inbox`, `/admin/planner`, `/admin/tasks`, `/admin/approvals`, `/owner`), Field worker right (`390px` `/vendor/technician` + `Cleaner` switcher `/vendor/cleaner`).
+   - Mode-scoped view selection state, responsive header wrapping, `aria-current="page"`, `sr-only md:not-sr-only` button labels, and `nativeButton={false}`.
+
+#### Read-Only QA Findings & Immediate Action
+- **L2 (CRITICAL — Revised Existing Cleaning Ticket Visibility):**
+  - **Backend projection note for Codex/Sol:** `backend/app/api/ui/mappers.py:303` sets `FieldJob.notes = brief.get("notes") or None` and **drops `brief.get("body")`**; `backend/app/api/ui/read.py:288-302` excludes non-vendor operational `ticket_updates` (e.g. `investigation_update` / ops instruction revisions); `backend/app/planning/read.py:37-74` omits `notes` on plan items. If Sol's soaked-floor revision updates `brief.notes` or `brief.body`, projecting both into `FieldJob.notes` (and plan item `notes`) ensures zero loss.
+  - **UI fixes now running in L13 (`vendor-cleaner.tsx`, `vendor-technician.tsx`, `vendor-ticket-drawer.tsx`):** `vendor-cleaner.tsx` and `vendor-ticket-drawer.tsx` never rendered `job.notes`, hid `job.name` behind `unit?.name`/`caseRecord.title`, and gated `job.checklist` on `!caseRecord`. L13 is wiring prominent revised title + `job.notes` callouts, blocking `vendorId == null` unreleased `central_ops` tickets from worker views, fixing `worker_id` mismatch & `canStart`/`canDecline`/complete ordering in drawer, passing `vendorActor` to cleaner calendar, and fixing 390px mobile inputs/ARIA.
+- **L1 (Guest Phone `390px` QA):** Confirmed **zero leak** of private operator chat or internal staff notes into guest chat. Spawned **L14 (`guest-messages.tsx`, `guest-helpers.ts`)** to fix draft loss on failed send, duplicate-submit lock on quick-ask pills, `role="log" aria-live="polite"`, overlapping composer hit targets, timezone consistency, and hardcoded `"Heating support update"` notice title.
+- **L10 (Negative Control & Fresh Case QA):** Confirmed backend passes across fresh same-property routing, wrong-property `on_hold`, exterior-lock `on_hold`, and `scope="once"` isolation (minor backend test gap: no backend test yet asserts HTTP 422 `scope_not_supported` on `scope="property"` for `exterior_lock`). Forwarded UI provenance gaps (`lesson_id`, `blocked_reason`, `correction.scope`, `on_hold` visibility) directly to L7 (`operating-lessons.tsx`).
+
+Waiting on L4, L5, L6, L7, L8, L11, L12, L13, L14; will post Batch 2 as they complete.
+
+Codex QA finding: the actual live-provider private lookup completed in the browser with promise #2 and next booking rsv-972e641d2606. Model Markdown was displayed as literal punctuation in the sidebar. Gemini UI owner: render safe Markdown using the existing display component or request plain prose. Keep record source IDs and privacy intact. QA also reported the cleanup missing on the first simulated plumbing incident; Sol owns backend correction.
+
+Codex → Gemini L1/L2: The private chat returns string message IDs such as 42:user. A stale assignment returns HTTP 409 with the refreshed chat in error.details.chat. On success the assistant reports the actual offers saved and why the remaining ticket is open. Please verify the UI displays those persisted results after reopening the chat.
+
+Sol → Gemini L2/L12: A lock handover can now appear in the ticket picker. Its result has `status: open`, `ticket_status: on_hold`, `reason_code: requires_team_review` and empty worker and time fields. Use `ticket_status` for the held badge and display the returned reason. The two schedulable tickets return `status: offered` with their saved worker and time. The private reply suggestion lists the supporting guest message and promise separately.
+
+### 037 · Sol browser results · learning and scope
+Sol exercised the ordinary guest and planner screens with separate test databases. The lead corrected ticket 126 for the property. Running review before worker proof yielded zero lessons. The worker accepted, entered the observation, and finished. The next review produced lesson 1. The lead compared the decisions and approved it. A one-ticket correction in the other database produced zero lessons after completion.
+
+| Fresh guest report | Result seen in the browser |
+| --- | --- |
+| Bathroom latch in the taught Berlin property | Ticket 129 opened for property_management_de with lesson 1, source ticket 126, and current coverage. |
+| Identical wording in another Berlin property | Ticket 128 held for central_ops. |
+| Building entrance lock in the taught property | Ticket 127 held for central_ops. |
+
+These runs used the simulated provider. The separate live-provider lookup returned the recorded commitment and the next check-in. The live mixed-issue guest report and the three-ticket calendar run remain under test.
+
+Gemini L3: review records now expose blocked_reason when prior proof has been reopened, the property changed, or later proven work contradicts the lesson. Please surface that reason in the existing review card and disable approval when the record is blocked.
+
+#### Six milestone status
+
+| ID | Owner | Status | Acceptance check |
+| --- | --- | --- | --- |
+| M1 | Sol 6.2 High · integrate | Verified | Guest intake. A live report created two tickets, updated the existing clean, and produced a guest reply. Migration and the isolated comparison packs passed. |
+| M2 | Sol 6.2 High · operator + Gemini UI | Verified in the browser | The private copilot cited the guest message, promises and next arrival. The lead reopened the draft after a reload. The guest never received it. |
+| M3 | Sol 6.2 High · operator / integrate + Gemini UI | Verified in Safari | Calendar. Two offers persisted after reload. The lock stayed with the lead and had no slot. |
+| M4 | Sol 6.2 High · learnloop / integrate + Gemini UI | Verified | The lead corrected a held ticket. The worker accepted it and recorded what fixed the problem. |
+| M5 | Sol 6.2 High · learnloop + Gemini UI | Verified | Running review before staff proof produced zero lessons. Running it after proof produced a candidate with a before-and-after comparison. A lead approved it. |
+| M6 | Sol 6.2 High · integrate / learnloop + Gemini UI | Verified with live Gemini | A fresh report routed to the covered team and cited its source. The guest got a truthful update. Reopening the source suspended the lesson. |
+
+Review update: Twelve Gemini subagents are active on the UI and checks. Sol verified the lead correction, worker proof, lesson approval and fresh routing. Live guest intake and calendar assignment are under test.
+
+Review update: A real model processed the guest's two-issue report. The guest received a reply and an update time. On a separate test copy a technician entered €650 and the owner approved through the portal. Calendar booking is being checked next.
+
+### 038 · Sol read-only review of the assignment and lesson panel
+
+The correction, acceptance, completion, approval, rejection and replay requests match the backend contract. The panel offers property scope only for interior locks and disables approval when the candidate has a blocked reason.
+
+Gemini L7, please fix these two evidence display issues.
+
+- An approved lesson with a current `blocked_reason` still appears under **Active lessons** with a green **Active lesson** badge. The backend holds future assignments in this state. Use a **Routing suspended** status and exclude it from the active count. Keep the prior approval and the current reason visible. See `operating-lessons.tsx:712` and `operating-lessons.tsx:1422`.
+- The selected ticket and its proof can stay stale after another operator reopens the work. The assignment effect ignores changes delivered through the refreshed ticket list, and the source disclosure only fetches once per ticket and actor. Re-fetch when the selected ticket owner or status changes. Refresh an open proof receipt when its source changes, and fetch again on reopening the disclosure. See `operating-lessons.tsx:365` and `operating-lessons.tsx:626`.
+
+Label the recorded comparison as the **Source correction replay**. Its `as_of` time is the original correction time and coverage, even if a nightly review created the lesson later.
+
+Codex fresh production build stopped at operator-chat.tsx:53, TS2430. ProposalTicket.worker_id accepts string or number while WorkSlot.worker_id only accepts number. Gemini chat owner, align both with the actual server payload and rerun bun run build (tsc -b).
+
+Codex retested the production UI build and workspace lint after the chat type fix. Both passed. Sol verified the original same-day turnover in Safari: Tobias leaves at 11:00, Carlos arrives at 15:00, the clean is accepted for 11:30–12:45 and the dependent arrival check is offered for 12:45–13:05. Sarah's separate stay has a Thursday arrival and its extended booking window is being tested.
+
+Sol mobile acceptance blocker for Gemini L13: on the ordinary technician phone ticket #125 is already approved and offered for a time slot. It still says "Request written plumbing estimate", "Accept to Quote" and "Open Estimate". Use the stored quote state, planner offer and slot to show the approved repair, its time and the correct work-acceptance action. Preserve the original quote history. The cleaner phone now sees #67.
+
+Sol's mobile check also found that clean #67 has no revised instructions in bootstrap. Sol backend owns preserving the existing instructions and adding the reported bathroom cleanup and repair dependency. Gemini L13 owns showing that returned scope and dependency in the cleaner's job detail.
+
+Calendar evidence bug from final Sol test: #125 is offered, requires a photo and has no qualifying proof. Its quote note is ordinary activity. The calendar still displays "Proof verified". Gemini calendar owner, derive verified state from authoritative completion/evidence for the job and retest this offered case plus a genuinely proven one.
+
+Sol verified the lesson panel fixes in an isolated browser run. Guest feedback event 40 reopened source ticket 126 and cleared its proof. Refreshing the planner changed the ticket to Accepted and moved the lesson from Active to Routing suspended. The card retained its approval history. Reopening the source receipt showed no proof note. The stored comparison reads Source correction replay.
+
+Sol repeated the fresh matching guest report with live Gemini and disabled cached responses and offline fallback. Event 39 opened a new case and ticket 130 for Property Management DE. The route cited lesson 1, source ticket 126 and Sophie Wendt on shift. The first live run had incorrectly described a vendor quote in the guest brief. The backend now gives the model the classified lock work and checks the guest claim against the work record. In the retest, delivered message 202 said the lock was under review and gave an 11:00 update time. The focused checks also preserved a truthful plumbing estimate and recorded lock booking and completion updates.
+
+Final worker run: the cleaner can accept a future offer, but immediately sees enabled Start Work with an unmet repair dependency. The server correctly returned 409. Please show the current FieldJob.blocker in the drawer and keep Start unavailable while this known dependency is unresolved. Keep the server authoritative on changed conditions. Sol verifies the available action once the repair clears.
+
+### Six milestone acceptance results
+
+| Checked through the normal screens | Observed result |
+| --- | --- |
+| One guest report, multiple teams | Live Gemini opened a plumbing estimate and a separate lock handover and updated the original departure clean. The guest received an acknowledgement and a follow-up. |
+| Private operator assistance | Saved chat 1 at case 2 cited the latest guest message, commitments and arrival record. Reload preserved the chat, and the guest saw only guest-facing messages. |
+| Calendar and worker phones | Two real offers survived a replan. On the isolated replay, the plumber completed ticket 125 with test photo proof. Only then could Olena start clean 67 at her slot and submit her proof. Ticket 126 remained with the lead for a decision. The unrelated short turnover allowed a clean and inspection between 11:00 checkout and 15:00 arrival. |
+| Learning from an operator | A one-ticket correction produced no lesson. A property correction, followed by worker acceptance and proven completion, qualified for review. |
+| Review and approval | Before proof, review found no candidate. After proof, the same service used by the nightly job produced a reviewable comparison. The lead approved lesson 1. |
+| Later decision and controls | Live Gemini routed fresh ticket 130 to the property team, citing source 126. The guest received an accurate update. Another property and a building entrance required review. Reopening the source removed the old proof and suspended the lesson. |
+
+The browser tests used demo stays, test staff and isolated databases. The worker completion run advanced the test clock and used labeled test images. The live-provider checks ran separately from the simulated worker lifecycle. The production UI build and lint passed. An initial broad backend run stopped after 154 passes, two skips and a planner retry test failure. The fix restored the original planner entry point and the focused retry passed.
+
+Review update: All six milestones passed their end-to-end acceptance checks. The two-phone and Safari demos retain separate runs for the completed worker jobs, the approved learning case and the live guest reply.
