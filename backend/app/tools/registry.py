@@ -167,6 +167,7 @@ registry = Registry()
 def load_all() -> Registry:
     """Import every tool module so each registers itself."""
     from app.tools import (  # noqa: F401
+        climate,
         guest,
         inventory,
         knowledge,

@@ -71,6 +71,9 @@ class Settings(BaseSettings):
     gemini_tts_voice: str = "Kore"
 
     tavily_api_key: SecretStr | None = None
+    # Forecast source for the weather check: a fixed file for the simulated clock,
+    # Open-Meteo (no key) for live runs, or off.
+    weather_mode: Literal["fixture", "live", "off"] = "fixture"
 
     pack_path: Path = BACKEND_DIR / "data" / "pack"
     config_path: Path = BACKEND_DIR / "config"

@@ -1,0 +1,33 @@
+{
+  "_note": "Daily forecast used while WEATHER_MODE=fixture (the default for the simulated demo clock). Invented: a cold snap over the demo weekend, with snow in Berlin and a windy, icy Sunday in Vienna.",
+  "cities": {
+    "Berlin": {
+      "2026-11-27": {"min_c": 2, "max_c": 7, "precip_mm": 1.2, "snow_cm": 0, "gust_kmh": 35, "summary": "overcast"},
+      "2026-11-28": {"min_c": -3, "max_c": 2, "precip_mm": 0.4, "snow_cm": 0, "gust_kmh": 30, "summary": "overcast"},
+      "2026-11-29": {"min_c": -5, "max_c": 0, "precip_mm": 3.0, "snow_cm": 4, "gust_kmh": 40, "summary": "snow"},
+      "2026-11-30": {"min_c": -4, "max_c": 1, "precip_mm": 0.2, "snow_cm": 0, "gust_kmh": 25, "summary": "partly cloudy"},
+      "2026-12-01": {"min_c": -2, "max_c": 3, "precip_mm": 0, "snow_cm": 0, "gust_kmh": 20, "summary": "mostly clear"},
+      "2026-12-02": {"min_c": 1, "max_c": 5, "precip_mm": 2.5, "snow_cm": 0, "gust_kmh": 45, "summary": "rain"},
+      "2026-12-03": {"min_c": 3, "max_c": 8, "precip_mm": 6.0, "snow_cm": 0, "gust_kmh": 55, "summary": "rain"},
+      "2026-12-04": {"min_c": 2, "max_c": 6, "precip_mm": 0.5, "snow_cm": 0, "gust_kmh": 30, "summary": "overcast"},
+      "2026-12-05": {"min_c": 0, "max_c": 4, "precip_mm": 0, "snow_cm": 0, "gust_kmh": 20, "summary": "partly cloudy"},
+      "2026-12-06": {"min_c": -1, "max_c": 3, "precip_mm": 0, "snow_cm": 0, "gust_kmh": 15, "summary": "clear"},
+      "2026-12-07": {"min_c": 1, "max_c": 6, "precip_mm": 1.0, "snow_cm": 0, "gust_kmh": 25, "summary": "light rain"},
+      "2026-12-08": {"min_c": 3, "max_c": 8, "precip_mm": 0, "snow_cm": 0, "gust_kmh": 20, "summary": "overcast"}
+    },
+    "Wien": {
+      "2026-11-27": {"min_c": 3, "max_c": 8, "precip_mm": 0, "snow_cm": 0, "gust_kmh": 30, "summary": "partly cloudy"},
+      "2026-11-28": {"min_c": 0, "max_c": 5, "precip_mm": 1.5, "snow_cm": 0, "gust_kmh": 45, "summary": "light rain"},
+      "2026-11-29": {"min_c": -3, "max_c": 2, "precip_mm": 2.0, "snow_cm": 1, "gust_kmh": 75, "summary": "snow showers"},
+      "2026-11-30": {"min_c": -4, "max_c": 1, "precip_mm": 0, "snow_cm": 0, "gust_kmh": 40, "summary": "clear"},
+      "2026-12-01": {"min_c": -2, "max_c": 3, "precip_mm": 0, "snow_cm": 0, "gust_kmh": 25, "summary": "mostly clear"},
+      "2026-12-02": {"min_c": 0, "max_c": 5, "precip_mm": 0.5, "snow_cm": 0, "gust_kmh": 30, "summary": "overcast"},
+      "2026-12-03": {"min_c": 2, "max_c": 7, "precip_mm": 4.0, "snow_cm": 0, "gust_kmh": 35, "summary": "rain"},
+      "2026-12-04": {"min_c": 2, "max_c": 6, "precip_mm": 0, "snow_cm": 0, "gust_kmh": 20, "summary": "overcast"},
+      "2026-12-05": {"min_c": 1, "max_c": 5, "precip_mm": 0, "snow_cm": 0, "gust_kmh": 15, "summary": "partly cloudy"},
+      "2026-12-06": {"min_c": 0, "max_c": 4, "precip_mm": 0, "snow_cm": 0, "gust_kmh": 15, "summary": "clear"},
+      "2026-12-07": {"min_c": 2, "max_c": 7, "precip_mm": 1.0, "snow_cm": 0, "gust_kmh": 25, "summary": "light rain"},
+      "2026-12-08": {"min_c": 3, "max_c": 9, "precip_mm": 0, "snow_cm": 0, "gust_kmh": 20, "summary": "overcast"}
+    }
+  }
+}

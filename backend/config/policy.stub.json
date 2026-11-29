@@ -220,6 +220,11 @@
         }
       ]
     },
+    "tool:set_climate": {
+      "decision": "notify",
+      "undo_window_seconds": 3600,
+      "reason": "Pre-arrival heating or cooling; Property Management sees it and can undo"
+    },
     "tool:move_reservation": {
       "decision": "ask",
       "approver": {

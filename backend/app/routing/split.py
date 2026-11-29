@@ -100,7 +100,7 @@ LANG_WORDS = {
 
 
 # Found by the scheduler, never started from a guest's words.
-FAULT_ONLY = {"lock_battery_low", "double_booking_move"}
+FAULT_ONLY = {"lock_battery_low", "double_booking_move", "weather_prep"}
 
 
 def language_of(text: str, default: str = "en") -> str:
@@ -394,6 +394,8 @@ async def read_message(
 
     situation_map: dict[str, str] = {}
     for pb in playbooks:
+        if pb.id in FAULT_ONLY:
+            continue  # found by the scheduler, never started from a guest's words
         for st in pb.effective_situation_types():
             situation_map[st] = pb.id
 

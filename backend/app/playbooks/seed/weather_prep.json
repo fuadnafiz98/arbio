@@ -1,0 +1,70 @@
+{
+  "id": "weather_prep",
+  "title": "Get the flat ready for the weather before arrival",
+  "scope": "reservation",
+  "owner_team": "property_management_de",
+  "urgency": "normal",
+  "signals": [],
+  "guidance": "Started by the weather check, never by a guest. Read the forecast and the flat's heating, then decide; doing nothing is a valid answer. Cold night and a smart thermostat: heat to 21 °C early enough that the flat is warm by check-in (floor heating and storage heaters need many hours; start now if it is already late) and tell the guest only if it will not be warm on time. Cold and no thermostat: if the building runs the heating, change nothing in the building; ask the local team for a warm-up check of the flat (radiator heads open, windows shut) before check-in. An open heating fault on the building already has an owner: do not duplicate it. Snow, ice or storm on the arrival day: one short, practical tip to the guest. Heat and an AC: cool to 24 °C before arrival. Never touch the climate while another guest is in the flat.",
+  "gather": [
+    "get_stay",
+    "get_weather",
+    "get_climate",
+    "get_jobs"
+  ],
+  "steps": [
+    {
+      "id": "preheat",
+      "goal": "Warm (or cool) an empty flat with its smart thermostat so it is comfortable at check-in",
+      "tools": [
+        "get_weather",
+        "get_climate",
+        "set_climate"
+      ],
+      "why": "A flat that stood empty in a cold snap takes hours to warm; the guest should not arrive to 15 °C",
+      "when": [
+        "cold",
+        "heat"
+      ]
+    },
+    {
+      "id": "warm_up_check",
+      "goal": "No thermostat: ask the local team to check the flat is warm before check-in",
+      "tools": [
+        "get_climate",
+        "get_jobs",
+        "open_tickets"
+      ],
+      "why": "Without a smart device only a person on site can open the radiators",
+      "when": [
+        "cold"
+      ]
+    },
+    {
+      "id": "guest_tip",
+      "goal": "Send one short tip when the weather changes what the guest should do on arrival",
+      "tools": [
+        "message_guest"
+      ],
+      "why": "Ice, snow or a storm on the way in is useful to know; a normal cold day is not",
+      "when": [
+        "snow",
+        "ice",
+        "storm",
+        "heavy_rain"
+      ]
+    }
+  ],
+  "never": [
+    "Change the thermostat of a flat where another guest is staying",
+    "Promise a temperature the device cannot reach by check-in",
+    "Send building heating work to a vendor or Arbio colleague"
+  ],
+  "proof": {
+    "any_of": [
+      "device_reading",
+      "staff_note",
+      "vendor_done_proven"
+    ]
+  }
+}

@@ -112,6 +112,18 @@ async def check(ctx: ToolCtx, tx: Tx, name: str, args: Any) -> RuleResult:
         if not verified or verified["value"] != "passed":
             return RuleResult("Guest is not verified; start a verification first", 3)
 
+    # Rule 10: a flat's climate belongs to the guest staying in it.
+    if name == "set_climate":
+        unit_id = a.get("unit_id") or (ctx.case["unit_id"] if ctx.case else None)
+        if unit_id:
+            start = a.get("start_at") or ctx.now()
+            occupant = await stay_live_at(tx, unit_id, _parse(start) or ctx.now())
+            own = ctx.case["reservation_id"] if ctx.case else None
+            if occupant and occupant["resource_id"] != own:
+                return RuleResult(
+                    "Another guest is in the flat then; leave their thermostat to them", 10
+                )
+
     result = RuleResult()
     job = None
     if name == "assign_vendor":

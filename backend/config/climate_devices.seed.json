@@ -1,0 +1,11 @@
+{
+  "_note": "Mock smart climate devices for the weather check. Invented, like the pack. Flats whose heating is run by the building (Lindenhof front building, Hofgarten Classic 3 and Family 7) have none, so the agent has to warm them another way. rate_c_per_h is how fast the empty flat warms while the device runs; current_c is the flat's temperature at the snapshot.",
+  "devices": [
+    {"resource_id": "clm-lh02-tado", "unit_id": "unt-f781c5368a2e", "provider": "tado", "name": "Garden Flat 02 thermostat", "kind": "thermostat", "capabilities": ["heat", "eco", "off"], "mode": "eco", "setpoint_c": 17, "current_c": 17, "rate_c_per_h": 2.0},
+    {"resource_id": "clm-lh31-tado", "unit_id": "unt-a80ad179fd0b", "provider": "tado", "name": "Loft 31 thermostat", "kind": "thermostat", "capabilities": ["heat", "eco", "off"], "mode": "eco", "setpoint_c": 16, "current_c": 16, "rate_c_per_h": 2.0},
+    {"resource_id": "clm-kb-loft", "unit_id": "unt-01c572fed84c", "provider": "danfoss", "name": "Kanalblick Loft floor heating", "kind": "floor_heating", "capabilities": ["heat", "eco", "off"], "mode": "eco", "setpoint_c": 16, "current_c": 16, "rate_c_per_h": 0.6},
+    {"resource_id": "clm-kb-work", "unit_id": "unt-467bd4d4d64f", "provider": "danfoss", "name": "Kanalblick Work and Stay floor heating", "kind": "floor_heating", "capabilities": ["heat", "eco", "off"], "mode": "heat", "setpoint_c": 20, "current_c": 20, "rate_c_per_h": 0.6},
+    {"resource_id": "clm-hg-ph", "unit_id": "unt-f7264edf7620", "provider": "daikin", "name": "Penthouse AC split units", "kind": "ac", "capabilities": ["heat", "cool", "eco", "off"], "mode": "off", "setpoint_c": null, "current_c": 18, "rate_c_per_h": 2.5},
+    {"resource_id": "clm-sb-studio", "unit_id": "unt-cab3955b7c25", "provider": "stiebel", "name": "Stadtbahn Studio storage heaters", "kind": "storage_heater", "capabilities": ["heat", "eco", "off"], "mode": "eco", "setpoint_c": 15, "current_c": 15, "rate_c_per_h": 0.8}
+  ]
+}
