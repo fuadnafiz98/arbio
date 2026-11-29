@@ -7,6 +7,7 @@ import pytest
 
 from app.scheduler import loop
 from app.scheduler.handlers import startup_sweep
+from app.scheduler.seed import SEED
 from tests.conftest import ADMIN_PM, actor
 from tests.test_scheduler_sweep import use_coverage
 
@@ -25,7 +26,7 @@ async def test_one_off_override_returns_to_base_schedule(app_client, monkeypatch
     use_coverage(monkeypatch)
     task = await _task(client, "lock_health")
     assert task["protected"] and task["schedule_value"] == "0 12 * * *"
-    assert task["next_run_at"] == "2026-11-28T11:00:00+00:00"  # 12:00 Berlin
+    assert task["next_run_at"] == "2026-11-28T11:00:00Z"  # 12:00 Berlin
 
     r = await client.post(
         f"{BASE}/tasks/{task['id']}/next-run",
@@ -34,8 +35,8 @@ async def test_one_off_override_returns_to_base_schedule(app_client, monkeypatch
     )
     assert r.status_code == 200, r.text
     moved = r.json()
-    assert moved["effective_next_run_at"] == "2026-11-28T10:15:00+00:00"
-    assert moved["next_run_at"] == "2026-11-28T11:00:00+00:00"  # the base is untouched
+    assert moved["effective_next_run_at"] == "2026-11-28T10:15:00Z"
+    assert moved["next_run_at"] == "2026-11-28T11:00:00Z"  # the base is untouched
     assert moved["override_reason"].startswith("confirm the battery change")
 
     services.clock.set(datetime.fromisoformat("2026-11-28T11:14:00+01:00"))
@@ -48,17 +49,17 @@ async def test_one_off_override_returns_to_base_schedule(app_client, monkeypatch
 
     after = (await client.get(f"{BASE}/tasks/{task['id']}/runs", headers=ADMIN_PM)).json()
     assert [(x["planned_at"], x["ran_at"]) for x in after["items"]] == [
-        ("2026-11-28T10:15:00+00:00", "2026-11-28T10:15:00+00:00")
+        ("2026-11-28T10:15:00Z", "2026-11-28T10:15:00Z")
     ]
     task = await _task(client, "lock_health")
     assert task["override_next_run_at"] is None
-    assert task["effective_next_run_at"] == "2026-11-28T11:00:00+00:00"  # 12:00 again
+    assert task["effective_next_run_at"] == "2026-11-28T11:00:00Z"  # 12:00 again
     assert task["last_run"]["outcome"] in ("found", "nothing")
 
     services.clock.set(datetime.fromisoformat("2026-11-28T12:00:00+01:00"))
     assert [r["task"] for r in await loop.tick(services)].count("lock_health") == 1
     task = await _task(client, "lock_health")
-    assert task["effective_next_run_at"] == "2026-11-29T11:00:00+00:00"
+    assert task["effective_next_run_at"] == "2026-11-29T11:00:00Z"
     assert task["run_count"] == 2
 
 
@@ -69,7 +70,7 @@ async def test_override_can_be_cleared(app_client):
     r = await client.post(
         url, json={"at": "2026-11-28T10:30:00+01:00", "reason": "x"}, headers=ADMIN_PM
     )
-    assert r.json()["override_next_run_at"] == "2026-11-28T09:30:00+00:00"
+    assert r.json()["override_next_run_at"] == "2026-11-28T09:30:00Z"
     r = await client.delete(url, headers=ADMIN_PM)
     assert r.status_code == 200
     assert r.json()["override_next_run_at"] is None
@@ -90,7 +91,7 @@ async def test_create_patch_and_validate_tasks(app_client):
     assert r.status_code == 201, r.text
     created = r.json()
     assert created["created_by"] == "admin" and not created["protected"]
-    assert created["next_run_at"] == "2026-11-28T09:15:00+00:00"
+    assert created["next_run_at"] == "2026-11-28T09:15:00Z"
 
     bad = await client.post(f"{BASE}/tasks", json={**body, "handler": "nope"}, headers=ADMIN_PM)
     assert bad.status_code == 422
@@ -117,7 +118,7 @@ async def test_create_patch_and_validate_tasks(app_client):
     )
     assert r.status_code == 200, r.text
     assert r.json()["schedule_value"] == "1h"
-    assert r.json()["next_run_at"] == "2026-11-28T10:00:00+00:00"
+    assert r.json()["next_run_at"] == "2026-11-28T10:00:00Z"
     r = await client.patch(
         f"{BASE}/tasks/{created['id']}", json={"enabled": False}, headers=ADMIN_PM
     )
@@ -132,7 +133,7 @@ async def test_create_patch_and_validate_tasks(app_client):
     disabled = await client.get(f"{BASE}/tasks", params={"enabled": "false"}, headers=ADMIN_PM)
     assert [t["id"] for t in disabled.json()["items"]] == [created["id"]]
     seeded = await client.get(f"{BASE}/tasks", params={"created_by": "seed"}, headers=ADMIN_PM)
-    assert len(seeded.json()["items"]) == 8
+    assert sorted(t["name"] for t in seeded.json()["items"]) == sorted(name for name, *_ in SEED)
 
     guest = actor("guest", "g1", reservation_ids=["rsv-198d6c3f0eda"])
     assert (await client.get(f"{BASE}/tasks", headers=guest)).status_code == 403
@@ -183,7 +184,7 @@ async def test_findings_and_device_report(app_client, monkeypatch):
         9,
         "low_battery",
     )
-    assert l11["next_arrival_at"] == "2026-11-28T15:00:00+01:00"
+    assert l11["next_arrival_at"] == "2026-11-28T14:00:00Z"  # 15:00 Berlin
     assert l11["status"] == "online" and l11["last_seen_at"]
     assert all(d["flag"] == "ok" for k, d in locks.items() if k != "sml-a8eb8ee4c426")
     gate = locks["sml-66f47d830895"]
