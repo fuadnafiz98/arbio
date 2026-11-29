@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from collections import defaultdict
+from contextlib import aclosing
 from datetime import UTC, datetime, timedelta
 from secrets import compare_digest, token_urlsafe
 from uuid import uuid4
@@ -33,6 +34,9 @@ class Calls:
     def __init__(self, services: Services):
         self.services = services
         self.peers: dict[str, dict[str, WebSocket]] = defaultdict(dict)
+        self.room_sessions: dict[str, schema.CallSession] = {}
+        self.prompt_audio: dict[str, bytes] = {}
+        self.warming_prompts: dict[str, asyncio.Task[None]] = {}
         self.handoff_timers: dict[str, asyncio.TimerHandle] = {}
         self.operator_tokens: dict[str, str] = {}
 
@@ -47,6 +51,25 @@ class Calls:
         for timer in self.handoff_timers.values():
             timer.cancel()
         self.handoff_timers.clear()
+        for task in self.warming_prompts.values():
+            task.cancel()
+
+    def warm_prompt(self, text: str) -> None:
+        if text not in self.prompt_audio and text not in self.warming_prompts:
+            self.warming_prompts[text] = asyncio.create_task(self.cache_prompt(text))
+
+    async def cache_prompt(self, text: str) -> None:
+        try:
+            pcm = bytearray()
+            async with aclosing(models.stream_speech(self.services, text)) as speech:
+                async for chunk in speech:
+                    pcm.extend(chunk)
+                    if len(pcm) > 512 * 1024:
+                        return
+            if pcm:
+                self.prompt_audio[text] = bytes(pcm)
+        finally:
+            self.warming_prompts.pop(text, None)
 
     def publish(self, kind: str, session_id: str, payload: dict) -> None:
         self.services.bus.publish(kind, session_id, kind, self.services.now(), payload=payload)
@@ -109,9 +132,9 @@ class Calls:
                 status="connecting" if ai else "ringing",
                 operator_id=claims.name if claims.role == "admin" else None,
                 provider="gemini_live"
-                if ai and services.settings.gemini_live_model
+                if ai and services.settings.gemini_live_transcribe_model
                 else "ws_relay",
-                model=services.settings.gemini_live_model if ai else None,
+                model=services.settings.gemini_live_transcribe_model if ai else None,
             )
             await tx.insert(db.call_sessions, {"id": session.id, **store.values(session)})
             if not ai:
@@ -122,6 +145,8 @@ class Calls:
     async def notify(
         self, session: schema.CallSession, *, incoming: bool = False, role: str | None = None
     ) -> None:
+        if session.id in self.peers:
+            self.room_sessions[session.id] = session
         payload = read.public_payload(self.services, session)
         if session.status in ("ringing", "handoff_ringing", "active_human"):
             async with self.services.db.tx() as tx:

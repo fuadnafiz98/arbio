@@ -62,7 +62,7 @@ What is real and what is a stand-in:
 | Auth, permission, notification | Local stubs behind ports (plan section 25.6). HTTP clients for the real services exist and are selected by setting the `*_BASE_URL` variables. |
 | Booking, payments, locks | Mock adapters over the pack tables. Each change writes `reservation_changes`, `payouts` or `access_codes`. |
 | Tavily | Real API when `TAVILY_API_KEY` is set. Without it, the look-up returns nothing and says so. |
-| Browser voice | Set `GEMINI_API_KEY`, `GEMINI_LIVE_MODEL`, `GEMINI_TRANSCRIBE_MODEL`, and `GEMINI_TTS_MODEL` for live transcription, voice notes, and spoken replies. Typed turns and human audio relay work without a model. |
+| Browser voice | Set `GEMINI_API_KEY` to enable warm call transcription with `GEMINI_LIVE_TRANSCRIBE_MODEL` and streamed replies with `GEMINI_LIVE_TTS_MODEL`. `GEMINI_TRANSCRIBE_MODEL` and `GEMINI_TTS_MODEL` configure recorded audio and voice notes. Typed turns and human audio relay work without a model. |
 | Gradium | The voice socket (`/api/v1/voice/ws`) runs in text mode without `GRADIUM_API_KEY`. The realtime audio framing follows Gradium's guide and has not been tested against their service. |
 | Vendors | The world simulation in `app/replay/world.py` plays the vendors during a replay: it accepts offers, does the work and reports proof. |
 

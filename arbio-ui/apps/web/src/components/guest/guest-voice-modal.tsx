@@ -217,7 +217,7 @@ export function GuestVoiceModal({
         : live.guestSpeaking
           ? "Listening to you…"
           : live.interactionStatus === "IN_PROGRESS"
-            ? "Checking apartment records…"
+            ? "Checking your request…"
             : live.aiSpeaking
               ? "Arbio AI is speaking"
               : live.micMuted
@@ -412,8 +412,7 @@ export function GuestVoiceModal({
               )}
             </div>
 
-            {/* Fixed-height live caption card — zero layout shift */}
-            <div className="flex min-h-[76px] w-full items-center overflow-hidden rounded-xl bg-panel/70 px-4 py-2.5 text-left dark:inset-ring dark:inset-ring-white/5">
+            <div className="flex h-[100px] w-full items-center overflow-hidden rounded-xl bg-panel/70 px-4 py-2.5 text-left dark:inset-ring dark:inset-ring-white/5">
               {latestTurn ? (
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <p className="font-mono text-[0.6875rem] uppercase tracking-wide text-faint">

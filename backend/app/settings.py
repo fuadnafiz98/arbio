@@ -78,7 +78,8 @@ class Settings(BaseSettings):
     workers_live: int = Field(default=3, ge=1, le=32)
     workers_background: int = Field(default=1, ge=1, le=16)
 
-    gemini_live_model: str | None = "gemini-3.8-live"
+    gemini_live_transcribe_model: str | None = "gemini-3.5-transcribe-live"
+    gemini_live_tts_model: str | None = "gemini-3.8-flash-lite-tts"
     gemini_transcribe_model: str | None = "gemini-4-hydrogen"
     gemini_tts_model: str | None = "gemini-3.8-flash-lite-tts"
     gemini_tts_voice: str = "Kore"

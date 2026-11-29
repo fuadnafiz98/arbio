@@ -98,14 +98,11 @@ async def test_the_harness_runs_a_models_tool_calls_through_the_gate(app_client,
 def test_voice_socket_in_text_mode(engine_env, monkeypatch):
     from app.main import app
 
-    async def mute_synthesis(services, text):
-        return None
-
-    monkeypatch.setattr("app.voice.socket.synthesize", mute_synthesis)
     monkeypatch.setenv("RUN_BACKGROUND", "true")
     with TestClient(app) as tc:
         from app.replay.pack_loader import load_pack
 
+        monkeypatch.setattr(app.state.services.settings, "gemini_api_key", None)
         tc.portal.call(load_pack, app.state.services)
         created = tc.post(
             "/api/v1/voice/sessions",

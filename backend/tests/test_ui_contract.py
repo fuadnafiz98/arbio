@@ -212,10 +212,11 @@ def test_live_call_handoff_and_summary(engine_env, monkeypatch):
 
     monkeypatch.setenv("RUN_BACKGROUND", "true")
 
-    async def synthesize(services, text):
-        return b"\0\0" * 48
+    async def stream_speech(services, text):
+        yield b"\0\0" * 48
 
-    monkeypatch.setattr("app.voice.socket.synthesize", synthesize)
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.setattr("app.voice.socket.stream_speech", stream_speech)
     with TestClient(app) as client:
         loaded = client.post("/api/v1/sim/load", headers=SERVICE)
         assert loaded.status_code == 200, loaded.text

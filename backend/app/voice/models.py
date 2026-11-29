@@ -1,9 +1,11 @@
 """Gemini audio operations shared by voice notes and live calls."""
 
 import asyncio
+import base64
 import io
 import logging
 import wave
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from google import genai
@@ -145,7 +147,7 @@ async def synthesize(services: Services, text: str) -> bytes | None:
             services,
             settings.gemini_tts_model,
             "voice_synthesize",
-            f"Read the following text verbatim.\n\n{speakable(services, text)}",
+            speakable(services, text),
             deadline_seconds=15,
             config=types.GenerateContentConfig(
                 response_modalities=["AUDIO"],
@@ -178,6 +180,52 @@ async def synthesize(services: Services, text: str) -> bytes | None:
     except Exception as exc:
         log.warning("Gemini speech synthesis failed (%s)", type(exc).__name__)
     return None
+
+
+async def stream_speech(services: Services, text: str) -> AsyncIterator[bytes]:
+    settings = services.settings
+    model = settings.gemini_live_tts_model
+    if not model or not settings.gemini_api_key or not text:
+        return
+    try:
+        async with client(services) as api:
+            async with asyncio.timeout(15):
+                feed = await api.interactions.create(
+                    model=model,
+                    input=[
+                        {
+                            "type": "user_input",
+                            "content": [
+                                {
+                                    "type": "text",
+                                    "text": text,
+                                    "annotations": [
+                                        {
+                                            "type": "speech_metadata",
+                                            "style": "Warm and conversational, with a steady natural pace.",
+                                        }
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                    response_format={"type": "audio"},
+                    generation_config={"speech_config": [{"voice": settings.gemini_tts_voice}]},
+                    store=False,
+                    stream=True,
+                )
+            async with feed:
+                events = aiter(feed)
+                while True:
+                    async with asyncio.timeout(15):
+                        event = await anext(events, None)
+                    if event is None:
+                        return
+                    if event.event_type == "step.delta" and event.delta.type == "audio":
+                        if event.delta.data:
+                            yield base64.b64decode(event.delta.data)
+    except Exception as exc:
+        log.warning("Gemini call speech failed (%s)", type(exc).__name__)
 
 
 def as_wav(pcm: bytes, *, sample_rate: int = OUTPUT_SAMPLE_RATE) -> bytes:

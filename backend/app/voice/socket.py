@@ -7,8 +7,10 @@ import json
 import logging
 import sys
 from array import array
-from contextlib import suppress
+from collections.abc import Coroutine
+from contextlib import aclosing, suppress
 from dataclasses import dataclass, field
+from typing import Any
 
 from fastapi import WebSocket, WebSocketDisconnect
 
@@ -17,19 +19,21 @@ from app.api.guest import GuestMessageIn
 from app.api.ui import read
 from app.api.ui.conversations import stay_for, submit
 from app.api.ui.identity import guest_claims
+from app.api.ui.schema import CallSession, GuestMessageResponse
 from app.api.uploads import store_upload
 from app.db import models as db
 from app.events.envelope import Attachment
 from app.ingest.redact import HANDLE_RE
+from app.routing.split import flags_of
 from app.voice import store
 from app.voice.calls import Calls
-from app.voice.live_bridge import LIVE_FINISH_TIMEOUT, transcribe_live
+from app.voice.live_bridge import LIVE_FINISH_TIMEOUT, LiveTranscriber
 from app.voice.models import (
     INPUT_SAMPLE_RATE,
     OUTPUT_SAMPLE_RATE,
     is_spoken_text,
     speakable,
-    synthesize,
+    stream_speech,
     transcribe_call,
 )
 
@@ -37,21 +41,79 @@ log = logging.getLogger(__name__)
 MAX_VIDEO_BYTES = 512 * 1024
 INPUT_BYTES_PER_SECOND = INPUT_SAMPLE_RATE * 2
 VOICE_RMS_THRESHOLD = 0.006
+BARGE_IN_RMS_THRESHOLD = 0.012
+BARGE_IN_BYTES = int(INPUT_BYTES_PER_SECOND * 0.12)
 MIN_VOICE_BYTES = int(INPUT_BYTES_PER_SECOND * 0.15)
 PRE_ROLL_BYTES = INPUT_BYTES_PER_SECOND // 5
-SPEECH_PAUSE = 1.15
+SPEECH_PAUSE = 0.42
 MAX_TURN_BYTES = INPUT_BYTES_PER_SECOND * 30
 MAX_PENDING_TURNS = 3
 PLAYBACK_ECHO_TAIL = 0.25
+ACKNOWLEDGMENT_DELAY = 0.3
+PROGRESS_INTERVAL = 15
+
+ACKNOWLEDGMENT = {
+    "en": (
+        "Let me pull that up.",
+        "One moment, I’ll take a look.",
+        "Sure, let me find that for you.",
+    ),
+    "de": (
+        "Ich schaue kurz nach.",
+        "Einen Moment, ich sehe nach.",
+        "Ich suche das für Sie heraus.",
+    ),
+    "fr": ("Je regarde ça.", "Un instant, je vérifie.", "Je vais chercher ça pour vous."),
+    "es": ("Déjeme consultarlo.", "Un momento, voy a verlo.", "Voy a buscar esa información."),
+}
+WAIT_UPDATE = {
+    "en": (
+        "This is taking a little longer. I’m still here if you have another question.",
+        "I’m still looking into that for you. Thanks for waiting.",
+        "I don’t have an answer yet. I’ll keep looking.",
+    ),
+    "de": (
+        "Das dauert etwas länger. Wenn Sie noch eine Frage haben, bin ich da.",
+        "Ich bin noch dabei. Danke für Ihre Geduld.",
+        "Ich habe noch keine Antwort. Ich suche weiter.",
+    ),
+    "fr": (
+        "Ça prend un peu plus de temps. Je suis là si vous avez une autre question.",
+        "Je suis toujours en train de vérifier. Merci de patienter.",
+        "Je n’ai pas encore de réponse. Je continue à chercher.",
+    ),
+    "es": (
+        "Está tardando un poco más. Sigo aquí si tiene otra pregunta.",
+        "Todavía lo estoy consultando. Gracias por esperar.",
+        "Aún no tengo una respuesta. Seguiré buscando.",
+    ),
+}
+FOLLOW_UP = {
+    "en": ("Got it. I’ll come to that next.", "I can look into that too, right after this."),
+    "de": (
+        "Verstanden. Darum kümmere ich mich als Nächstes.",
+        "Das schaue ich mir gleich danach an.",
+    ),
+    "fr": ("D’accord. Je regarde ça ensuite.", "Je peux aussi vérifier ça, juste après."),
+    "es": ("Entendido. Lo miro enseguida.", "También puedo comprobarlo después de esto."),
+}
+NO_ANSWER = {
+    "en": "I couldn’t confirm that yet. You can check the written chat for an update.",
+    "de": "Ich konnte das noch nicht bestätigen. Im Chat können Sie nach einem Update sehen.",
+    "fr": "Je n’ai pas encore pu le confirmer. Vous pouvez consulter le chat pour la suite.",
+    "es": "Aún no he podido confirmarlo. Puede consultar el chat para ver si hay novedades.",
+}
 
 
-def has_voice_energy(pcm: bytes) -> bool:
+def localized[T](phrases: dict[str, T], language: str) -> T:
+    return phrases.get(language.lower().split("-", 1)[0], phrases["en"])
+
+
+def has_voice_energy(pcm: bytes, threshold: float = VOICE_RMS_THRESHOLD) -> bool:
     samples = array("h", pcm)
     if sys.byteorder != "little":
         samples.byteswap()
-    return sum(sample * sample for sample in samples) >= (
-        len(samples) * (32768 * VOICE_RMS_THRESHOLD) ** 2
-    )
+    return sum(sample * sample for sample in samples) >= (len(samples) * (32768 * threshold) ** 2)
 
 
 @dataclass
@@ -75,13 +137,25 @@ class Connection:
         self.sid = sid
         self.role = role
         self.speech: SpeechTurn | None = None
+        self.speech_finished = asyncio.Event()
+        self.speech_finished.set()
         self.speech_timeout: asyncio.TimerHandle | None = None
         self.pre_roll = b""
+        self.barge_in_bytes = 0
+        self.transcriber = LiveTranscriber(self.services) if role == "guest" else None
         self.speech_revision = 0
         self.pending_turns: set[asyncio.Task[None]] = set()
         self.speech_lock = asyncio.Lock()
         self.turn_lock = asyncio.Lock()
+        self.output_lock = asyncio.Lock()
+        self.output_task: asyncio.Task[None] | None = None
+        self.playback_revision = 0
         self.playback_until = 0.0
+        settings = self.services.settings
+        self.gemini_speech = bool(settings.gemini_api_key and settings.gemini_live_tts_model)
+        self.announcement_counts: dict[tuple[str, ...], int] = {}
+        self.handoff_task: asyncio.Task | None = None
+        self.urgent_turn = False
         self.evidence: Attachment | None = None
 
     async def run(self) -> None:
@@ -91,6 +165,7 @@ class Connection:
             await self.socket.close(code=4403)
             return
         await self.socket.accept()
+        greeting_task = None
         try:
             if role == "guest":
                 session = await calls.update(sid, allowed={"connecting"}, status="active_ai")
@@ -105,13 +180,19 @@ class Connection:
                 except ApiError:
                     await self.socket.close(code=4403)
                     return
+            calls.room_sessions[sid] = session
             await self.socket.send_json(
                 {
                     "type": "session_ready",
                     **read.public_payload(self.services, session),
                 }
             )
-            if session.status == "active_ai":
+            if role == "guest" and session.status == "active_ai":
+                if self.transcriber is not None:
+                    self.transcriber.warm()
+                if self.gemini_speech:
+                    for text in localized(ACKNOWLEDGMENT, session.language):
+                        calls.warm_prompt(text)
                 stay = await stay_for(self.services, session.reservation_resource_id)
                 first_name = (stay["guest_first_name"] or "").strip()
                 if session.language.lower().startswith("de"):
@@ -126,24 +207,32 @@ class Connection:
                         f"{salutation}, I'm the Arbio AI Concierge. "
                         "We save a transcript for documentation. How can I help?"
                     )
-                await self.say(greeting)
-            await self.socket.send_json({"type": "interaction_status", "status": "IDLE"})
+                greeting_task = asyncio.create_task(self.greet(greeting, session.language))
+            else:
+                await self.socket.send_json({"type": "interaction_status", "status": "IDLE"})
             await self.receive()
         except WebSocketDisconnect:
             pass
         finally:
             capture = self.finish_audio(discard=True)
             pending = [*self.pending_turns]
+            if greeting_task is not None:
+                pending.append(greeting_task)
             if capture is not None:
                 pending.append(capture)
+            if self.handoff_task is not None:
+                pending.append(self.handoff_task)
             for task in pending:
                 task.cancel()
             await asyncio.gather(*pending, return_exceptions=True)
+            if self.transcriber is not None:
+                await self.transcriber.close()
             peers = calls.peers.get(sid)
             if peers and peers.get(role) is self.socket:
                 del peers[role]
                 if not peers:
                     calls.peers.pop(sid, None)
+                    calls.room_sessions.pop(sid, None)
 
     async def receive(self) -> None:
         while True:
@@ -166,7 +255,10 @@ class Connection:
                 return
 
     async def audio(self, pcm: bytes) -> None:
-        session = await self.calls.get(self.sid)
+        session = self.calls.room_sessions.get(self.sid)
+        if session is None:
+            session = await self.calls.get(self.sid)
+            self.calls.room_sessions[self.sid] = session
         if session.status in store.TERMINAL:
             return
         if session.status == "active_human":
@@ -176,7 +268,21 @@ class Connection:
                 role="operator" if self.role == "guest" else "guest",
             )
         loop = asyncio.get_running_loop()
-        if loop.time() < self.playback_until or len(self.pending_turns) >= MAX_PENDING_TURNS:
+        if self.speech is None and loop.time() < self.playback_until:
+            self.pre_roll = (self.pre_roll + pcm)[-PRE_ROLL_BYTES:]
+            self.barge_in_bytes = (
+                self.barge_in_bytes + len(pcm)
+                if has_voice_energy(pcm, BARGE_IN_RMS_THRESHOLD)
+                else 0
+            )
+            if self.barge_in_bytes >= BARGE_IN_BYTES:
+                await self.interrupt()
+                self.barge_in_bytes = 0
+                # The pre-roll already includes this frame and the caller's first words.
+                pcm, self.pre_roll = self.pre_roll, b""
+            else:
+                return
+        if self.speech is None and len(self.pending_turns) > MAX_PENDING_TURNS:
             return
         voiced = has_voice_energy(pcm)
         if self.speech is None:
@@ -184,6 +290,8 @@ class Connection:
                 self.pre_roll = (self.pre_roll + pcm)[-PRE_ROLL_BYTES:]
                 return
             self.speech = SpeechTurn()
+            self.barge_in_bytes = 0
+            self.speech_finished.clear()
             if self.pre_roll:
                 self.speech.append(self.pre_roll)
                 self.pre_roll = b""
@@ -191,8 +299,8 @@ class Connection:
         speech.append(pcm)
         if voiced:
             speech.voiced_bytes += len(pcm)
-            if speech.live is None and speech.voiced_bytes >= MIN_VOICE_BYTES:
-                speech.live = asyncio.create_task(transcribe_live(self.services, speech.frames))
+            if speech.live is None and speech.voiced_bytes >= MIN_VOICE_BYTES and self.transcriber:
+                speech.live = asyncio.create_task(self.transcriber.transcribe(speech.frames))
             if self.speech_timeout is not None:
                 self.speech_timeout.cancel()
             self.speech_timeout = loop.call_later(SPEECH_PAUSE, self.finish_audio)
@@ -204,62 +312,76 @@ class Connection:
             self.speech_timeout.cancel()
             self.speech_timeout = None
         speech, self.speech = self.speech, None
+        self.speech_finished.set()
         self.pre_roll = b""
-        if speech is None or speech.live is None:
+        if speech is None or speech.voiced_bytes < MIN_VOICE_BYTES:
             return None
-        if discard:
-            speech.live.cancel()
-            return speech.live
         speech.frames.put_nowait(None)
-        task = asyncio.create_task(self.process_audio(speech, speech.live, self.speech_revision))
-        self.pending_turns.add(task)
-        task.add_done_callback(self.audio_processed)
+        if discard:
+            if speech.live:
+                speech.live.cancel()
+            return speech.live
+        self.start_input(self.process_audio(speech, speech.live, self.speech_revision))
         return None
 
-    def audio_processed(self, task: asyncio.Task[None]) -> None:
+    def start_input(self, turn: Coroutine[Any, Any, None]) -> None:
+        task = asyncio.create_task(turn)
+        self.pending_turns.add(task)
+        task.add_done_callback(self.input_processed)
+
+    def input_processed(self, task: asyncio.Task[None]) -> None:
         self.pending_turns.discard(task)
         if not task.cancelled() and (exc := task.exception()) is not None:
-            log.error("Call audio turn failed (%s)", type(exc).__name__)
+            log.error("Call input turn failed (%s)", type(exc).__name__)
 
     async def process_audio(
-        self, speech: SpeechTurn, live: asyncio.Task[str], revision: int
+        self, speech: SpeechTurn, live: asyncio.Task[str] | None, revision: int
     ) -> None:
         try:
             async with self.speech_lock:
                 if revision != self.speech_revision:
                     return
-                done, _ = await asyncio.wait({live}, timeout=LIVE_FINISH_TIMEOUT)
-                if done:
-                    text = live.result()
-                else:
-                    log.info("Gemini Live did not finish the input transcript in time")
-                    live.cancel()
-                    text = ""
+                text = ""
+                if live is not None:
+                    done, _ = await asyncio.wait({live}, timeout=LIVE_FINISH_TIMEOUT)
+                    if done:
+                        text = live.result()
+                    else:
+                        log.info("Gemini Live did not finish the input transcript in time")
+                        live.cancel()
                 if not is_spoken_text(text):
                     text = await transcribe_call(self.services, bytes(speech.pcm))
-            async with self.turn_lock:
-                if revision != self.speech_revision:
-                    return
-                if text:
-                    await self.handle_turn(text)
-                else:
-                    await self.ask_to_repeat()
+            if revision != self.speech_revision:
+                return
+            if text:
+                await self.handle_turn(text)
+            else:
+                await self.ask_to_repeat()
         finally:
-            live.cancel()
-            await asyncio.gather(live, return_exceptions=True)
+            if live is not None:
+                live.cancel()
+                await asyncio.gather(live, return_exceptions=True)
 
     async def control(self, data: dict) -> bool:
         kind = data.get("type")
         if kind == "audio_stream_end":
             self.finish_audio()
         elif kind == "text_input" and isinstance(data.get("text"), str):
-            if data["text"].strip():
+            text = data["text"].strip()[:4000]
+            if (
+                text
+                and len(self.pending_turns) >= MAX_PENDING_TURNS
+                and (self.urgent_turn or "danger" not in flags_of(text))
+            ):
+                await self.report_overload()
+            elif text:
                 self.speech_revision += 1
                 self.finish_audio(discard=True)
-                async with self.turn_lock:
-                    await self.handle_turn(data["text"])
+                self.start_input(self.handle_turn(text))
         elif kind == "request_handoff":
-            await self.calls.handoff(self.sid)
+            if self.handoff_task is None or self.handoff_task.done():
+                self.handoff_task = asyncio.create_task(self.calls.handoff(self.sid))
+                self.handoff_task.add_done_callback(self.input_processed)
         elif kind == "camera_toggle" and isinstance(data.get("enabled"), bool):
             await self.calls.update(
                 self.sid,
@@ -284,31 +406,126 @@ class Connection:
     async def status(self, value: str) -> None:
         await self.calls.broadcast(self.sid, {"type": "interaction_status", "status": value})
 
+    async def greet(self, text: str, language: str) -> None:
+        await self.say(text, fallback_language=language)
+        if not self.turn_lock.locked() and await self.can_speak(False):
+            await self.status("IDLE")
+
     async def say(
-        self, text: str, *, fallback_language: str | None = None, emergency: bool = False
+        self,
+        text: str,
+        *,
+        fallback_language: str | None = None,
+        emergency: bool = False,
+        progress: bool = False,
     ) -> None:
         safe = speakable(self.services, text)
-        await self.calls.transcript(self.sid, "ai", safe)
-        pcm = await synthesize(self.services, safe)
-        status = (await self.calls.get(self.sid)).status
-        if status in store.TERMINAL or (status != "active_ai" and not emergency):
-            return
-        if pcm:
-            self.playback_until = (
-                asyncio.get_running_loop().time()
-                + len(pcm) / (OUTPUT_SAMPLE_RATE * 2)
-                + PLAYBACK_ECHO_TAIL
-            )
-            for start in range(0, len(pcm), 9600):
+        revision = self.playback_revision
+        async with self.output_lock:
+            if revision != self.playback_revision or not await self.can_speak(emergency):
+                return
+            if progress:
                 await self.calls.broadcast(
-                    self.sid, b"\x02" + pcm[start : start + 9600], role="guest"
+                    self.sid,
+                    {"type": "transcript", "speaker": "ai", "text": safe, "isFinal": True},
+                    role="guest",
                 )
-        elif fallback_language:
+            else:
+                await self.calls.transcript(self.sid, "ai", safe)
+            if revision != self.playback_revision:
+                return
+            self.output_task = asyncio.create_task(
+                self.speak_audio(safe, fallback_language, progress=progress, emergency=emergency)
+            )
+            try:
+                await self.output_task
+            except asyncio.CancelledError:
+                if asyncio.current_task().cancelling():
+                    raise
+            finally:
+                self.output_task = None
+
+    async def can_speak(self, emergency: bool) -> bool:
+        status = (await self.calls.get(self.sid)).status
+        return status == "active_ai" or (emergency and status not in store.TERMINAL)
+
+    async def interrupt(self) -> None:
+        self.playback_revision += 1
+        self.playback_until = 0.0
+        if self.output_task is not None:
+            self.output_task.cancel()
+        await self.calls.broadcast(self.sid, {"type": "interrupt"}, role="guest")
+
+    async def speak_audio(
+        self, text: str, fallback_language: str | None, *, progress: bool, emergency: bool
+    ) -> None:
+        if not emergency:
+            await self.speech_finished.wait()
+        cached = self.calls.prompt_audio.get(text) if progress else None
+        if cached:
+            if await self.can_speak(emergency):
+                await self.play_pcm(cached)
+            return
+        played = False
+        async with aclosing(stream_speech(self.services, text)) as chunks:
+            async for pcm in chunks:
+                if not played:
+                    if not emergency:
+                        await self.speech_finished.wait()
+                    if not await self.can_speak(emergency):
+                        return
+                await self.play_pcm(pcm)
+                played = True
+        if played or not fallback_language or not await self.can_speak(emergency):
+            return
+        if not self.gemini_speech:
+            self.playback_until = asyncio.get_running_loop().time() + min(
+                12, len(text.split()) / 2 + 1
+            )
             await self.calls.broadcast(
                 self.sid,
-                {"type": "speech_fallback", "text": safe, "language": fallback_language},
+                {"type": "speech_fallback", "text": text, "language": fallback_language},
                 role="guest",
             )
+        elif not progress:
+            await self.socket.send_json(
+                {
+                    "type": "tool_activity",
+                    "tool": "speech",
+                    "status": "error",
+                    "summary": "Audio is temporarily unavailable. The reply is on screen.",
+                }
+            )
+
+    async def play_pcm(self, pcm: bytes) -> None:
+        loop = asyncio.get_running_loop()
+        for start in range(0, len(pcm), 9600):
+            chunk = pcm[start : start + 9600]
+            # Keep browser buffering bounded so a caller can stop queued audio promptly.
+            await asyncio.sleep(max(0, self.playback_until - loop.time() - 0.9))
+            self.playback_until = (
+                max(loop.time(), self.playback_until - PLAYBACK_ECHO_TAIL)
+                + len(chunk) / (OUTPUT_SAMPLE_RATE * 2)
+                + PLAYBACK_ECHO_TAIL
+            )
+            await self.calls.broadcast(self.sid, b"\x02" + chunk, role="guest")
+
+    async def announce(self, phrases: dict[str, tuple[str, ...]], language: str) -> None:
+        options = localized(phrases, language)
+        index = self.announcement_counts.get(options, 0)
+        self.announcement_counts[options] = (index + 1) % len(options)
+        await self.say(options[index], fallback_language=language, progress=True)
+
+    async def acknowledge(self, language: str) -> None:
+        await asyncio.sleep(ACKNOWLEDGMENT_DELAY)
+        await self.announce(ACKNOWLEDGMENT, language)
+
+    async def report_progress(self, language: str) -> None:
+        while True:
+            await asyncio.sleep(PROGRESS_INTERVAL)
+            if not await self.can_speak(False):
+                return
+            await self.announce(WAIT_UPDATE, language)
 
     async def ask_to_repeat(self) -> None:
         session = await self.calls.get(self.sid)
@@ -329,6 +546,16 @@ class Connection:
         )
         await self.say(message, fallback_language=session.language)
 
+    async def report_overload(self) -> None:
+        await self.socket.send_json(
+            {
+                "type": "tool_activity",
+                "tool": "call",
+                "status": "busy",
+                "summary": "Please let me finish a request before sending another.",
+            }
+        )
+
     async def handle_turn(self, text: str) -> None:
         text = text.strip()[:4000]
         if not text:
@@ -337,13 +564,92 @@ class Connection:
         if session.status in store.TERMINAL:
             return
         speaker = "guest" if self.role == "guest" else "human_staff"
+        urgent = speaker == "guest" and "danger" in flags_of(text)
+        if len(self.pending_turns) > MAX_PENDING_TURNS and (not urgent or self.urgent_turn):
+            await self.report_overload()
+            return
         await self.calls.transcript(self.sid, speaker, text)
         if speaker != "guest":
             return
+        evidence, self.evidence = self.evidence, None
+        if urgent and not self.urgent_turn:
+            self.urgent_turn = True
+            try:
+                await self.interrupt()
+                result = await self.check_request(text, evidence, session, announce=False)
+                if result is not None:
+                    await self.deliver_result(result, session)
+            finally:
+                self.urgent_turn = False
+            return
+        follow_up = None
+        if session.status == "active_ai" and self.turn_lock.locked():
+            follow_up = asyncio.create_task(self.announce(FOLLOW_UP, session.language))
+        try:
+            async with self.turn_lock:
+                session = await self.calls.get(self.sid)
+                if session.status in store.TERMINAL:
+                    return
+                result = await self.resolve_turn(text, evidence, session)
+            if result is not None:
+                await self.deliver_result(result, session)
+        finally:
+            if follow_up is not None:
+                follow_up.cancel()
+                await asyncio.gather(follow_up, return_exceptions=True)
+
+    async def resolve_turn(
+        self, text: str, evidence: Attachment | None, session: CallSession
+    ) -> GuestMessageResponse | None:
         await self.status("IN_PROGRESS")
         try:
+            return await self.check_request(text, evidence, session)
+        finally:
+            await self.status("IDLE")
+
+    async def deliver_result(self, result: GuestMessageResponse, session: CallSession) -> None:
+        if result.emergency_reply:
+            if (await self.calls.get(self.sid)).status in store.TERMINAL:
+                return
+            await self.say(
+                result.emergency_reply.body,
+                fallback_language=result.emergency_reply.language,
+                emergency=True,
+            )
+            await self.calls.handoff(self.sid, emergency=True)
+            return
+        if self.urgent_turn or (await self.calls.get(self.sid)).status != "active_ai":
+            return
+        if result.ai_reply:
+            if HANDLE_RE.search(result.ai_reply.body):
+                await self.calls.broadcast(
+                    self.sid,
+                    {
+                        "type": "chat_dispatched",
+                        "messageId": result.ai_reply.id,
+                        "note": "Check your written conversation for secure access instructions.",
+                    },
+                    role="guest",
+                )
+            await self.say(result.ai_reply.body, fallback_language=session.language)
+        elif not result.escalated_to_human:
+            await self.say(
+                localized(NO_ANSWER, session.language), fallback_language=session.language
+            )
+        if result.escalated_to_human:
+            await self.calls.handoff(self.sid)
+
+    async def check_request(
+        self, text: str, evidence: Attachment | None, session: CallSession, *, announce: bool = True
+    ) -> GuestMessageResponse | None:
+        notices = []
+        if announce and session.status == "active_ai":
+            notices = [
+                asyncio.create_task(self.acknowledge(session.language)),
+                asyncio.create_task(self.report_progress(session.language)),
+            ]
+        try:
             stay = await stay_for(self.services, session.reservation_resource_id)
-            evidence, self.evidence = self.evidence, None
             result = await submit(
                 self.services,
                 stay,
@@ -352,34 +658,15 @@ class Connection:
                 if session.camera_enabled
                 else "audio_call_transcript",
             )
-            if result.emergency_reply:
-                if (await self.calls.get(self.sid)).status in store.TERMINAL:
-                    return
-                await self.say(
-                    result.emergency_reply.body,
-                    fallback_language=result.emergency_reply.language,
-                    emergency=True,
-                )
-                await self.calls.handoff(self.sid, emergency=True)
-                return
-            if (await self.calls.get(self.sid)).status != "active_ai":
-                return
-            if result.ai_reply:
-                if HANDLE_RE.search(result.ai_reply.body):
-                    await self.calls.broadcast(
-                        self.sid,
-                        {
-                            "type": "chat_dispatched",
-                            "messageId": result.ai_reply.id,
-                            "note": "Check your written conversation for secure access instructions.",
-                        },
-                        role="guest",
-                    )
-                await self.say(result.ai_reply.body)
-            if result.escalated_to_human:
-                await self.calls.handoff(self.sid)
+            return result
+        except Exception as exc:
+            log.error("Call request could not complete (%s)", type(exc).__name__)
         finally:
-            await self.status("IDLE")
+            for notice in notices:
+                notice.cancel()
+            await asyncio.gather(*notices, return_exceptions=True)
+        await self.say(localized(NO_ANSWER, session.language), fallback_language=session.language)
+        return None
 
     async def video(self, data: dict) -> None:
         session = await self.calls.get(self.sid)
@@ -419,4 +706,3 @@ class Connection:
         self.calls.publish(
             "call.keyframe", self.sid, {"sessionId": self.sid, "url": url, "at": event.created_at}
         )
-        await self.status("IDLE")

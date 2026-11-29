@@ -25,6 +25,7 @@ from app.services import Services
 router = APIRouter()
 Svc = Annotated[Services, Depends(get_services)]
 TURN_TIMEOUT = 25
+VOICE_TURN_TIMEOUT = 60
 TURN_RESULT_EVENTS = ("case.emergency_alert", "turn.completed")
 
 
@@ -59,7 +60,7 @@ async def stay_for(services: Services, reservation_id: str) -> Row:
     return stay
 
 
-async def _wait_for_turn(services: Services, event_id: int) -> list[int]:
+async def _wait_for_turn(services: Services, event_id: int, *, wait_seconds: float) -> list[int]:
     queue = services.bus.subscribe()
     try:
         async with services.db.tx() as tx:
@@ -72,7 +73,7 @@ async def _wait_for_turn(services: Services, event_id: int) -> list[int]:
                 if event_id in item.body["event_ids"]:
                     return item.body["event_ids"]
             return [event_id]
-        async with asyncio.timeout(TURN_TIMEOUT):
+        async with asyncio.timeout(wait_seconds):
             while True:
                 item = await queue.get()
                 if item.type in TURN_RESULT_EVENTS and event_id in item.body["event_ids"]:
@@ -98,7 +99,16 @@ async def submit(
         modality=modality,
     )
     acknowledgment_id = accepted["acknowledgment_id"]
-    event_ids = [] if acknowledgment_id else await _wait_for_turn(services, accepted["event_id"])
+    live_call = modality in {"audio_call_transcript", "video_call_transcript"}
+    event_ids = (
+        await _wait_for_turn(
+            services,
+            accepted["event_id"],
+            wait_seconds=VOICE_TURN_TIMEOUT if live_call else TURN_TIMEOUT,
+        )
+        if live_call or not acknowledgment_id
+        else []
+    )
     async with services.db.tx() as tx:
         incoming = await tx.get(db.messages, accepted["message_id"])
         conv = await tx.get(db.conversations, incoming["conversation_id"])
@@ -112,11 +122,9 @@ async def submit(
                 db.messages.c.idem_key.startswith("emergency:"),
             ).order_by(db.messages.c.id)
         )
-        outgoing = (
-            await tx.get(db.messages, acknowledgment_id)
-            if acknowledgment_id
-            else emergency
-            or await tx.first(
+        outgoing = emergency
+        if outgoing is None and event_ids:
+            outgoing = await tx.first(
                 tx.select(
                     db.messages,
                     db.messages.c.conversation_id == conv["id"],
@@ -125,7 +133,8 @@ async def submit(
                     db.messages.c.reply_draft_id.isnot(None),
                 ).order_by(db.messages.c.id)
             )
-        )
+        if outgoing is None and acknowledgment_id:
+            outgoing = await tx.get(db.messages, acknowledgment_id)
         return schema.GuestMessageResponse(
             guest_message=mappers.message(incoming, conv),
             ai_reply=mappers.message(outgoing, conv)

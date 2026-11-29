@@ -112,7 +112,6 @@ export function useLiveCall({
   const activeSourcesRef = React.useRef<Set<AudioBufferSourceNode>>(new Set())
   const speakingTimerRef = React.useRef<number | null>(null)
   const fallbackSpeechRef = React.useRef<SpeechSynthesisUtterance | null>(null)
-  const fallbackMuteUntilRef = React.useRef(0)
   const videoElRef = React.useRef<HTMLVideoElement | null>(null)
   const onCallEndedRef = React.useRef(onCallEnded)
 
@@ -122,8 +121,9 @@ export function useLiveCall({
 
   const recordAudioTrackChunk = React.useCallback(
     (tag: number, sampleRate: number, bytes: Uint8Array) => {
-      if (typeof window === "undefined") return
+      if (!import.meta.env.DEV) return
       const w = window as unknown as {
+        __arbioCaptureLiveAudio?: boolean
         __arbioLiveAudioTrack?: {
           tMs: number
           tag: number
@@ -131,6 +131,7 @@ export function useLiveCall({
           bytes: number[]
         }[]
       }
+      if (!w.__arbioCaptureLiveAudio) return
       if (!w.__arbioLiveAudioTrack) w.__arbioLiveAudioTrack = []
       if (w.__arbioLiveAudioTrack.length < 3000) {
         w.__arbioLiveAudioTrack.push({
@@ -148,7 +149,6 @@ export function useLiveCall({
     if (fallbackSpeechRef.current) {
       fallbackSpeechRef.current = null
       window.speechSynthesis.cancel()
-      fallbackMuteUntilRef.current = performance.now() + 250
     }
     if (speakingTimerRef.current) window.clearTimeout(speakingTimerRef.current)
     for (const src of activeSourcesRef.current) {
@@ -187,19 +187,12 @@ export function useLiveCall({
       sumSq += f * f
     }
     const rms = Math.sqrt(sumSq / Math.max(1, pcm16.length))
-    setOutputVolume(Math.min(1, rms * 3.5))
-    setAiSpeaking(true)
-
-    if (speakingTimerRef.current) window.clearTimeout(speakingTimerRef.current)
-    speakingTimerRef.current = window.setTimeout(() => {
-      setAiSpeaking(false)
-      setOutputVolume(0)
-    }, 550)
 
     // Store time-stamped captured audio chunks on window for E2E video+audio muxing
     recordAudioTrackChunk(tag, sampleRate, copy)
 
     try {
+      if (fallbackSpeechRef.current) flushPlaybackQueue()
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
@@ -223,10 +216,19 @@ export function useLiveCall({
       source.onended = () => {
         activeSourcesRef.current.delete(source)
       }
+
+      setOutputVolume(Math.min(1, rms * 3.5))
+      setAiSpeaking(true)
+      if (speakingTimerRef.current) window.clearTimeout(speakingTimerRef.current)
+      const playbackMs = Math.ceil((nextPlayTimeRef.current - ctx.currentTime) * 1000)
+      speakingTimerRef.current = window.setTimeout(() => {
+        setAiSpeaking(false)
+        setOutputVolume(0)
+      }, playbackMs)
     } catch {
       // Ignore browser autoplay restrictions in headless mode
     }
-  }, [recordAudioTrackChunk])
+  }, [flushPlaybackQueue, recordAudioTrackChunk])
 
   const speakFallback = React.useCallback((text: string, language: string) => {
     if (!window.speechSynthesis || !text.trim()) return
@@ -234,13 +236,11 @@ export function useLiveCall({
     const utterance = new SpeechSynthesisUtterance(text)
     utterance.lang = language
     fallbackSpeechRef.current = utterance
-    fallbackMuteUntilRef.current = performance.now() + 15000
     setAiSpeaking(true)
     const stop = () => {
       if (fallbackSpeechRef.current !== utterance) return
       fallbackSpeechRef.current = null
       if (speakingTimerRef.current) window.clearTimeout(speakingTimerRef.current)
-      fallbackMuteUntilRef.current = performance.now() + 250
       setAiSpeaking(false)
     }
     utterance.onend = stop
@@ -440,13 +440,14 @@ export function useLiveCall({
           await captureCtx.resume()
         }
         const source = captureCtx.createMediaStreamSource(stream)
-        // 4096 samples at 48kHz ~= 85ms chunks
-        processor = captureCtx.createScriptProcessor(4096, 1, 1)
+        // 2048 samples at 48 kHz give the interruption detector a frame every 43 ms.
+        processor = captureCtx.createScriptProcessor(2048, 1, 1)
         const sampleRate = captureCtx.sampleRate
         processor.onaudioprocess = (ev) => {
-          if (mutedRef.current || performance.now() < fallbackMuteUntilRef.current) return
+          if (mutedRef.current) return
           const ws = wsRef.current
           if (!ws || ws.readyState !== WebSocket.OPEN) return
+          if (ws.bufferedAmount > 16_000) return
           const channel = ev.inputBuffer.getChannelData(0)
           const pcm16 = downsampleTo16kPcm(channel, sampleRate)
           ws.send(buildTaggedFrame(0x01, pcm16))
