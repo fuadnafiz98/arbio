@@ -8,6 +8,7 @@ from app.api.ui import schema
 from app.db.session import Row
 from app.feedback.reply import flaggable
 from app.planning.demand import work_notes
+from app.routing.leak import LEAK_ASSESSMENT
 from app.tickets.decisions import repair_authorized
 from app.timeutil import DEFAULT_ZONE as BERLIN
 
@@ -283,6 +284,7 @@ def job(row: Row, updates: Iterable[Row] = ()) -> schema.FieldJob:
         raw_status=row["status"],
         proof_type=row["proof_type"],
         quote_required=bool(brief.get("quote_required")),
+        assessment_only=row["kind"] == LEAK_ASSESSMENT and not repair_authorized(row),
         approved_quote_decision_id=quote.get("decision_ticket_id")
         if quote.get("status") == "approved" and repair_authorized(row)
         else None,

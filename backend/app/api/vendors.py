@@ -70,6 +70,9 @@ class WorkerIn(BaseModel):
     languages: list[str] = []
     weekdays: list[Annotated[int, Field(ge=1, le=7)]] | None = None
     status: Literal["active", "inactive"] = "active"
+    skills: list[str] = []
+    base_lat: float | None = Field(default=None, ge=-90, le=90)
+    base_lon: float | None = Field(default=None, ge=-180, le=180)
 
 
 class VendorIn(BaseModel):

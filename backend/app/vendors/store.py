@@ -199,6 +199,9 @@ def _workers_out(workers: list[Row], hours: list[Row]) -> list[dict]:
                 "name": w["name"],
                 "languages": list(w["languages"] or []),
                 "status": w["status"],
+                "skills": list(w["skills"]),
+                "base_lat": w["base_lat"],
+                "base_lon": w["base_lon"],
                 "weekdays": sorted({h["weekday"] for h in mine if h["valid_on"] is None}),
                 "dated_days": [
                     {
@@ -435,6 +438,7 @@ async def _upsert_workers(tx: Tx, vendor_id: int, workers: list[dict]) -> None:
             "languages": w.get("languages") or [],
             "status": w.get("status") or "active",
         }
+        values.update({key: w[key] for key in ("skills", "base_lat", "base_lon") if key in w})
         if w.get("id") in existing:
             row = await tx.set(vendor_workers, w["id"], **values)
         else:

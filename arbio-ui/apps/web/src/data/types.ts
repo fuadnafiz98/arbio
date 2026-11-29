@@ -256,6 +256,7 @@ export interface FieldJob {
   offerGeneration?: number | null
   proofType?: string | null
   quoteRequired?: boolean
+  assessmentOnly?: boolean
   approvedQuoteDecisionId?: number | null
   costEstimateEur?: number | null
   budgetCeilingEur?: number | null

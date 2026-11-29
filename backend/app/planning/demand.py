@@ -16,6 +16,7 @@ from app.db.models import (
 )
 from app.db.session import Row, Tx
 from app.gate.hard_rules import BUILDING_SYSTEMS
+from app.routing.leak import ASSESSMENT_DURATION, LEAK_ASSESSMENT
 from app.tickets import decisions, service
 from app.timeutil import combine_local, tz_name_for_city
 
@@ -55,6 +56,8 @@ def settings(job: Row) -> dict:
 
 
 def duration(job: Row, unit: Row | None = None) -> int:
+    if job["kind"] == LEAK_ASSESSMENT and not decisions.repair_authorized(job):
+        return int(ASSESSMENT_DURATION.total_seconds() / 60)
     minutes = settings(job).get("duration_minutes")
     if type(minutes) is int and 5 <= minutes <= 480:
         return minutes
@@ -361,7 +364,11 @@ async def _unit_work(
             and previous_work["arrival_reservation_id"] == upcoming[0]["resource_id"]
         ):
             repairs.append(job)
-        if job["status"] in TERMINAL or job["kind"] in {"turnover_clean", "prearrival_check"}:
+        if job["status"] in TERMINAL or job["kind"] in {
+            "turnover_clean",
+            "prearrival_check",
+            LEAK_ASSESSMENT,
+        }:
             continue
         if job["kind"] == "quote_request" and (
             (linked_departure is None and not settings(job).get("required_before_arrival"))

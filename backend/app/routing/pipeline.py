@@ -39,6 +39,7 @@ from app.messages.store import add_inbound, conversation_for, publish_delivery_u
 from app.operating_lessons.identity import CLASSIFICATION_REQUIRED, may_need_classification
 from app.operating_lessons.routing import LOCK_WORK, open_handover, property_work_keys
 from app.playbooks import store as playbook_store
+from app.routing.leak import ACTIVE_LEAK, active_leak_excerpt, dispatch_assessment
 from app.routing.places import PlaceIndex
 from app.routing.safety import apply_guest_safety
 from app.routing.split import NeedDraft, is_followup, read_message
@@ -360,6 +361,8 @@ def priority_for(flags: list[str], drafts: list[NeedDraft], phase: str) -> str:
         return "critical"
     if any(d.situation_type == "cannot_get_in" for d in drafts):
         return "critical"
+    if phase == "during_stay" and any(d.thing == ACTIVE_LEAK for d in drafts):
+        return "urgent"
     return phase
 
 
@@ -515,6 +518,16 @@ async def _route_guest_message(tx: Tx, services: Any, batch: list[Row], routed: 
         for need in attached:
             if need["assignment_identity"]:
                 await open_handover(tx, services, case, need)
+            if (
+                need["status"] == "open"
+                and need["hypothesis"] == ACTIVE_LEAK
+                and rid
+                and ev["sender_type"] == "guest"
+                and active_leak_excerpt(text)
+                and observations.get("guest.says_fixed") is not True
+                and observations.get("guest.asks_for_person") is not True
+            ):
+                await dispatch_assessment(tx, services, case, need, ev)
     if "danger" not in flags:
         # Step 5: Rank the case and its linked tickets and faults.
         from app.ranking.score import rank_linked

@@ -19,14 +19,23 @@ export const CURATED_TECHNICIANS: readonly CuratedWorker[] = [
   {
     id: "lukas",
     role: "technician",
-    personaSub: "worker:5",
+    personaSub: "worker:6",
     name: "Lukas Wendt",
     subtitle: "Arbio Field Ops · Berlin",
     city: "Berlin",
     avatarUrl: "/avatars/tech-lukas.webp",
     initials: "LW",
     href: "/technician/lukas",
-    aliases: ["sophie"],
+  },
+  {
+    id: "sophie",
+    role: "technician",
+    personaSub: "worker:5",
+    name: "Sophie Wendt",
+    subtitle: "Arbio Field Ops · Berlin",
+    city: "Berlin",
+    initials: "SW",
+    href: "/technician/sophie",
   },
   {
     id: "kowalczyk",
@@ -42,7 +51,7 @@ export const CURATED_TECHNICIANS: readonly CuratedWorker[] = [
   {
     id: "stefan",
     role: "technician",
-    personaSub: "worker:6",
+    personaSub: "worker:7",
     name: "Stefan Huber",
     subtitle: "Arbio Field Ops · Vienna",
     city: "Vienna",
@@ -134,12 +143,11 @@ export function resolveWorkerContext(
 
   if (byCurated) {
     const persona =
-      vendorPersonas.find((p) => p.claims.sub === byCurated.personaSub) ??
       vendorPersonas.find((p) =>
         `${p.label} ${p.claims.name ?? ""}`
           .toLowerCase()
           .includes(byCurated.name.toLowerCase())
-      )
+      ) ?? vendorPersonas.find((p) => p.claims.sub === byCurated.personaSub)
     return { worker: byCurated, persona, curatedOptions }
   }
 

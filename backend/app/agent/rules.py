@@ -40,6 +40,7 @@ from app.playbooks import store as playbook_store
 from app.playbooks.schema import Proof
 from app.replies.brief import Brief, Point
 from app.routing.devices import record_proof
+from app.routing.leak import ACTIVE_LEAK, LEAK_ASSESSMENT, active_leak_excerpt
 from app.routing.split import extract_observations, is_followup
 from app.tickets import service as ticket_service
 from app.tickets.proof import jobs_for_need, repair_work_proven
@@ -76,7 +77,9 @@ async def _guest_confirms(tx: Tx, case: Row, text: str) -> bool:
 
 async def _expire_offers(tx: Tx, ctx: ToolCtx) -> int:
     """An offer not accepted by its answer_by time goes back for the next vendor."""
+    from app.planning.service import lock_calendar
 
+    await lock_calendar(tx)
     where = [tickets.c.status == "offered", tickets.c.answer_by <= ctx.now()]
     if ctx.case:
         where.append(tickets.c.case_id == ctx.case["id"])
@@ -104,6 +107,7 @@ async def _expire_offers(tx: Tx, ctx: ToolCtx) -> int:
             owner_type="team",
             owner_ref=team,
             excluded_vendor_ids=excluded,
+            **({"worker_id": None, "planned_at": None} if t["kind"] == LEAK_ASSESSMENT else {}),
         )
         await ticket_service.add_update(
             tx,
@@ -130,6 +134,8 @@ async def _reoffer_declined_ticket(tx: Tx, ctx: ToolCtx, ticket_id: int) -> bool
     from app.vendors import store as vendor_store
 
     t = await tx.get(tickets, ticket_id)
+    if t and t["kind"] == LEAK_ASSESSMENT:
+        return True  # Keep the exception with Property Management after the no-cost offer ends.
     if (
         t is None
         or t["type"] != "job"
@@ -365,6 +371,8 @@ async def apply_without_model(
                 return all((e["refs"] or {}).get("solved") for e in batch)
             if kinds <= {"guest_message", "voice_turn"}:
                 confirmed = await _guest_confirms(tx, ctx.case, text)
+                if not confirmed and await _tell_guest_leak_assessment(tx, ctx, batch, text):
+                    return True
                 open_needs = await tx.count(
                     needs, needs.c.case_id == ctx.case["id"], needs.c.status == "open"
                 )
@@ -439,6 +447,59 @@ async def apply_without_model(
                     return False
                 return f["family"] != "internet" or not (kinds & {"finding"})
     return False
+
+
+async def _tell_guest_leak_assessment(tx: Tx, ctx: ToolCtx, batch: list[Row], text: str) -> bool:
+    from app.tools.guest import send_brief
+
+    if (
+        ctx.mode != "agent"
+        or not ctx.need
+        or ctx.need["hypothesis"] != ACTIVE_LEAK
+        or not active_leak_excerpt(text)
+        or {"danger", "health", "person_leads"} & set(ctx.case["flags"] or [])
+    ):
+        return False
+    other_need = await tx.count(
+        needs,
+        needs.c.case_id == ctx.case_id,
+        needs.c.status == "open",
+        needs.c.id != ctx.need["id"],
+        needs.c.source_event_id.in_([event["id"] for event in batch]),
+    )
+    if other_need:
+        return False
+    job = next(
+        (
+            job
+            for job in await jobs_for_need(tx, ctx.need)
+            if job["kind"] == LEAK_ASSESSMENT
+            and job["status"] in {"offered", "accepted"}
+            and job["owner_type"] == "vendor"
+            and job["cost_estimate_eur"] is None
+        ),
+        None,
+    )
+    if not job:
+        return False
+    await send_brief(
+        ctx,
+        tx,
+        Brief(
+            kind="update",
+            need_ids=[ctx.need["id"]],
+            points=[
+                Point(
+                    key="leak_assessment_requested",
+                    text_en="We’ve asked a technician to assess the water leak. Please meet them at the door.",
+                    need_id=ctx.need["id"],
+                    source=f"ticket:{job['id']}",
+                )
+            ],
+        ),
+        idem_key=f"leak-assessment:c{ctx.case_id}:e{batch[-1]['id']}",
+    )
+    return True
 
 
 async def _answer_repair_status(tx: Tx, ctx: ToolCtx, event_id: int) -> bool:

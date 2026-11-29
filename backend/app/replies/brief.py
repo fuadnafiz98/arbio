@@ -27,6 +27,7 @@ POINT_KEYS: dict[str, tuple[str, ...]] = {
     "next_update": ("at",),
     "vendor_requested": ("who", "what"),
     "repair_estimate_requested": ("who",),
+    "leak_assessment_requested": (),
     "lock_report_received": (),
     "lock_review_pending": (),
     "work_report_received": (),

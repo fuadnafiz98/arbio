@@ -124,14 +124,15 @@
       "base_city": "Berlin",
       "max_parallel_jobs": 2,
       "notes": "Arbio's own on-site team. Has a car and the spare keys box.",
-      "services": [{"trade": "handyman", "skills": ["lock_batteries", "spare_keys", "on_site_check", "key_box_check", "electric_heater"], "lead_time_days": 0}],
+      "services": [{"trade": "handyman", "skills": ["lock_batteries", "spare_keys", "on_site_check", "key_box_check", "electric_heater", "leak_assessment"], "lead_time_days": 0}],
       "areas": [{"city": "Berlin", "postcodes": null}],
       "hours": [
         {"weekdays": [1, 2, 3, 4, 5], "from": "08:00", "to": "18:00", "mode": "regular"},
         {"weekdays": [6, 7], "from": "07:00", "to": "23:59", "mode": "regular", "valid_on": ["2026-11-28", "2026-11-30"], "price_note": "on call this weekend"}
       ],
       "workers": [
-        {"pack_ref": "ee1603d1d91df0af67ac0065", "name": "Sophie Wendt", "languages": ["de", "en", "fr"], "weekdays": [1, 2, 3, 4, 5, 6, 7]}
+        {"pack_ref": "ee1603d1d91df0af67ac0065", "name": "Sophie Wendt", "languages": ["de", "en", "fr"], "weekdays": [1, 2, 3, 4, 5, 6, 7], "skills": ["leak_assessment"]},
+        {"pack_ref": "field-ops-berlin-lukas", "name": "Lukas Wendt", "languages": ["de", "en"], "weekdays": [1, 2, 3, 4, 5, 6, 7], "skills": ["leak_assessment"]}
       ]
     },
     {
@@ -142,11 +143,11 @@
       "base_city": "Wien",
       "max_parallel_jobs": 2,
       "notes": "Not reachable on weekends.",
-      "services": [{"trade": "handyman", "skills": ["on_site_check", "smoke_detector", "spare_keys"], "lead_time_days": 0}],
+      "services": [{"trade": "handyman", "skills": ["on_site_check", "smoke_detector", "spare_keys", "leak_assessment"], "lead_time_days": 0}],
       "areas": [{"city": "Wien", "postcodes": null}],
       "hours": [{"weekdays": [1, 2, 3, 4, 5], "from": "08:00", "to": "18:00", "mode": "regular"}],
       "workers": [
-        {"pack_ref": "01f71cca89fc6c9d72a79c46", "name": "Stefan Huber", "languages": ["de", "en", "hr"], "weekdays": [1, 2, 3, 4, 5]}
+        {"pack_ref": "01f71cca89fc6c9d72a79c46", "name": "Stefan Huber", "languages": ["de", "en", "hr"], "weekdays": [1, 2, 3, 4, 5], "skills": ["leak_assessment"]}
       ]
     }
   ]

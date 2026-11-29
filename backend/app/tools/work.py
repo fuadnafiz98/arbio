@@ -12,7 +12,15 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from app.db.models import needs, reservations, scheduled_tasks, tickets, units, vendors
+from app.db.models import (
+    OPEN_TICKET_STATUSES,
+    needs,
+    reservations,
+    scheduled_tasks,
+    tickets,
+    units,
+    vendors,
+)
 from app.db.session import Tx
 from app.ingest.goal_keys import action_of, slugify, thing_of, trade_for, unit_goal
 from app.operating_lessons import routing as assignment_routing
@@ -290,12 +298,27 @@ async def _open_decision(ctx: ToolCtx, tx: Tx, args: OpenTickets, answer: Any) -
     decision=_open_decision,
 )
 async def open_tickets(ctx: ToolCtx, tx: Tx, args: OpenTickets) -> dict[str, Any]:
+    from app.routing.leak import ACTIVE_LEAK, LEAK_ASSESSMENT
+    from app.tickets.proof import jobs_for_need
+
     services = ctx.services
     now = ctx.now()
     created: list[dict[str, Any]] = []
     ids: list[int] = []
     for i, spec in enumerate(args.tickets):
         need = await tx.get(needs, spec.need_id) if spec.need_id else ctx.need
+        if (
+            spec.type == "job"
+            and spec.owner_type == "vendor"
+            and need
+            and need["case_id"] == ctx.case_id
+            and need["hypothesis"] == ACTIVE_LEAK
+            and any(
+                job["kind"] == LEAK_ASSESSMENT and job["status"] in OPEN_TICKET_STATUSES
+                for job in await jobs_for_need(tx, need)
+            )
+        ):
+            raise ToolError("Use the existing leak assessment for this repair quote")
         if (
             need
             and need["assignment_identity"]

@@ -1086,7 +1086,13 @@ export function VendorTechnicianPage() {
             className="min-h-10 flex-1 gap-1.5 px-3 text-sm sm:min-h-9 sm:flex-initial"
           >
             <CheckIcon className="size-3.5 shrink-0" />
-            <span>{acceptingJobId === job.jobId ? "Accepting…" : "Accept to Quote"}</span>
+            <span>
+              {acceptingJobId === job.jobId
+                ? "Accepting…"
+                : job.assessmentOnly
+                  ? "Accept Assessment"
+                  : "Accept to Quote"}
+            </span>
           </Button>
         )
       }

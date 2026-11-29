@@ -452,6 +452,7 @@ class FieldJob(CamelModel):
     raw_status: str
     proof_type: str | None
     quote_required: bool = False
+    assessment_only: bool = False
     approved_quote_decision_id: int | None = None
     entry_required: bool = False
     cost_estimate_eur: float | None = None

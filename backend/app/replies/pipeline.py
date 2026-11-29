@@ -158,6 +158,27 @@ async def _repair_proof_checks(tx: Tx, case_id: int | None, brief: Brief) -> lis
             }
         )
     for point in brief.points:
+        if point.key == "leak_assessment_requested":
+            from app.routing.leak import LEAK_ASSESSMENT
+
+            need = await tx.get(needs, point.need_id) if point.need_id else None
+            checks.append(
+                {
+                    "name": "leak_assessment_requested",
+                    "passed": bool(
+                        need
+                        and need["case_id"] == case_id
+                        and any(
+                            job["kind"] == LEAK_ASSESSMENT
+                            and job["status"] in ("offered", "accepted")
+                            and job["owner_type"] == "vendor"
+                            for job in await jobs_for_need(tx, need)
+                        )
+                    ),
+                    "blocking": True,
+                    "detail": "The repair need must have a live technician assessment offer.",
+                }
+            )
         if point.key == "repair_estimate_requested":
             checks.append(
                 {

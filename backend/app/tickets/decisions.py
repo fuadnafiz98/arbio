@@ -169,6 +169,8 @@ async def entry_waits_for_repair_quote(
 async def _apply_repair_quote(
     tx: Tx, services: Any, ticket: Row, job: Row | None, result: dict[str, Any], by: str
 ) -> None:
+    from app.routing.leak import LEAK_ASSESSMENT
+
     terms = ticket["decision"]
     brief = (job["brief"] or {}) if job else {}
     quote = brief.get("quote") or {}
@@ -205,12 +207,17 @@ async def _apply_repair_quote(
         "status": "approved" if approved else "declined",
         "authorization": authorization if approved else None,
     }
+    title = job["title"]
+    if approved and job["kind"] == LEAK_ASSESSMENT:
+        title = "Repair the active water leak"
+        brief = {**brief, "notes": terms["quote_scope"]}
     job = await transition(
         tx,
         services,
         job,
         status,
         by=by,
+        title=title,
         brief={**brief, "quote": quote},
         budget_ceiling_eur=job["cost_estimate_eur"] if approved else job["budget_ceiling_eur"],
     )

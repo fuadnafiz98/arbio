@@ -59,6 +59,7 @@ TRADES = {
     "internet": "electrical",
     "drain": "plumbing",
     "toilet_overflow": "plumbing",
+    "active_water_leak": "plumbing",
     "dehumidifier": "handyman",
     "mould": "cleaning",
     "pests": "pest_control",

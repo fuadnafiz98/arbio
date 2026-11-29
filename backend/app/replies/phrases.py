@@ -94,6 +94,12 @@ PHRASES: dict[str, dict[str, list[str]]] = {
         "en": ["We asked {who} for a written repair estimate."],
         "de": ["Wir haben {who} um einen schriftlichen Kostenvoranschlag gebeten."],
     },
+    "leak_assessment_requested": {
+        "en": ["We’ve asked a technician to assess the water leak. Please meet them at the door."],
+        "de": [
+            "Wir haben einen Techniker gebeten, das Wasserleck zu prüfen. Bitte empfangen Sie ihn an der Tür."
+        ],
+    },
     "vendor_completed": {
         "en": ["The technician has completed the work."],
         "de": ["Der Techniker hat die Arbeiten erledigt."],

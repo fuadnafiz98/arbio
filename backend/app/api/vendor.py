@@ -41,6 +41,7 @@ from app.identity.scope import not_found, vendor_tickets
 from app.ingest import credentials as vault_store
 from app.ingest.redact import Scope
 from app.planning import service as planning
+from app.routing.leak import LEAK_ASSESSMENT, available_assessors
 from app.services import Services
 from app.tickets import decisions
 from app.tickets.proof import any_satisfies
@@ -366,6 +367,11 @@ async def _how_to_get_in(
     if not t["unit_id"]:
         return None, "This job is not in a flat."
     if not decisions.repair_authorized(t):
+        if t["kind"] == LEAK_ASSESSMENT:
+            return (
+                None,
+                "Meet the guest and get their permission before entering for the assessment.",
+            )
         return None, "Access details are available after the repair quote is approved."
     if (t["brief"] or {}).get("repair_outside_flat"):
         return None, "This repair is outside the flat."
@@ -740,6 +746,24 @@ async def vendor_accept(ticket_id: int, body: AcceptIn, claims: Who, services: S
             code = "already_accepted" if row["status"] in ("accepted", "blocked") else "bad_state"
             raise ApiError(409, code, f"Ticket is {row['status']}")
         worker = body.worker_id if body.worker_id is not None else claims.worker_id
+        if row["kind"] == LEAK_ASSESSMENT and not decisions.repair_authorized(row):
+            if row["answer_by"] and now >= row["answer_by"]:
+                raise ApiError(409, "offer_expired", "This assessment offer has expired")
+            if worker not in (None, row["worker_id"]):
+                raise ApiError(
+                    409, "assignment_changed", "The assessment has a reserved technician"
+                )
+            worker = row["worker_id"]
+            from app.planning.calendar import Calendar
+
+            calendar = await Calendar.read(tx, now)
+            if not row["planned_at"] or not any(
+                (candidate_worker, candidate_vendor) == (worker, vid)
+                for *_, candidate_worker, candidate_vendor in available_assessors(
+                    calendar, row["unit_id"], row["planned_at"], ticket_id=ticket_id
+                )
+            ):
+                raise ApiError(409, "assignment_changed", "This technician is no longer available")
         if work:
             if worker not in (None, row["worker_id"]) or body.planned_at not in (
                 None,
@@ -1079,8 +1103,11 @@ async def _submit_repair_quote(
     threshold = Decimal(str(rules.consent_threshold_eur))
     ceiling = job["budget_ceiling_eur"]
     estimate_only = job["kind"] == "quote_request" or brief.get("quote_required")
+    assessment = job["kind"] == LEAK_ASSESSMENT
     over_ceiling = ceiling is not None and estimate > ceiling
-    owner_required = estimate > threshold and (estimate_only or ceiling is None or over_ceiling)
+    owner_required = (assessment and estimate > 0) or (
+        estimate > threshold and (estimate_only or ceiling is None or over_ceiling)
+    )
     team_required = over_ceiling and not (estimate_only and ceiling == 0)
     owner = (rules.managers or [{}])[0].get("sub")
     if owner_required and (not property_id or not owner):
@@ -1109,14 +1136,22 @@ async def _submit_repair_quote(
         "resume_status": resume_status,
     }
     fields: dict[str, Any] = {"cost_estimate_eur": estimate}
+    if assessment:
+        fields["planned_at"] = None
     if owner_required or team_required:
         vendor = await tx.get(vendors, vendor_id)
         if owner_required:
             kind, approver_type, approver_ref = "owner_consent", "property_manager", owner
             options = []
+            why = (
+                "Paid repairs after a leak assessment need the owner's approval."
+                if assessment
+                else f"The quote exceeds the property's approval threshold of {threshold:.2f} EUR."
+            )
         else:
             kind, approver_type = "choice", "team"
             approver_ref = await store.pm_team_for_unit(tx, services, job["unit_id"])
+            why = f"The quote exceeds the job's approved limit of {ceiling:.2f} EUR."
             options = [
                 {
                     "id": "go_ahead",
@@ -1133,11 +1168,7 @@ async def _submit_repair_quote(
             approver_type=approver_type,
             approver_ref=approver_ref,
             question=f"{vendor['name']} quoted {estimate:.2f} EUR. Approve this repair?",
-            why=(
-                f"The quote exceeds the property's approval threshold of {threshold:.2f} EUR."
-                if owner_required
-                else f"The quote exceeds the job's approved limit of {ceiling:.2f} EUR."
-            ),
+            why=why,
             options=options,
             amount_eur=float(estimate),
             limits={
@@ -1178,6 +1209,9 @@ async def _submit_repair_quote(
         )
         outcome = "quote_approved"
 
+    if assessment and quote["status"] == "approved":
+        fields["title"] = "Repair the active water leak"
+        brief = {**brief, "notes": update_body["note"]}
     fields["brief"] = {**brief, "quote": quote}
     row = await transition(tx, services, job, status, by=claims.sub, **fields)
     await notify_sessions(

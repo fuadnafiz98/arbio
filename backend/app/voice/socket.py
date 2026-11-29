@@ -25,6 +25,7 @@ from app.db import models as db
 from app.events.envelope import Attachment
 from app.events.stream import Item
 from app.ingest.redact import HANDLE_RE
+from app.routing.leak import LEAK_ASSESSMENT
 from app.routing.split import flags_of
 from app.tickets.decisions import repair_authorized
 from app.voice import store
@@ -110,6 +111,12 @@ WORK_ACCEPTED = {
     "de": "Ein Techniker hat den Auftrag angenommen. Danke für Ihre Geduld.",
     "fr": "Un technicien a accepté l’intervention. Merci pour votre patience.",
     "es": "Un técnico ha aceptado el trabajo. Gracias por su paciencia.",
+}
+ASSESSMENT_ACCEPTED = {
+    "en": "A technician has accepted the leak assessment. Please meet them at the door.",
+    "de": "Ein Techniker hat die Prüfung des Wasserlecks angenommen. Bitte empfangen Sie ihn an der Tür.",
+    "fr": "Un technicien a accepté d’examiner la fuite. Merci de l’accueillir à la porte.",
+    "es": "Un técnico ha aceptado revisar la fuga. Por favor, recíbalo en la puerta.",
 }
 
 
@@ -277,10 +284,13 @@ class Connection:
                     and ticket["owner_type"] == "vendor"
                     and ticket["status"] == "accepted"
                     and ticket["trade"] != "cleaning"
-                    and repair_authorized(ticket)
+                    and (ticket["kind"] == LEAK_ASSESSMENT or repair_authorized(ticket))
                 ):
+                    phrases = (
+                        ASSESSMENT_ACCEPTED if ticket["kind"] == LEAK_ASSESSMENT else WORK_ACCEPTED
+                    )
                     await self.say(
-                        localized(WORK_ACCEPTED, session.language),
+                        localized(phrases, session.language),
                         fallback_language=session.language,
                         during_handoff=True,
                     )

@@ -18,6 +18,8 @@ from app.operating_lessons.classification import lock_work_type
 from app.operating_lessons.identity import AssignmentProposal, ground_assignment
 from app.operating_lessons.routing import LOCK_WORK, UNKNOWN_LOCK
 from app.playbooks.schema import PlaybookBody
+from app.routing.danger import danger_kind
+from app.routing.leak import ACTIVE_LEAK, active_leak_excerpt
 
 FLAGS: dict[str, str] = {
     "danger": r"\bfire\b|smoke(?! detector)|rauch(?!melder)|gas smell|smell of gas|gasgeruch|flood|überschwemm|electric shock|stromschlag|injur|verletz|unconscious|bewusstlos|carbon monoxide|kohlenmonoxid|ambulance|krankenwagen",
@@ -562,7 +564,10 @@ async def read_message(
             1, prompt, schema=SplitResult, offline=offline, purpose="split"
         )
     result: SplitResult = out.data
+    leak_excerpt = active_leak_excerpt(text)
     merged_flags = sorted(set(result.flags) | set(flags))
+    if leak_excerpt and danger_kind(text) == "water_electric":
+        merged_flags = sorted({*merged_flags, "danger"})
     merged_obs = {**offline_obs, **(result.observations or {})}
     allow_assignment = assignment_keys is not None and not {
         "danger",
@@ -573,6 +578,17 @@ async def read_message(
     drafts = []
     for need in result.needs:
         thing = _ground_reported_thing(need, text, offline=out.model == "offline-policy")
+        if thing == ACTIVE_LEAK or (
+            leak_excerpt
+            and (
+                active_leak_excerpt(need.source_excerpt or need.summary)
+                or (
+                    need.situation_type in ("default_unknown", "something_broken")
+                    and len(result.needs) == 1
+                )
+            )
+        ):
+            continue
         situation = (
             "something_broken"
             if thing in LOCK_WORK or thing == "toilet_overflow"
@@ -613,6 +629,17 @@ async def read_message(
             targets[0].assignment_identity = await _verify_known_assignment(
                 services, text, next(iter(assignment_keys))
             )
+    if leak_excerpt:
+        drafts.insert(
+            0,
+            NeedDraft(
+                summary=leak_excerpt[:200],
+                situation_type="something_broken",
+                flags=merged_flags,
+                thing=ACTIVE_LEAK,
+                reported_excerpt=leak_excerpt,
+            ),
+        )
     return SplitOutcome(
         drafts=drafts,
         language=result.language or language,

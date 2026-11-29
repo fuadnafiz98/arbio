@@ -304,11 +304,15 @@ async def vendor_job_updates(tx: Tx, job_ids: list[int]) -> dict[int, list[Row]]
 
 async def field_job(tx: Tx, services: Services, job: Row, updates: list[Row]) -> schema.FieldJob:
     from app.planning.demand import cleanup_blocker
+    from app.routing.leak import LEAK_ASSESSMENT
 
     view = mappers.job(job, updates)
     if blocker := await cleanup_blocker(tx, job["brief"] or {}):
         view.blocker = " ".join(filter(None, (view.blocker, blocker)))
     view.worker_id = job["worker_id"]
+    if job["kind"] == LEAK_ASSESSMENT and view.worker_id:
+        worker = await tx.get(db.vendor_workers, view.worker_id)
+        view.assignees = [worker["name"]] if worker else []
     if work := await tx.get(db.planning_work, job["id"]):
         view.planner_managed = True
         view.started_at = format_utc(work["started_at"])

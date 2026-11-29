@@ -891,6 +891,9 @@ vendor_workers = sa.Table(
     sa.Column("languages", ARRAY(sa.Text), nullable=False, server_default="{}"),
     sa.Column("pack_ref", sa.Text),
     sa.Column("status", sa.Text, nullable=False, server_default="active"),
+    sa.Column("skills", ARRAY(sa.Text), nullable=False, server_default="{}"),
+    sa.Column("base_lat", sa.Float),
+    sa.Column("base_lon", sa.Float),
 )
 
 vendor_hours = sa.Table(

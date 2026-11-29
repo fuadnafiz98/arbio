@@ -39,6 +39,8 @@ async def seed_vendors(
                 "languages": v.get("languages") or attrs.get("languages") or [],
                 "contacts": person.get("contacts") or [],
                 "base_city": v.get("base_city"),
+                "base_lat": v.get("base_lat"),
+                "base_lon": v.get("base_lon"),
                 "max_parallel_jobs": v.get("max_parallel_jobs", 2),
                 "hours_text": attrs.get("availability"),
                 "notes": v.get("notes") or person.get("description"),
@@ -76,6 +78,9 @@ async def seed_vendors(
                     "name": w["name"],
                     "languages": w.get("languages") or [],
                     "pack_ref": w.get("pack_ref"),
+                    "skills": w.get("skills") or [],
+                    "base_lat": w.get("base_lat"),
+                    "base_lon": w.get("base_lon"),
                 },
             )
             by_name[w["name"]] = (vid, wrow["id"])

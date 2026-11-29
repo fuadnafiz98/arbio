@@ -1648,7 +1648,7 @@ class OfflinePolicy:
                     "need_id": need["id"],
                     "hold_until_consent": bool(self.stay),
                 }
-                if coordinated or thing == "toilet_overflow":
+                if coordinated or thing in ("toilet_overflow", "active_water_leak"):
                     spec.update(quote_required=True, planned_at=None, hold_until_consent=False)
                 elif avail.get("mode") == "emergency":
                     spec.update(

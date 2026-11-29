@@ -151,7 +151,7 @@ function getJobEstimateBadge(
     return { label: `${eur}On hold (awaiting approval)`, variant: "warning" }
   }
   if (needsEstimate(job)) {
-    return { label: "Estimate required", variant: "warning" }
+    return { label: job.assessmentOnly ? "Assessment only" : "Estimate required", variant: "warning" }
   }
   if (job.entryRequired) {
     return { label: "Guest entry required", variant: "warning" }
@@ -384,6 +384,7 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
     if (vendorPersonas.length === 0) return undefined
     if (role === "technician") {
       return (
+        vendorPersonas.find((p) => p.claims.name === "Lukas Wendt") ??
         vendorPersonas.find((p) =>
           `${p.label} ${p.claims.name ?? ""}`.toLowerCase().includes("kowalczyk")
         ) ?? vendorPersonas[0]
@@ -435,6 +436,7 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
         .filter((j) => {
           if (j.department === "housekeeping" || j.department === "cleaning") return false
           if (isJobDone(j) || j.rawStatus === "cancelled") return false
+          if (j.assessmentOnly && j.vendorId == null) return false
           return matchesActorScope(j)
         })
         .sort((a, b) => {
@@ -483,6 +485,8 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
           const payoutSublabel =
             job.rawStatus === "on_hold"
               ? "On hold"
+              : job.assessmentOnly
+                ? "Assessment only"
               : job.quoteRequired && job.costEstimateEur == null
                 ? "Estimate requested"
                 : job.rawStatus === "offered"
@@ -536,7 +540,7 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
             slaLabel: job.scheduledTime ? `Slot ${job.scheduledTime}` : "No visit yet",
             etaLabel: job.scheduledTime ? `Slot ${job.scheduledTime}` : "Live ticket",
             distanceLabel: unit?.city ?? "On site",
-            doorCode: getDoorCode(unit),
+            doorCode: job.assessmentOnly || job.entryRequired ? undefined : getDoorCode(unit),
           }
         })
 
@@ -719,6 +723,19 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
   )
 
   const currentOffer = pendingOffers[0] ?? null
+  const isLiveAssessment = currentOffer?.job?.assessmentOnly === true
+  const assessmentOfferId =
+    currentOffer?.job?.assessmentOnly && currentOffer.job.rawStatus === "offered"
+      ? currentOffer.id
+      : null
+  const announcedAssessments = React.useRef(new Set<string>())
+
+  React.useEffect(() => {
+    if (!online || !assessmentOfferId || announcedAssessments.current.has(assessmentOfferId)) return
+    announcedAssessments.current.add(assessmentOfferId)
+    playPagerChime()
+    toast.add({ title: "New leak assessment", description: "A guest reported an active water leak." })
+  }, [assessmentOfferId, online])
 
   const divertContacts = React.useMemo(() => {
     const list = buildDivertContacts(role, people)
@@ -789,6 +806,7 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
     if (
       !online ||
       !currentOffer ||
+      isLiveAssessment ||
       detailsOpen ||
       divertOpen ||
       declineOpen ||
@@ -811,6 +829,7 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
   }, [
     online,
     currentOffer,
+    isLiveAssessment,
     detailsOpen,
     divertOpen,
     declineOpen,
@@ -1045,8 +1064,10 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
     toast.add({ title: `Door code copied · ${code}`, type: "success" })
   }
 
-  const progressRatio = Math.max(0, Math.min(1, secondsLeft / OFFER_TIMER_SECONDS))
-  const isTimerLow = secondsLeft <= 10
+  const progressRatio = isLiveAssessment
+    ? 1
+    : Math.max(0, Math.min(1, secondsLeft / OFFER_TIMER_SECONDS))
+  const isTimerLow = !isLiveAssessment && secondsLeft <= 10
   const acceptedCount = outcomes.filter((o) => o.action === "accepted").length
   const divertedCount = outcomes.filter((o) => o.action === "diverted").length
   const declinedCount = outcomes.filter((o) => o.action === "declined").length
@@ -1089,7 +1110,7 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
     if (!currentOffer) return ""
     const job = currentOffer.job
     if (job && needsEstimate(job) && job.rawStatus === "offered") {
-      return "Accept to Quote"
+      return job.assessmentOnly ? "Accept Assessment" : "Accept to Quote"
     }
     if (job && needsEstimate(job)) {
       return "Give Estimate"
@@ -1291,6 +1312,8 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
                     <p className="text-[11px] text-muted-foreground">
                       {spotlightLiveJob?.rawStatus === "on_hold"
                         ? "Waiting for approval"
+                        : spotlightLiveJob?.assessmentOnly
+                          ? "Assessment only"
                         : spotlightLiveJob?.entryRequired
                           ? "Guest entry required"
                           : spotlightLiveJob?.costEstimateEur == null && spotlightLiveJob?.quoteRequired
@@ -1431,34 +1454,40 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
                           : "bg-black/75 text-white ring-1 ring-white/15"
                       )}
                     >
-                      <svg
-                        viewBox="0 0 16 16"
-                        className="size-3.5 shrink-0 -rotate-90"
-                        aria-hidden="true"
-                      >
-                        <circle
-                          cx="8"
-                          cy="8"
-                          r="6"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeOpacity="0.25"
-                          strokeWidth="2"
-                        />
-                        <circle
-                          cx="8"
-                          cy="8"
-                          r="6"
-                          fill="none"
-                          stroke={isTimerLow ? "#ffffff" : "#ff5f65"}
-                          strokeWidth="2"
-                          strokeLinecap="round"
-                          strokeDasharray={2 * Math.PI * 6}
-                          strokeDashoffset={2 * Math.PI * 6 * (1 - progressRatio)}
-                          className="transition-[stroke-dashoffset] duration-1000 ease-linear"
-                        />
-                      </svg>
-                      <span>{secondsLeft}s</span>
+                      {isLiveAssessment ? (
+                        <span>Live assignment</span>
+                      ) : (
+                        <>
+                          <svg
+                            viewBox="0 0 16 16"
+                            className="size-3.5 shrink-0 -rotate-90"
+                            aria-hidden="true"
+                          >
+                            <circle
+                              cx="8"
+                              cy="8"
+                              r="6"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeOpacity="0.25"
+                              strokeWidth="2"
+                            />
+                            <circle
+                              cx="8"
+                              cy="8"
+                              r="6"
+                              fill="none"
+                              stroke={isTimerLow ? "#ffffff" : "#ff5f65"}
+                              strokeWidth="2"
+                              strokeLinecap="round"
+                              strokeDasharray={2 * Math.PI * 6}
+                              strokeDashoffset={2 * Math.PI * 6 * (1 - progressRatio)}
+                              className="transition-[stroke-dashoffset] duration-1000 ease-linear"
+                            />
+                          </svg>
+                          <span>{secondsLeft}s</span>
+                        </>
+                      )}
                     </span>
                   </div>
 
@@ -1902,7 +1931,7 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
         title={currentOffer?.title ?? "Dispatch Details"}
         description={
           currentOffer
-            ? `${currentOffer.refCode} · ${currentOffer.locationLine} · Timer paused`
+            ? `${currentOffer.refCode} · ${currentOffer.locationLine}${isLiveAssessment ? "" : " · Timer paused"}`
             : undefined
         }
         footer={
@@ -1916,25 +1945,7 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
                 className="min-h-11 flex-1 gap-1.5 font-semibold sm:min-h-9"
               >
                 <CheckIcon className="size-4 shrink-0" />
-                <span>
-                  {isAcceptingOffer
-                    ? "Accepting…"
-                    : currentOffer.job && needsEstimate(currentOffer.job) && currentOffer.job.rawStatus === "offered"
-                      ? "Accept to Quote"
-                      : currentOffer.job && needsEstimate(currentOffer.job)
-                        ? "Give Estimate"
-                        : currentOffer.job?.rawStatus === "on_hold"
-                          ? "View Estimate"
-                          : currentOffer.job?.rawStatus === "offered" && currentOffer.job.scheduledTime
-                            ? `Accept Assignment · ${currentOffer.job.scheduledTime}`
-                            : currentOffer.job?.entryRequired && currentOffer.job.rawStatus === "accepted"
-                              ? "Request Guest Entry"
-                              : currentOffer.job?.ticketId != null && currentOffer.job.rawStatus === "accepted"
-                                ? "Open Ticket & Proof"
-                                : currentOffer.job?.ticketId != null && currentOffer.job.costEstimateEur == null
-                                  ? "Accept Dispatch"
-                                  : `Accept · ${currentOffer.payoutLabel}`}
-                </span>
+                <span>{isAcceptingOffer ? "Accepting…" : currentOfferAcceptLabel}</span>
               </Button>
               <Button
                 type="button"
@@ -2079,7 +2090,7 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
         title="Divert to someone you know"
         description={
           currentOffer
-            ? `${currentOffer.refCode} · ${currentOffer.unit?.name ?? currentOffer.locationLine} · Timer paused`
+            ? `${currentOffer.refCode} · ${currentOffer.unit?.name ?? currentOffer.locationLine}${isLiveAssessment ? "" : " · Timer paused"}`
             : undefined
         }
       >
