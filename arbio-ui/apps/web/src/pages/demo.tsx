@@ -25,6 +25,71 @@ const PEAK_SEASON_TECHNICIAN_VIEWS: readonly DeviceViewOption[] = [
   { id: "pager", label: "Pager", url: "/vendor/technician/pager" },
 ]
 
+const SIX_MILESTONES_SAFARI_TABS: SafariTabItem[] = [
+  { id: "inbox", label: "Inbox", url: "/inbox" },
+  { id: "planner", label: "Day Planner", url: "/admin/planner" },
+  { id: "cases", label: "Case Board", url: "/admin/tasks" },
+  { id: "approvals", label: "Approvals", url: "/admin/approvals" },
+  { id: "owner", label: "Owner Portal", url: "/owner" },
+]
+
+const SIX_MILESTONES_FIELD_VIEWS: readonly DeviceViewOption[] = [
+  { id: "technician", label: "Technician", url: "/vendor/technician" },
+  { id: "cleaner", label: "Cleaner", url: "/vendor/cleaner" },
+]
+
+interface DemoModeConfig {
+  title: string
+  subtitle: string
+  leftLabel: string
+  leftSrc: string
+  leftViews?: readonly DeviceViewOption[]
+  centerLabel: string
+  centerSrc: string
+  safariTabs?: SafariTabItem[]
+  rightLabel: string
+  rightSrc: string
+  rightViews?: readonly DeviceViewOption[]
+}
+
+const DEMO_MODE_CONFIG: Record<DemoStageMode, DemoModeConfig> = {
+  repair: {
+    title: "Arbio repair",
+    subtitle: "Local demo · Live Gemini · Three browser sessions",
+    leftLabel: "Guest chat",
+    leftSrc: "/guest/messages",
+    centerLabel: "Operations & owner dashboard",
+    centerSrc: "/cases",
+    rightLabel: "Technician dashboard",
+    rightSrc: "/vendor/technician/pager",
+  },
+  "peak-season": {
+    title: "Arbio peak-season operations",
+    subtitle: "Live day planner · Cleaner, planner & technician sessions",
+    leftLabel: "Cleaner",
+    leftSrc: "/vendor/cleaner",
+    leftViews: PEAK_SEASON_CLEANER_VIEWS,
+    centerLabel: "Day Planner",
+    centerSrc: "/admin/planner",
+    safariTabs: PEAK_SEASON_SAFARI_TABS,
+    rightLabel: "Technician",
+    rightSrc: "/vendor/technician",
+    rightViews: PEAK_SEASON_TECHNICIAN_VIEWS,
+  },
+  "six-milestones": {
+    title: "Arbio six-milestone operations",
+    subtitle: "Guest report · Private copilot, calendar & operating lessons · Field worker",
+    leftLabel: "Guest",
+    leftSrc: "/guest/messages",
+    centerLabel: "Operations",
+    centerSrc: "/inbox",
+    safariTabs: SIX_MILESTONES_SAFARI_TABS,
+    rightLabel: "Field worker",
+    rightSrc: "/vendor/technician",
+    rightViews: SIX_MILESTONES_FIELD_VIEWS,
+  },
+}
+
 function safeInternalPath(raw: string | null, fallback: string) {
   if (!raw) return fallback
   const trimmed = raw.trim()
@@ -48,51 +113,27 @@ function resolveMode(searchParams: URLSearchParams): DemoStageMode {
     .trim()
     .toLowerCase()
 
-  return raw === "peak-season" ? "peak-season" : "repair"
+  if (raw === "peak-season") return "peak-season"
+  if (raw === "six-milestones" || raw === "six_milestones") return "six-milestones"
+  return "repair"
 }
 
 export function DemoStagePage() {
   const [searchParams] = useSearchParams()
   const mode = resolveMode(searchParams)
-  const isPeakSeason = mode === "peak-season"
+  const config = DEMO_MODE_CONFIG[mode]
 
-  const title = safeText(
-    searchParams.get("title"),
-    isPeakSeason ? "Arbio peak-season operations" : "Arbio repair"
-  )
-  const subtitle = safeText(
-    searchParams.get("subtitle"),
-    isPeakSeason
-      ? "Live day planner · Cleaner, planner & technician sessions"
-      : "Local demo · Live Gemini · Three browser sessions"
-  )
+  const title = safeText(searchParams.get("title"), config.title)
+  const subtitle = safeText(searchParams.get("subtitle"), config.subtitle)
 
-  const leftLabel = safeText(
-    searchParams.get("leftLabel"),
-    isPeakSeason ? "Cleaner" : "Guest chat"
-  )
-  const leftSrc = safeInternalPath(
-    searchParams.get("left"),
-    isPeakSeason ? "/vendor/cleaner" : "/guest/messages"
-  )
+  const leftLabel = safeText(searchParams.get("leftLabel"), config.leftLabel)
+  const leftSrc = safeInternalPath(searchParams.get("left"), config.leftSrc)
 
-  const centerLabel = safeText(
-    searchParams.get("centerLabel"),
-    isPeakSeason ? "Day Planner" : "Operations & owner dashboard"
-  )
-  const centerSrc = safeInternalPath(
-    searchParams.get("center"),
-    isPeakSeason ? "/admin/planner" : "/cases"
-  )
+  const centerLabel = safeText(searchParams.get("centerLabel"), config.centerLabel)
+  const centerSrc = safeInternalPath(searchParams.get("center"), config.centerSrc)
 
-  const rightLabel = safeText(
-    searchParams.get("rightLabel"),
-    isPeakSeason ? "Technician" : "Technician dashboard"
-  )
-  const rightSrc = safeInternalPath(
-    searchParams.get("right"),
-    isPeakSeason ? "/vendor/technician" : "/vendor/technician/pager"
-  )
+  const rightLabel = safeText(searchParams.get("rightLabel"), config.rightLabel)
+  const rightSrc = safeInternalPath(searchParams.get("right"), config.rightSrc)
 
   return (
     <DeviceStage
@@ -101,13 +142,13 @@ export function DemoStagePage() {
       subtitle={subtitle}
       leftLabel={leftLabel}
       leftSrc={leftSrc}
-      leftViews={isPeakSeason ? PEAK_SEASON_CLEANER_VIEWS : undefined}
+      leftViews={config.leftViews}
       centerLabel={centerLabel}
       centerSrc={centerSrc}
-      safariTabs={isPeakSeason ? PEAK_SEASON_SAFARI_TABS : undefined}
+      safariTabs={config.safariTabs}
       rightLabel={rightLabel}
       rightSrc={rightSrc}
-      rightViews={isPeakSeason ? PEAK_SEASON_TECHNICIAN_VIEWS : undefined}
+      rightViews={config.rightViews}
     />
   )
 }

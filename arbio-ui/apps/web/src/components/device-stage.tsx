@@ -24,7 +24,7 @@ export interface DeviceViewOption {
   url: string
 }
 
-export type DemoStageMode = "repair" | "peak-season"
+export type DemoStageMode = "repair" | "peak-season" | "six-milestones"
 
 const DEMO_STAGE_MODES: readonly {
   id: DemoStageMode
@@ -33,6 +33,7 @@ const DEMO_STAGE_MODES: readonly {
 }[] = [
   { id: "repair", label: "Repair", href: "/demo" },
   { id: "peak-season", label: "Peak-Season", href: "/demo?mode=peak-season" },
+  { id: "six-milestones", label: "Six Milestones", href: "/demo?mode=six-milestones" },
 ]
 
 const TECHNICIAN_VIEWS: readonly DeviceViewOption[] = [
@@ -195,29 +196,36 @@ export function DeviceStage({
     src: string
   } | null>(null)
 
+  const leftBaseKey = `${activeMode}:${leftSrc}`
+  const centerBaseKey = `${activeMode}:${centerSrc}`
+  const rightBaseKey = `${activeMode}:${rightSrc}`
+
   const activeLeftSrc =
-    leftSelection && leftSelection.base === leftSrc ? leftSelection.src : leftSrc
+    leftSelection && leftSelection.base === leftBaseKey ? leftSelection.src : leftSrc
   const activeCenterSrc =
-    centerSelection && centerSelection.base === centerSrc ? centerSelection.src : centerSrc
+    centerSelection && centerSelection.base === centerBaseKey ? centerSelection.src : centerSrc
+  const navigatedCenterKey = `${activeMode}:${activeCenterSrc}`
   const displayCenterPath =
-    navigatedCenter && navigatedCenter.src === activeCenterSrc
+    navigatedCenter && navigatedCenter.src === navigatedCenterKey
       ? navigatedCenter.path
       : activeCenterSrc
   const activeRightSrc =
-    rightSelection && rightSelection.base === rightSrc ? rightSelection.src : rightSrc
+    rightSelection && rightSelection.base === rightBaseKey ? rightSelection.src : rightSrc
 
   const activeTabId = React.useMemo(() => {
     const clean = displayCenterPath.split("?")[0] ?? displayCenterPath
-    return (
-      safariTabs.find((t) => clean === t.url || clean.startsWith(`${t.url}/`))?.id ??
-      safariTabs[0]?.id
-    )
+    const exact = safariTabs.find((t) => clean === t.url)
+    if (exact) return exact.id
+    const prefixMatch = safariTabs
+      .filter((t) => clean.startsWith(`${t.url}/`))
+      .sort((a, b) => b.url.length - a.url.length)[0]
+    return prefixMatch?.id ?? safariTabs[0]?.id
   }, [displayCenterPath, safariTabs])
 
   const handleSelectSafariTab = (tabId: string) => {
     const tab = safariTabs.find((item) => item.id === tabId)
     if (!tab) return
-    setCenterSelection({ base: centerSrc, src: tab.url })
+    setCenterSelection({ base: centerBaseKey, src: tab.url })
     setNavigatedCenter(null)
   }
 
@@ -252,26 +260,26 @@ export function DeviceStage({
       )}
     >
       {/* Top studio bar */}
-      <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border/70 bg-sidebar px-4 lg:px-5">
+      <header className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border/70 bg-sidebar px-4 py-2 lg:h-12 lg:flex-nowrap lg:px-5 lg:py-0">
         <div className="flex min-w-0 items-center gap-2.5">
           <Link
             href="/"
             aria-label="Back to Arbio workspace"
-            className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-brand text-brand-foreground transition-opacity duration-150 ease-out hover:opacity-90"
+            className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-brand text-brand-foreground transition-opacity duration-150 ease-out hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
           >
             <Logo className="size-3.5" />
           </Link>
           <h1 className="truncate text-sm font-semibold text-title">{title}</h1>
-          <span className="hidden text-faint sm:inline" aria-hidden="true">
+          <span className="hidden shrink-0 text-faint xl:inline" aria-hidden="true">
             /
           </span>
-          <p className="hidden truncate text-xs text-muted-foreground md:block">{subtitle}</p>
+          <p className="hidden truncate text-xs text-muted-foreground xl:block">{subtitle}</p>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2 lg:flex-nowrap">
           <nav
             aria-label="Demo scenario"
-            className="inline-flex items-center rounded-md bg-panel p-0.5 ring-1 ring-border/70"
+            className="inline-flex max-w-full items-center overflow-x-auto rounded-md bg-panel p-0.5 ring-1 ring-border/70"
           >
             {DEMO_STAGE_MODES.map((mode) => {
               const active = activeMode === mode.id
@@ -281,7 +289,7 @@ export function DeviceStage({
                   href={mode.href}
                   aria-current={active ? "page" : undefined}
                   className={cn(
-                    "rounded-[5px] px-2 py-0.5 text-[11px] font-medium whitespace-nowrap transition-colors duration-150 ease-out",
+                    "rounded-[5px] px-2 py-0.5 text-[11px] font-medium whitespace-nowrap transition-colors duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                     active
                       ? "bg-background text-title ring-1 ring-border/70"
                       : "text-muted-foreground hover:text-foreground"
@@ -293,14 +301,14 @@ export function DeviceStage({
             })}
           </nav>
 
-          <Badge variant="success" className="hidden gap-1.5 sm:inline-flex">
+          <Badge variant="success" className="hidden gap-1.5 2xl:inline-flex">
             <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
             <span>3 live sessions</span>
           </Badge>
 
           <Button type="button" variant="ghost" size="sm" onClick={handleReloadAll}>
             <RefreshIcon data-icon="inline-start" />
-            <span className="hidden sm:inline">Reload all</span>
+            <span className="sr-only md:not-sr-only">Reload all</span>
           </Button>
 
           <ThemeToggle />
@@ -312,7 +320,7 @@ export function DeviceStage({
             render={<Link href="/" />}
           >
             <ArrowLeftIcon data-icon="inline-start" />
-            <span className="hidden sm:inline">Workspace</span>
+            <span className="sr-only md:not-sr-only">Workspace</span>
           </Button>
         </div>
       </header>
@@ -344,9 +352,9 @@ export function DeviceStage({
                         type="button"
                         role="tab"
                         aria-selected={active}
-                        onClick={() => setLeftSelection({ base: leftSrc, src: view.url })}
+                        onClick={() => setLeftSelection({ base: leftBaseKey, src: view.url })}
                         className={cn(
-                          "rounded-[5px] px-1.5 py-0.5 text-[10px] font-medium transition-colors duration-150 ease-out",
+                          "rounded-[5px] px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap transition-colors duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                           active
                             ? "bg-background text-title ring-1 ring-border/70"
                             : "text-muted-foreground hover:text-foreground"
@@ -364,7 +372,7 @@ export function DeviceStage({
                 type="button"
                 onClick={() => setLeftKey((k) => k + 1)}
                 aria-label={`Reload ${leftLabel}`}
-                className="inline-flex size-5 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-chip hover:text-foreground"
+                className="inline-flex size-5 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-chip hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
               >
                 <RefreshIcon className="size-3" />
               </button>
@@ -373,7 +381,7 @@ export function DeviceStage({
                 target="_blank"
                 rel="noreferrer"
                 aria-label={`Open ${leftLabel} in new tab`}
-                className="inline-flex size-5 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-chip hover:text-foreground"
+                className="inline-flex size-5 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-chip hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
               >
                 <ShareIcon className="size-3" />
               </a>
@@ -430,8 +438,8 @@ export function DeviceStage({
                 iframeRef={centerFrameRef}
                 src={activeCenterSrc}
                 title={centerLabel}
-                logicalWidth={1120}
-                onNavigate={(path) => setNavigatedCenter({ src: activeCenterSrc, path })}
+                logicalWidth={1140}
+                onNavigate={(path) => setNavigatedCenter({ src: navigatedCenterKey, path })}
               />
             </Safari>
           </div>
@@ -462,9 +470,9 @@ export function DeviceStage({
                         type="button"
                         role="tab"
                         aria-selected={active}
-                        onClick={() => setRightSelection({ base: rightSrc, src: view.url })}
+                        onClick={() => setRightSelection({ base: rightBaseKey, src: view.url })}
                         className={cn(
-                          "rounded-[5px] px-1.5 py-0.5 text-[10px] font-medium transition-colors duration-150 ease-out",
+                          "rounded-[5px] px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap transition-colors duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                           active
                             ? "bg-background text-title ring-1 ring-border/70"
                             : "text-muted-foreground hover:text-foreground"
@@ -482,7 +490,7 @@ export function DeviceStage({
                 type="button"
                 onClick={() => setRightKey((k) => k + 1)}
                 aria-label={`Reload ${rightLabel}`}
-                className="inline-flex size-5 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-chip hover:text-foreground"
+                className="inline-flex size-5 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-chip hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
               >
                 <RefreshIcon className="size-3" />
               </button>
@@ -491,7 +499,7 @@ export function DeviceStage({
                 target="_blank"
                 rel="noreferrer"
                 aria-label={`Open ${rightLabel} in new tab`}
-                className="inline-flex size-5 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-chip hover:text-foreground"
+                className="inline-flex size-5 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-chip hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
               >
                 <ShareIcon className="size-3" />
               </a>

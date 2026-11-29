@@ -19,11 +19,13 @@ export function VendorRepairEstimate({
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState("")
   const canSubmit =
-    job.rawStatus === "accepted" && actor?.vendor_id === job.vendorId
+    job.costEstimateEur == null &&
+    job.rawStatus === "accepted" &&
+    actor?.vendor_id === job.vendorId
 
   async function submit(event: React.FormEvent) {
     event.preventDefault()
-    if (!actor || !canSubmit || busy || job.ticketId == null) return
+    if (!actor || !canSubmit || busy || job.ticketId == null || job.costEstimateEur != null) return
     const parsedAmount = Number(amount)
     if (!amount.trim() || !Number.isFinite(parsedAmount) || parsedAmount < 0) {
       setError("Enter a valid estimated total in EUR.")

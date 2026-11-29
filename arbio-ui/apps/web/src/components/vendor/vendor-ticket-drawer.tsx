@@ -451,12 +451,15 @@ export function VendorTicketDrawer({
     }
   }
 
+  const completeActionLabel =
+    primaryCompleteLabel ?? (role === "technician" ? "Mark Fixed" : "Mark Ready")
+
   const handlePrimaryCompleteClick = async () => {
     if (!onPrimaryComplete || isSubmittingComplete || isPostingProof) return
     const trimmedNote = commentText.trim()
     if (job?.ticketId != null && job.proofType === "staff_note" && !trimmedNote) {
       setActionError(
-        "Observation note is required. Enter what you observed on site before marking finished."
+        `Observation note is required. Enter what you observed on site before clicking ${completeActionLabel}.`
       )
       return
     }
@@ -496,9 +499,9 @@ export function VendorTicketDrawer({
         setActionError(
           reportedError ??
             (job?.proofType === "photo"
-              ? "Photo proof is required. Attach at least one work photo below, then click Mark Finished again."
+              ? `Photo proof is required. Attach at least one work photo below, then click ${completeActionLabel} again.`
               : job?.proofType === "staff_note"
-                ? "Observation note is required. Enter what you observed on site below, then click Mark Finished again."
+                ? `Observation note is required. Enter what you observed on site below, then click ${completeActionLabel} again.`
                 : "Could not finish this ticket yet. Check the missing requirement above and try again.")
         )
       }
@@ -608,8 +611,19 @@ export function VendorTicketDrawer({
   )
   const vendorActorMismatch = Boolean(
     job?.ticketId != null &&
+      ((job.vendorId != null && vendorActor?.vendor_id !== job.vendorId) ||
+        (job.workerId != null && vendorActor?.worker_id !== job.workerId) ||
+        (job.plannerManaged && job.workerId != null && vendorActor?.worker_id == null))
+  )
+  const canAccept = Boolean(
+    job?.ticketId != null &&
       job.vendorId != null &&
-      vendorActor?.vendor_id !== job.vendorId
+      !vendorActorMismatch &&
+      (job.rawStatus === "offered" || job.rawStatus === "open")
+  )
+  const hidePrimaryCompleteForWorkflow = Boolean(
+    job?.ticketId != null &&
+      (job.rawStatus === "offered" || (job.plannerManaged && !jobIsStarted))
   )
   const canRequestEntry = Boolean(
     job?.ticketId != null &&
@@ -626,19 +640,24 @@ export function VendorTicketDrawer({
   const entryDeclinedForJob = Boolean(job?.entryRequired && latestEntryConsent?.status === "declined")
   const entryGrantedForJob = Boolean(!job?.entryRequired && latestEntryConsent?.status === "granted")
 
+  const activeBlocker = job?.blocker?.trim() || null
   const isLiveServerJob = Boolean(
     job?.ticketId != null && !jobIsFinished && !isCancelled && !vendorActorMismatch
   )
   const canStart = Boolean(
     isLiveServerJob &&
+      Boolean(job?.plannerManaged) &&
       job?.rawStatus === "accepted" &&
       !jobIsStarted &&
       !isOnHold &&
+      !activeBlocker &&
       !(job?.quoteRequired && job.costEstimateEur == null) &&
       !job?.entryRequired
   )
   const canDecline = Boolean(
-    isLiveServerJob && ["offered", "open", "accepted"].includes(job?.rawStatus ?? "")
+    isLiveServerJob &&
+      !jobIsStarted &&
+      ["offered", "open", "accepted"].includes(job?.rawStatus ?? "")
   )
 
   const canPost = Boolean(
@@ -653,7 +672,7 @@ export function VendorTicketDrawer({
       description={subtitle}
       footer={
         <div className="flex flex-wrap items-center gap-2">
-          {job?.ticketId != null && job.rawStatus === "offered" && (
+          {canAccept && job && (
             <Button
               type="button"
               variant="brand"
@@ -665,9 +684,11 @@ export function VendorTicketDrawer({
               <span>
                 {isAccepting
                   ? "Accepting…"
-                  : job.quoteRequired
+                  : job.quoteRequired && job.costEstimateEur == null
                     ? "Accept to Quote"
-                    : "Accept Ticket"}
+                    : job.scheduledTime
+                      ? `Accept Assignment (${job.scheduledTime})`
+                      : "Accept Ticket"}
               </span>
             </Button>
           )}
@@ -688,22 +709,23 @@ export function VendorTicketDrawer({
               </span>
             </Button>
           )}
-          {onPrimaryComplete && !jobIsFinished && !awaitingQuote && !entryBlocked && (
-            <Button
-              type="button"
-              variant="brand"
-              disabled={isSubmittingComplete || isPostingProof}
-              onClick={() => void handlePrimaryCompleteClick()}
-              className="min-h-11 flex-1 gap-1.5 sm:min-h-9"
-            >
-              <CheckIcon className="size-4 shrink-0" />
-              <span>
-                {isSubmittingComplete
-                  ? "Finishing…"
-                  : (primaryCompleteLabel ?? (role === "technician" ? "Mark Fixed" : "Mark Ready"))}
-              </span>
-            </Button>
-          )}
+          {onPrimaryComplete &&
+            !jobIsFinished &&
+            !awaitingQuote &&
+            !entryBlocked &&
+            !hidePrimaryCompleteForWorkflow &&
+            !vendorActorMismatch && (
+              <Button
+                type="button"
+                variant="brand"
+                disabled={isSubmittingComplete || isPostingProof}
+                onClick={() => void handlePrimaryCompleteClick()}
+                className="min-h-11 flex-1 gap-1.5 sm:min-h-9"
+              >
+                <CheckIcon className="size-4 shrink-0" />
+                <span>{isSubmittingComplete ? "Finishing…" : completeActionLabel}</span>
+              </Button>
+            )}
           {primaryLock && (
             <Button
               type="button"
@@ -759,7 +781,9 @@ export function VendorTicketDrawer({
             )}
             {vendorActorMismatch && job && (
               <Badge variant="warning" className="rounded-md text-[11px]">
-                Assigned to {job.assignees[0] ?? `vendor #${job.vendorId}`}
+                Assigned to{" "}
+                {job.assignees[0] ??
+                  (job.workerId != null ? `worker #${job.workerId}` : `vendor #${job.vendorId}`)}
               </Badge>
             )}
             {caseRecord && (
@@ -770,11 +794,13 @@ export function VendorTicketDrawer({
                 {caseRecord.slaLabel}
               </Badge>
             )}
-            {job && !caseRecord && (
+            {job && (job.scheduledDate || job.scheduledTime || !caseRecord) && (
               <Badge variant="secondary" className="rounded-md font-mono text-[11px] tabular-nums">
                 {job.scheduledDate
                   ? `${job.scheduledDate}${job.scheduledTime ? ` · ${job.scheduledTime}` : ""}`
-                  : "No visit scheduled"}
+                  : job.scheduledTime
+                    ? `Slot ${job.scheduledTime}`
+                    : "No visit scheduled"}
               </Badge>
             )}
             <Badge
@@ -886,9 +912,9 @@ export function VendorTicketDrawer({
               <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />
               <span>
                 {job?.proofType === "photo"
-                  ? "Awaiting photo proof — attach at least one work photo below, then click Mark Finished."
+                  ? `Awaiting photo proof — attach at least one work photo below, then click ${completeActionLabel}.`
                   : job?.proofType === "staff_note"
-                    ? "Awaiting observation note — enter what you observed on site below, then click Mark Finished."
+                    ? `Awaiting observation note — enter what you observed on site below, then click ${completeActionLabel}.`
                     : job?.proofType === "reading"
                       ? "Awaiting verified reading — submit the required reading before closing."
                       : "Awaiting proof — attach the required proof photo or note to verify completion."}
@@ -902,7 +928,9 @@ export function VendorTicketDrawer({
               className="flex items-start gap-2 rounded-xl bg-warning-muted px-3.5 py-2.5 text-xs font-medium text-warning ring-1 ring-warning/25"
             >
               <ImageIcon className="mt-0.5 size-4 shrink-0" />
-              <span>Photo proof required — attach a photo below before clicking Mark Finished.</span>
+              <span>
+                Photo proof required — attach a photo below before clicking {completeActionLabel}.
+              </span>
             </div>
           )}
 
@@ -914,8 +942,22 @@ export function VendorTicketDrawer({
               <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />
               <span>
                 Observation note required — type what you observed on site in the proof composer
-                below before marking finished.
+                below before clicking {completeActionLabel}.
               </span>
+            </div>
+          )}
+
+          {activeBlocker && !jobIsFinished && (
+            <div
+              role="alert"
+              data-job-blocker={job?.ticketId ?? job?.jobId}
+              className="flex items-start gap-2 rounded-xl bg-destructive-muted px-3.5 py-2.5 text-xs font-medium text-destructive ring-1 ring-destructive/25"
+            >
+              <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              <div className="min-w-0 flex-1 space-y-0.5 break-words">
+                <p className="font-semibold">Cannot start yet — prerequisite pending</p>
+                <p>{activeBlocker}</p>
+              </div>
             </div>
           )}
 
@@ -926,9 +968,54 @@ export function VendorTicketDrawer({
             >
               <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />
               <span>
-                Assigned to {job.assignees[0] ?? `vendor #${job.vendorId}`} — switch the vendor
-                selector to act on this ticket.
+                Assigned to{" "}
+                {job.assignees[0] ??
+                  (job.workerId != null ? `worker #${job.workerId}` : `vendor #${job.vendorId}`)}{" "}
+                — switch the worker selector to act on this ticket.
               </span>
+            </div>
+          )}
+
+          {caseRecord && job?.name?.trim() && job.name.trim() !== caseRecord.title.trim() && (
+            <div className="rounded-xl bg-brand-muted px-3.5 py-2.5 ring-1 ring-brand/25">
+              <div className="font-mono text-[10px] font-semibold tracking-wide text-muted-foreground uppercase">
+                Ticket task
+              </div>
+              <p className="mt-0.5 text-sm font-semibold text-pretty text-title">
+                {job.name.trim()}
+              </p>
+            </div>
+          )}
+
+          {(job?.notes?.trim() || (job?.alreadyChecked && job.alreadyChecked.length > 0)) && (
+            <div className="space-y-2 rounded-xl bg-panel px-3.5 py-3 ring-1 ring-border/70">
+              {job?.notes?.trim() && (
+                <div className="space-y-1">
+                  <div className="font-mono text-[10px] font-semibold tracking-wide text-muted-foreground uppercase">
+                    Updated instructions
+                  </div>
+                  <p className="whitespace-pre-wrap text-sm leading-relaxed text-pretty text-foreground">
+                    {job.notes.trim()}
+                  </p>
+                </div>
+              )}
+              {job?.alreadyChecked && job.alreadyChecked.length > 0 && (
+                <div
+                  className={cn(
+                    "space-y-1",
+                    job?.notes?.trim() && "border-t border-border/60 pt-2"
+                  )}
+                >
+                  <div className="font-mono text-[10px] font-semibold tracking-wide text-muted-foreground uppercase">
+                    Already checked
+                  </div>
+                  <ul className="space-y-0.5 text-xs leading-snug text-pretty text-foreground">
+                    {job.alreadyChecked.map((note, idx) => (
+                      <li key={idx}>• {note}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </div>
           )}
 
@@ -1031,7 +1118,7 @@ export function VendorTicketDrawer({
           </section>
         )}
 
-        {!caseRecord && job?.checklist && job.checklist.length > 0 && (
+        {job?.checklist && job.checklist.length > 0 && (
           <section className="space-y-2.5 border-t border-border/60 pt-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">

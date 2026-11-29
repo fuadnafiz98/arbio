@@ -42,6 +42,7 @@ import {
   getCaseUnits,
   type AdminAgentMessage,
 } from "@/components/admin/admin-helpers"
+import { OperatorChatPanel } from "@/components/admin/operator-chat"
 import { TaskAiChat } from "@/components/admin/task-ai-chat"
 import {
   formatChannelName,
@@ -129,6 +130,7 @@ export function TaskDetailSheet({ activeCase, onOpenChange }: TaskDetailSheetPro
     completeHandoverTicket,
     completeJob,
     releaseCaseToAi,
+    refreshBootstrap,
   } = useArbioStore()
 
   const activeCaseId = activeCase?.id ?? ""
@@ -197,6 +199,7 @@ export function TaskDetailSheet({ activeCase, onOpenChange }: TaskDetailSheetPro
     error: string | null
   }>({ key: "", tickets: [], error: null })
   const [releasingCaseId, setReleasingCaseId] = React.useState<string | null>(null)
+  const [operatorSub, setOperatorSub] = React.useState("")
   const releaseInFlightRef = React.useRef<string | null>(null)
   const guestScrollRef = React.useRef<HTMLDivElement>(null)
 
@@ -205,6 +208,19 @@ export function TaskDetailSheet({ activeCase, onOpenChange }: TaskDetailSheetPro
     [personas]
   )
   const firstAdminActor = adminPersonas[0]?.claims
+  const defaultOperatorPersona = React.useMemo(
+    () => adminPersonas.find((persona) => persona.claims.team === "central_ops") ?? adminPersonas[0],
+    [adminPersonas]
+  )
+  const activeOperatorPersona = React.useMemo(
+    () =>
+      adminPersonas.find((persona) => persona.claims.sub === operatorSub) ?? defaultOperatorPersona,
+    [adminPersonas, defaultOperatorPersona, operatorSub]
+  )
+  const activeOperatorActor = activeOperatorPersona?.claims ?? firstAdminActor
+  const handleOperatorPlanUpdated = React.useCallback(() => {
+    void refreshBootstrap()
+  }, [refreshBootstrap])
   const hasProjectedTicketTypes = React.useMemo(
     () => Boolean(activeCaseTasks?.some((task) => task.ticketType != null)),
     [activeCaseTasks]
@@ -2087,7 +2103,7 @@ export function TaskDetailSheet({ activeCase, onOpenChange }: TaskDetailSheetPro
           <aside
             aria-label="Guest chat and AI agent"
             className={cn(
-              "min-h-0 flex-col overflow-hidden border-border/70 bg-panel lg:col-span-5 lg:flex lg:border-l",
+              "min-h-0 min-w-0 flex-col overflow-hidden border-border/70 bg-panel lg:col-span-5 lg:flex lg:border-l",
               mobilePane === "issue" ? "hidden lg:flex" : "flex"
             )}
           >
@@ -2294,24 +2310,64 @@ export function TaskDetailSheet({ activeCase, onOpenChange }: TaskDetailSheetPro
             {/* AI Agent View (100% full height, with pinned latest guest message bar!) */}
             <div
               className={cn(
-                "min-h-0 flex-1 flex-col overflow-hidden",
+                "min-h-0 min-w-0 flex-1 flex-col overflow-hidden",
                 mobilePane === "agent" ? "flex" : "hidden",
                 rightPane === "agent" ? "lg:flex" : "lg:hidden"
               )}
             >
-              <TaskAiChat
-                activeCase={activeCase}
-                conversation={linkedConversation}
-                messagesByCase={messagesByCase}
-                onUpdateMessages={handleUpdateMessages}
-                executedActionIds={executedActionIds}
-                onMarkActionExecuted={handleMarkActionExecuted}
-                onLoadDraftToGuest={handleLoadDraftToGuest}
-                onSwitchToGuest={() => {
-                  setRightPane("guest")
-                  setMobilePane("guest")
-                }}
-              />
+              {isServerCase ? (
+                activeOperatorActor ? (
+                  <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-y-contain p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+                    <div className="space-y-1.5 rounded-xl border border-border/70 bg-background px-3 py-2.5">
+                      <label
+                        htmlFor={`task-operator-select-${activeCase.id}`}
+                        className="block text-xs font-medium text-muted-foreground"
+                      >
+                        Acting operator
+                      </label>
+                      <NativeSelect
+                        id={`task-operator-select-${activeCase.id}`}
+                        size="sm"
+                        aria-label="Acting operator for private chat"
+                        value={activeOperatorActor.sub}
+                        disabled={adminPersonas.length === 0}
+                        onChange={(e) => setOperatorSub(e.target.value)}
+                        className="w-full min-w-0 rounded-lg bg-panel [&_select]:min-h-9 [&_select]:sm:min-h-8 [&_select]:max-sm:text-base"
+                      >
+                        {adminPersonas.map((persona) => (
+                          <NativeSelectOption key={persona.claims.sub} value={persona.claims.sub}>
+                            {persona.label || persona.claims.name || persona.claims.sub}
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                    </div>
+                    <OperatorChatPanel
+                      key={`${activeOperatorActor.sub}:${activeCase.id}`}
+                      caseId={Number(activeCase.id)}
+                      actor={activeOperatorActor}
+                      onPlanUpdated={handleOperatorPlanUpdated}
+                    />
+                  </div>
+                ) : (
+                  <p className="p-3 text-sm text-muted-foreground">
+                    An operator account is required for private chat.
+                  </p>
+                )
+              ) : (
+                <TaskAiChat
+                  activeCase={activeCase}
+                  conversation={linkedConversation}
+                  messagesByCase={messagesByCase}
+                  onUpdateMessages={handleUpdateMessages}
+                  executedActionIds={executedActionIds}
+                  onMarkActionExecuted={handleMarkActionExecuted}
+                  onLoadDraftToGuest={handleLoadDraftToGuest}
+                  onSwitchToGuest={() => {
+                    setRightPane("guest")
+                    setMobilePane("guest")
+                  }}
+                />
+              )}
             </div>
           </aside>
         </div>

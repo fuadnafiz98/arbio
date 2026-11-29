@@ -119,7 +119,11 @@ interface GuestMessagesProps {
   cases: CaseRecord[]
   backendConnected?: boolean
   agentRun?: AgentRunState
-  onSendMessage: (reservationId: string, body: string, files?: File[]) => void | Promise<void>
+  onSendMessage: (
+    reservationId: string,
+    body: string,
+    files?: File[]
+  ) => unknown | Promise<unknown>
   onSendVoiceNote?: (
     reservationId: string,
     audioBlob: Blob,
@@ -443,7 +447,12 @@ export function GuestMessages({
   const [isDraggingFiles, setIsDraggingFiles] = React.useState(false)
   const [lightboxPhoto, setLightboxPhoto] = React.useState<PendingPhoto | null>(null)
   const [sending, setSending] = React.useState(false)
+  const [sendErrorState, setSendErrorState] = React.useState<{
+    rsvId: string
+    message: string
+  } | null>(null)
   const [sendNonce, setSendNonce] = React.useState(0)
+  const sendingRef = React.useRef(false)
   const [recorderMode, setRecorderMode] = React.useState<"idle" | "recording" | "preview">("idle")
   const [activeMicStream, setActiveMicStream] = React.useState<MediaStream | null>(null)
   const [previewVoice, setPreviewVoice] = React.useState<{
@@ -476,6 +485,7 @@ export function GuestMessages({
 
   const photoIndex = photoState.rsvId === selectedReservationId ? photoState.index : 0
   const unlockNote = unlockState?.rsvId === selectedReservationId ? unlockState.message : null
+  const sendError = sendErrorState?.rsvId === selectedReservationId ? sendErrorState.message : null
 
   const selectedThread =
     threads.find((t) => t.reservation.resourceId === selectedReservationId) ?? threads[0]
@@ -565,39 +575,85 @@ export function GuestMessages({
 
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault()
-    if (!activeReservation || sending) return
+    if (!activeReservation || sendingRef.current) return
     const trimmed = draft.trim()
     if (!trimmed && pendingPhotos.length === 0) return
 
+    const previousDraft = draft
+    const previousPhotos = [...pendingPhotos]
     const outgoingText =
       trimmed ||
-      (pendingPhotos.length === 1
+      (previousPhotos.length === 1
         ? "Sent a photo"
-        : `Sent ${pendingPhotos.length} photos`)
+        : `Sent ${previousPhotos.length} photos`)
 
-    const filesToSend = pendingPhotos
+    const filesToSend = previousPhotos
       .map((p) => p.file)
       .filter((f): f is File => Boolean(f))
 
-    if (pendingPhotos.length > 0 && !backendConnected) {
-      const nextGuestIndex =
-        activeConversation?.messages.filter((m) => m.isIncoming).length ?? 0
-      const key = `${activeReservation.resourceId}:${nextGuestIndex}`
-      const attached = [...pendingPhotos]
-      setSentPhotos((prev) => ({ ...prev, [key]: attached }))
-    }
+    const nextGuestIndex =
+      activeConversation?.messages.filter((m) => m.isIncoming).length ?? 0
+    const reservationId = activeReservation.resourceId
 
+    sendingRef.current = true
+    setSending(true)
+    setSendErrorState(null)
     setPendingPhotos([])
     onDraftChange("")
-    setSending(true)
     setSendNonce((n) => n + 1)
     try {
-      await onSendMessage(
-        activeReservation.resourceId,
+      const result = await onSendMessage(
+        reservationId,
         outgoingText,
         filesToSend.length > 0 ? filesToSend : undefined
       )
+      if (result === null || result === false) {
+        throw new Error("Could not send your message. Please try again.")
+      }
+      if (previousPhotos.length > 0 && !backendConnected) {
+        const key = `${reservationId}:${nextGuestIndex}`
+        setSentPhotos((prev) => ({ ...prev, [key]: previousPhotos }))
+      }
+    } catch (err) {
+      onDraftChange(previousDraft)
+      setPendingPhotos(previousPhotos)
+      setSendErrorState({
+        rsvId: reservationId,
+        message:
+          err instanceof Error && err.message
+            ? err.message
+            : "Could not send your message. Please try again.",
+      })
     } finally {
+      sendingRef.current = false
+      setSending(false)
+    }
+  }
+
+  const handleQuickPrompt = async (prompt: string) => {
+    if (!activeReservation || sendingRef.current) return
+    const reservationId = activeReservation.resourceId
+
+    sendingRef.current = true
+    setSending(true)
+    setSendErrorState(null)
+    setSendNonce((n) => n + 1)
+    try {
+      const result = await onSendMessage(reservationId, prompt)
+      if (result === null || result === false) {
+        throw new Error("Could not send your message. Please try again.")
+      }
+    } catch (err) {
+      onDraftChange(prompt)
+      setSendErrorState({
+        rsvId: reservationId,
+        message:
+          err instanceof Error && err.message
+            ? err.message
+            : "Could not send your message. Please try again.",
+      })
+    } finally {
+      sendingRef.current = false
       setSending(false)
     }
   }
@@ -618,7 +674,8 @@ export function GuestMessages({
 
   const dispatchVoiceNoteBlob = React.useCallback(
     async (blob: Blob, filename?: string) => {
-      if (!activeReservation || !onSendVoiceNote) return
+      if (!activeReservation || !onSendVoiceNote || sendingRef.current) return
+      sendingRef.current = true
       setSending(true)
       setSendNonce((n) => n + 1)
       try {
@@ -634,6 +691,7 @@ export function GuestMessages({
           }
         }
       } finally {
+        sendingRef.current = false
         setSending(false)
       }
     },
@@ -945,6 +1003,8 @@ export function GuestMessages({
   const handleThreadPointerDown = (e: React.PointerEvent<HTMLElement>) => {
     if (e.pointerType === "mouse" || window.innerWidth >= 1024) return
     if (e.clientX > 28) return
+    const target = e.target as HTMLElement | null
+    if (target?.closest("form, textarea, button, [data-no-edge-swipe]")) return
     swipeGestureRef.current = {
       pointerId: e.pointerId,
       startX: e.clientX,
@@ -1039,7 +1099,7 @@ export function GuestMessages({
               type="button"
               aria-label="Previous photo"
               onClick={() => scrollToPhoto((photoIndex - 1 + photos.length) % photos.length)}
-              className="absolute top-1/2 left-2.5 flex size-7 -translate-y-1/2 items-center justify-center rounded-full bg-background/90 text-title shadow-float ring-1 ring-black/10 transition-transform duration-100 ease-out hover:bg-background active:scale-95 dark:shadow-none"
+              className="absolute top-1/2 left-2.5 flex size-7 -translate-y-1/2 items-center justify-center rounded-full bg-background/90 text-title shadow-float ring-1 ring-black/10 outline-none transition-transform duration-100 ease-out hover:bg-background focus-visible:ring-2 focus-visible:ring-ring/30 active:scale-95 dark:shadow-none"
             >
               <span
                 className="pointer-fine:hidden absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2"
@@ -1051,7 +1111,7 @@ export function GuestMessages({
               type="button"
               aria-label="Next photo"
               onClick={() => scrollToPhoto((photoIndex + 1) % photos.length)}
-              className="absolute top-1/2 right-2.5 flex size-7 -translate-y-1/2 items-center justify-center rounded-full bg-background/90 text-title shadow-float ring-1 ring-black/10 transition-transform duration-100 ease-out hover:bg-background active:scale-95 dark:shadow-none"
+              className="absolute top-1/2 right-2.5 flex size-7 -translate-y-1/2 items-center justify-center rounded-full bg-background/90 text-title shadow-float ring-1 ring-black/10 outline-none transition-transform duration-100 ease-out hover:bg-background focus-visible:ring-2 focus-visible:ring-ring/30 active:scale-95 dark:shadow-none"
             >
               <span
                 className="pointer-fine:hidden absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2"
@@ -1191,7 +1251,7 @@ export function GuestMessages({
             <button
               type="button"
               onClick={handleCopyCode}
-              className="relative inline-flex items-center gap-1 rounded-md px-2 py-1 text-sm font-medium text-muted-foreground transition-colors duration-100 ease-out hover:bg-panel hover:text-title active:bg-panel sm:text-xs"
+              className="relative inline-flex items-center gap-1 rounded-md px-2 py-1 text-sm font-medium text-muted-foreground outline-none transition-colors duration-100 ease-out hover:bg-panel hover:text-title focus-visible:ring-2 focus-visible:ring-ring/30 active:bg-panel sm:text-xs"
             >
               <span
                 className="pointer-fine:hidden absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2"
@@ -1274,36 +1334,30 @@ export function GuestMessages({
         <div className="shrink-0 space-y-3 px-4 pt-4 pb-3">
           <div className="flex items-center justify-between gap-2">
             <h1 className="text-xl font-semibold tracking-tight text-title">Messages</h1>
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1.5">
               <Button
                 type="button"
                 variant={searchOpen ? "secondary" : "ghost"}
-                size="icon-sm"
+                size="icon"
                 aria-label="Search messages"
+                aria-expanded={searchOpen}
                 onClick={() => {
                   setSearchOpen((prev) => !prev)
                   if (searchOpen) setSearchQuery("")
                 }}
-                className="relative rounded-full"
+                className="size-10 rounded-full sm:size-8"
               >
-                <span
-                  className="pointer-fine:hidden absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2"
-                  aria-hidden="true"
-                />
                 <SearchIcon className="size-4 shrink-0" />
               </Button>
               <Button
                 type="button"
                 variant="ghost"
-                size="icon-sm"
+                size="icon"
                 aria-label="Toggle unread filter"
+                aria-pressed={filter === "unread"}
                 onClick={() => setFilter((f) => (f === "all" ? "unread" : "all"))}
-                className="relative rounded-full"
+                className="size-10 rounded-full sm:size-8"
               >
-                <span
-                  className="pointer-fine:hidden absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2"
-                  aria-hidden="true"
-                />
                 <Settings2Icon className="size-4 shrink-0" />
               </Button>
             </div>
@@ -1332,7 +1386,7 @@ export function GuestMessages({
               aria-selected={filter === "all"}
               onClick={() => setFilter("all")}
               className={cn(
-                "rounded-full px-3.5 py-1.5 text-sm font-medium transition-transform duration-100 ease-out active:scale-[0.97] sm:text-xs",
+                "rounded-full px-3.5 py-1.5 text-sm font-medium outline-none transition-transform duration-100 ease-out focus-visible:ring-2 focus-visible:ring-ring/30 active:scale-[0.97] sm:text-xs",
                 filter === "all"
                   ? "bg-primary text-primary-foreground"
                   : "bg-panel text-muted-foreground hover:text-title"
@@ -1346,7 +1400,7 @@ export function GuestMessages({
               aria-selected={filter === "unread"}
               onClick={() => setFilter("unread")}
               className={cn(
-                "rounded-full px-3.5 py-1.5 text-sm font-medium tabular-nums transition-transform duration-100 ease-out active:scale-[0.97] sm:text-xs",
+                "rounded-full px-3.5 py-1.5 text-sm font-medium tabular-nums outline-none transition-transform duration-100 ease-out focus-visible:ring-2 focus-visible:ring-ring/30 active:scale-[0.97] sm:text-xs",
                 filter === "unread"
                   ? "bg-primary text-primary-foreground"
                   : "bg-panel text-muted-foreground hover:text-title"
@@ -1435,8 +1489,9 @@ export function GuestMessages({
             <div className="mt-4 border-t border-border/60 px-2 pt-3">
               <button
                 type="button"
+                aria-expanded={showPast}
                 onClick={() => setShowPast((prev) => !prev)}
-                className="flex w-full items-center justify-between rounded-lg px-2 py-2 text-left text-xs font-medium text-muted-foreground hover:bg-panel/60 hover:text-title"
+                className="flex w-full items-center justify-between rounded-lg px-2 py-2 text-left text-xs font-medium text-muted-foreground outline-none hover:bg-panel/60 hover:text-title focus-visible:ring-2 focus-visible:ring-ring/30"
               >
                 <span>Past conversations</span>
                 <ChevronRightIcon
@@ -1460,7 +1515,7 @@ export function GuestMessages({
                           type="button"
                           onClick={() => handleSelectThread(entry)}
                           className={cn(
-                            "flex w-full items-center gap-3 rounded-xl px-2.5 py-2.5 text-left",
+                            "flex w-full items-center gap-3 rounded-xl px-2.5 py-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/30",
                             isSelected ? "bg-panel" : "hover:bg-panel/60"
                           )}
                         >
@@ -1512,6 +1567,9 @@ export function GuestMessages({
       >
         {/* Thread header with subtle live Shdr21 shader + Voice & Call buttons */}
         <div className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-border/70 px-4 sm:h-16 sm:px-6">
+          <h1 className="sr-only lg:hidden">
+            {host.teamTitle} — {activeUnit.name}
+          </h1>
           <div className="flex min-w-0 items-center gap-2.5">
             <Button
               type="button"
@@ -1519,12 +1577,8 @@ export function GuestMessages({
               size="icon"
               aria-label="Back to conversations"
               onClick={() => setMobileView("list")}
-              className="relative -ml-2 shrink-0 rounded-full lg:hidden"
+              className="-ml-2 size-10 shrink-0 rounded-full sm:size-8 lg:hidden"
             >
-              <span
-                className="pointer-fine:hidden absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2"
-                aria-hidden="true"
-              />
               <ArrowLeftIcon className="size-4 shrink-0" />
             </Button>
 
@@ -1533,7 +1587,7 @@ export function GuestMessages({
               type="button"
               onClick={() => onOpenVoice(activeReservation.resourceId)}
               aria-label="Open Arbio Voice Concierge"
-              className="relative flex size-8 shrink-0 items-center justify-center"
+              className="relative flex size-8 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
             >
               <Shdr21
                 size={32}
@@ -1559,20 +1613,16 @@ export function GuestMessages({
             </div>
           </div>
 
-          {/* Call + Reservation panel toggle (uniform 32px height) */}
-          <div className="flex shrink-0 items-center gap-1.5">
+          {/* Call + Reservation panel toggle */}
+          <div className="flex shrink-0 items-center gap-2">
             <Button
               type="button"
               variant="tactile-soft"
               size="icon"
               aria-label="Call Arbio"
               onClick={() => onOpenCall(activeReservation.resourceId)}
-              className="relative rounded-lg"
+              className="size-10 rounded-lg sm:size-8"
             >
-              <span
-                className="pointer-fine:hidden absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2"
-                aria-hidden="true"
-              />
               <PhoneIcon className="size-3.5 shrink-0" />
             </Button>
 
@@ -1593,7 +1643,7 @@ export function GuestMessages({
               variant="tactile-soft"
               size="sm"
               onClick={() => setMobileSheetOpen(true)}
-              className="h-8 xl:hidden"
+              className="h-10 sm:h-8 xl:hidden"
             >
               Details
             </Button>
@@ -1614,6 +1664,10 @@ export function GuestMessages({
           <MessageScroller className="min-h-0 flex-1">
             <MessageScrollerViewport ref={scrollerViewportRef} className="px-4 py-5 sm:px-6">
               <MessageScrollerContent
+                role="log"
+                aria-live="polite"
+                aria-relevant="additions"
+                aria-label="Conversation messages"
                 aria-busy={isAgentWorking}
                 className="mx-auto w-full max-w-2xl gap-4 pb-2"
               >
@@ -1674,7 +1728,7 @@ export function GuestMessages({
 
                                   <div
                                     role="region"
-                                    aria-label="Technician visit permission request"
+                                    aria-label={`Visit permission request for ${card.vendorName || "technician"}`}
                                     data-testid={`entry-consent-card-${card.decisionTicketId}`}
                                     className="w-full max-w-md space-y-3 rounded-2xl border border-border bg-panel p-4 text-sm shadow-xs dark:border-white/10"
                                   >
@@ -1719,7 +1773,7 @@ export function GuestMessages({
                                             size="sm"
                                             disabled={isBusy}
                                             onClick={() => void handleEntryConsentAnswer(card, "yes")}
-                                            className="min-h-9 flex-1 justify-center gap-1.5"
+                                            className="min-h-11 flex-1 justify-center gap-1.5 sm:min-h-9"
                                           >
                                             <CheckIcon className="size-3.5 shrink-0" />
                                             <span>
@@ -1732,7 +1786,7 @@ export function GuestMessages({
                                             size="sm"
                                             disabled={isBusy}
                                             onClick={() => void handleEntryConsentAnswer(card, "no")}
-                                            className="min-h-9 flex-1 justify-center gap-1.5"
+                                            className="min-h-11 flex-1 justify-center gap-1.5 sm:min-h-9"
                                           >
                                             <XIcon className="size-3.5 shrink-0" />
                                             <span>
@@ -1833,7 +1887,8 @@ export function GuestMessages({
                             /^Sent \d+ photos$/.test(msg.body)) &&
                           displayPhotos.length > 0
 
-                        const isSeen = isGuest && seenGuestMessageIds.has(msg.id)
+                        const isOptimistic = isGuest && msg.id.startsWith("msg-opt-")
+                        const isSeen = isGuest && !isOptimistic && seenGuestMessageIds.has(msg.id)
                         const showFooter =
                           isGuest ||
                           (!isGuest && isAutomated && msg.claimCheck?.passed)
@@ -1991,20 +2046,40 @@ export function GuestMessages({
                                 {showFooter && (
                                   <MessageFooter className="gap-1.5 px-0 text-[0.6875rem] text-faint">
                                     {isGuest ? (
-                                      <span
-                                        className="inline-flex items-center"
-                                        title={isSeen ? "Seen" : "Sent"}
-                                        aria-label={isSeen ? "Seen" : "Sent"}
-                                      >
-                                        {isSeen ? (
-                                          <CheckSeenIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                                        ) : (
-                                          <CheckSentIcon className="size-3.5 shrink-0 text-faint" />
-                                        )}
-                                      </span>
+                                      isOptimistic ? (
+                                        <span className="inline-flex items-center gap-1 text-faint">
+                                          Sending…
+                                        </span>
+                                      ) : (
+                                        <span
+                                          className="inline-flex items-center"
+                                          title={isSeen ? "Seen" : "Sent"}
+                                        >
+                                          {isSeen ? (
+                                            <>
+                                              <CheckSeenIcon
+                                                aria-hidden="true"
+                                                className="size-3.5 shrink-0 text-muted-foreground"
+                                              />
+                                              <span className="sr-only">Seen</span>
+                                            </>
+                                          ) : (
+                                            <>
+                                              <CheckSentIcon
+                                                aria-hidden="true"
+                                                className="size-3.5 shrink-0 text-faint"
+                                              />
+                                              <span className="sr-only">Sent</span>
+                                            </>
+                                          )}
+                                        </span>
+                                      )
                                     ) : (
                                       <>
-                                        <BadgeCheckIcon className="size-3 shrink-0" />
+                                        <BadgeCheckIcon
+                                          aria-hidden="true"
+                                          className="size-3 shrink-0"
+                                        />
                                         <span>Verified against stay records</span>
                                       </>
                                     )}
@@ -2069,21 +2144,53 @@ export function GuestMessages({
             </p>
 
             {/* Quick-ask pills aligned to the 16px rails with scroll-aware edge fade on both ends */}
-            <div className="flex scroll-fade-x snap-x snap-proximity items-center gap-1.5 overflow-x-auto pb-0.5 touch-pan-x [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            <div
+              data-no-edge-swipe
+              className="flex scroll-fade-x snap-x snap-proximity items-center gap-1.5 overflow-x-auto pb-0.5 touch-pan-x [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            >
               {QUICK_MESSAGE_PROMPTS.map((item) => (
                 <button
                   key={item.label}
                   type="button"
-                  onClick={() => {
-                    setSendNonce((n) => n + 1)
-                    void onSendMessage(activeReservation.resourceId, item.prompt)
-                  }}
-                  className="shrink-0 snap-start rounded-full bg-panel px-3.5 py-1.5 text-sm font-medium text-muted-foreground transition-[transform,background-color] duration-100 ease-out hover:bg-secondary hover:text-title active:scale-[0.97] sm:px-3 sm:py-1 sm:text-xs"
+                  disabled={sending}
+                  onClick={() => void handleQuickPrompt(item.prompt)}
+                  className="shrink-0 snap-start rounded-full bg-panel px-3.5 py-1.5 text-sm font-medium text-muted-foreground outline-none transition-[transform,background-color] duration-100 ease-out hover:bg-secondary hover:text-title focus-visible:ring-2 focus-visible:ring-ring/30 active:scale-[0.97] disabled:pointer-events-none disabled:opacity-50 sm:px-3 sm:py-1 sm:text-xs"
                 >
                   {item.label}
                 </button>
               ))}
             </div>
+
+            {sendError && (
+              <div
+                role="alert"
+                className="flex items-center justify-between gap-2 rounded-xl border border-destructive/25 bg-destructive-muted px-3 py-2 text-xs text-destructive"
+              >
+                <span className="min-w-0 flex-1 font-medium text-pretty">{sendError}</span>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={sending || (!draft.trim() && pendingPhotos.length === 0)}
+                    onClick={() => void handleSubmit()}
+                    className="h-7 border-destructive/30 bg-background text-destructive hover:bg-destructive/10"
+                  >
+                    Retry
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label="Dismiss send error"
+                    onClick={() => setSendErrorState(null)}
+                    className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                  >
+                    <XIcon className="size-3.5 shrink-0" />
+                  </Button>
+                </div>
+              </div>
+            )}
 
             {/* Hidden media pickers kept mounted across composer & voice recorder modes */}
             <input
@@ -2181,9 +2288,9 @@ export function GuestMessages({
                     }
                   }}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
+                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                       e.preventDefault()
-                      handleSubmit()
+                      void handleSubmit()
                     }
                   }}
                   placeholder={
@@ -2192,19 +2299,15 @@ export function GuestMessages({
                   className="w-full resize-none bg-transparent text-base text-foreground placeholder:text-faint outline-none sm:text-sm"
                 />
                 <div className="flex items-center justify-between gap-2 pt-1.5">
-                  <div className="-ml-1.5 flex items-center gap-0.5">
+                  <div className="-ml-1 flex items-center gap-2">
                     <Button
                       type="button"
                       variant="ghost"
-                      size="icon-sm"
+                      size="icon"
                       aria-label="Upload photo"
                       onClick={handleTriggerUpload}
-                      className="relative rounded-lg text-muted-foreground hover:text-title"
+                      className="size-10 shrink-0 rounded-lg text-muted-foreground hover:text-title sm:size-8"
                     >
-                      <span
-                        className="pointer-fine:hidden absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2"
-                        aria-hidden="true"
-                      />
                       <ImageIcon className="size-4 shrink-0" />
                     </Button>
 
@@ -2212,50 +2315,46 @@ export function GuestMessages({
                       <Button
                         type="button"
                         variant="ghost"
-                        size="icon-sm"
+                        size="icon"
                         aria-label="Record voice note"
                         onClick={() => void handleStartVoiceRecord()}
-                        className="relative rounded-lg text-muted-foreground hover:text-title"
+                        className="size-10 shrink-0 rounded-lg text-muted-foreground hover:text-title sm:size-8"
                       >
-                        <span
-                          className="pointer-fine:hidden absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2"
-                          aria-hidden="true"
-                        />
                         <MicIcon className="size-4 shrink-0" />
                       </Button>
                     )}
                   </div>
 
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-2">
                     {/* Squircle Voice Wave button right next to Send */}
                     <Button
                       type="button"
                       variant="tactile-soft"
-                      size="icon-sm"
+                      size="icon"
                       aria-label="Talk to Arbio voice agent"
                       onClick={() => onOpenVoice(activeReservation.resourceId, "ai_voice")}
-                      className="relative rounded-lg"
+                      className="size-10 shrink-0 rounded-lg sm:size-8"
                     >
-                      <span
-                        className="pointer-fine:hidden absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2"
-                        aria-hidden="true"
-                      />
                       <AudioWaveIcon className="size-4 shrink-0" />
                     </Button>
 
                     <Button
                       type="submit"
                       variant="default"
-                      size="icon-sm"
+                      size="icon"
                       disabled={sending || (!draft.trim() && pendingPhotos.length === 0)}
-                      aria-label="Send message"
-                      className="relative rounded-lg"
+                      aria-label={sending ? "Sending message" : "Send message"}
+                      aria-busy={sending || undefined}
+                      className="size-10 shrink-0 rounded-lg sm:size-8"
                     >
-                      <span
-                        className="pointer-fine:hidden absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2"
-                        aria-hidden="true"
-                      />
-                      <ArrowUpIcon className="size-4 shrink-0" />
+                      {sending ? (
+                        <span
+                          aria-hidden="true"
+                          className="size-4 animate-spin rounded-full border-2 border-current border-t-transparent"
+                        />
+                      ) : (
+                        <ArrowUpIcon className="size-4 shrink-0" aria-hidden="true" />
+                      )}
                     </Button>
                   </div>
                 </div>

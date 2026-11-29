@@ -156,8 +156,17 @@ function getJobEstimateBadge(
   if (job.entryRequired) {
     return { label: "Guest entry required", variant: "warning" }
   }
-  if (job.quoteRequired && job.costEstimateEur != null && job.rawStatus === "accepted") {
-    return { label: `${formatEurCompact(job.costEstimateEur)} approved`, variant: "success" }
+  if (
+    job.quoteRequired &&
+    job.costEstimateEur != null &&
+    job.rawStatus !== "on_hold" &&
+    job.rawStatus !== "cancelled"
+  ) {
+    const approved = (job.budgetCeilingEur ?? -1) >= job.costEstimateEur
+    return {
+      label: `${formatEurCompact(job.costEstimateEur)} ${approved ? "approved" : "submitted"}`,
+      variant: "success",
+    }
   }
   return null
 }
@@ -1071,7 +1080,7 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
   const currentOfferAcceptLabel = (() => {
     if (!currentOffer) return ""
     const job = currentOffer.job
-    if (job?.quoteRequired && job.rawStatus === "offered") {
+    if (job && needsEstimate(job) && job.rawStatus === "offered") {
       return "Accept to Quote"
     }
     if (job && needsEstimate(job)) {
@@ -1079,6 +1088,9 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
     }
     if (job?.rawStatus === "on_hold") {
       return "View Estimate"
+    }
+    if (job?.rawStatus === "offered" && job.scheduledTime) {
+      return `Accept Assignment · ${job.scheduledTime}`
     }
     if (job?.entryRequired && job.rawStatus === "accepted") {
       return "Request Guest Entry"
@@ -1886,19 +1898,21 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
                 <span>
                   {isAcceptingOffer
                     ? "Accepting…"
-                    : currentOffer.job?.quoteRequired && currentOffer.job.rawStatus === "offered"
+                    : currentOffer.job && needsEstimate(currentOffer.job) && currentOffer.job.rawStatus === "offered"
                       ? "Accept to Quote"
                       : currentOffer.job && needsEstimate(currentOffer.job)
                         ? "Give Estimate"
                         : currentOffer.job?.rawStatus === "on_hold"
                           ? "View Estimate"
-                          : currentOffer.job?.entryRequired && currentOffer.job.rawStatus === "accepted"
-                            ? "Request Guest Entry"
-                            : currentOffer.job?.ticketId != null && currentOffer.job.rawStatus === "accepted"
-                              ? "Open Ticket & Proof"
-                              : currentOffer.job?.ticketId != null && currentOffer.job.costEstimateEur == null
-                                ? "Accept Dispatch"
-                                : `Accept · ${currentOffer.payoutLabel}`}
+                          : currentOffer.job?.rawStatus === "offered" && currentOffer.job.scheduledTime
+                            ? `Accept Assignment · ${currentOffer.job.scheduledTime}`
+                            : currentOffer.job?.entryRequired && currentOffer.job.rawStatus === "accepted"
+                              ? "Request Guest Entry"
+                              : currentOffer.job?.ticketId != null && currentOffer.job.rawStatus === "accepted"
+                                ? "Open Ticket & Proof"
+                                : currentOffer.job?.ticketId != null && currentOffer.job.costEstimateEur == null
+                                  ? "Accept Dispatch"
+                                  : `Accept · ${currentOffer.payoutLabel}`}
                 </span>
               </Button>
               <Button

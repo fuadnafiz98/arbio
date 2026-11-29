@@ -298,9 +298,20 @@ export function formatDateRange(arrival: string, departure: string): string {
   return `${MONTHS[am - 1]} ${ad} – ${MONTHS[dm - 1]} ${dd}`
 }
 
+const BERLIN_TIME_FORMATTER = new Intl.DateTimeFormat("de-DE", {
+  timeZone: "Europe/Berlin",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+})
+
 export function formatMessageTime(iso: string): string {
   if (!iso.includes("T")) return iso
-  return iso.split("T")[1]?.slice(0, 5) ?? ""
+  const parsed = new Date(iso)
+  if (Number.isNaN(parsed.getTime())) {
+    return iso.split("T")[1]?.slice(0, 5) ?? ""
+  }
+  return BERLIN_TIME_FORMATTER.format(parsed)
 }
 
 export function formatDayDivider(iso: string): string {
@@ -408,7 +419,7 @@ export function buildGuestNotices({
           ? `${unit.propertyName} building update`
           : cs.status === "resolved"
             ? "Request resolved"
-            : "Heating support update",
+            : cs.title || "Support update",
       body: cs.guestFacingStatus,
       meta: `Updated ${cs.timeline[cs.timeline.length - 1]?.at ?? "today"} · Arbio ${cs.city}`,
       reservationId: reservation.resourceId,

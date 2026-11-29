@@ -122,16 +122,39 @@ function getJobCommentProofCount(job: FieldJob): number {
   )
 }
 
+const HEADER_WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const
+const HEADER_MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const
+
+function formatShiftDateBadge(isoOrDate: string): string {
+  const [y, m, d] = isoOrDate.slice(0, 10).split("-").map(Number)
+  if (!y || !m || !d) return "Sat 28 Nov"
+  const date = new Date(Date.UTC(y, m - 1, d))
+  return `${HEADER_WEEKDAYS[date.getUTCDay()]} ${d} ${HEADER_MONTHS[m - 1]}`
+}
+
 function matchesVendorWorkerScope(
   job: FieldJob,
   actor?: DevActorClaims
 ): boolean {
-  if (!actor || job.ticketId == null) return true
-  const selectedVendorId = actor.vendor_id ?? null
-  if (selectedVendorId != null && job.vendorId != null && job.vendorId !== selectedVendorId) {
+  if (job.ticketId == null) return true
+  const selectedVendorId = actor?.vendor_id ?? null
+  if (job.vendorId == null || (selectedVendorId != null && job.vendorId !== selectedVendorId)) {
     return false
   }
-  const selectedWorkerId = actor.worker_id ?? null
+  const selectedWorkerId = actor?.worker_id ?? null
   const jobWorkerId = job.workerId ?? null
   if (selectedWorkerId != null && jobWorkerId != null && jobWorkerId !== selectedWorkerId) {
     return false
@@ -190,8 +213,17 @@ function getJobEstimateBadge(
   if (job.entryRequired) {
     return { label: "Guest entry required", variant: "warning" }
   }
-  if (job.quoteRequired && job.costEstimateEur != null && job.rawStatus === "accepted") {
-    return { label: `${formatEurCompact(job.costEstimateEur)} approved`, variant: "success" }
+  if (
+    job.quoteRequired &&
+    job.costEstimateEur != null &&
+    job.rawStatus !== "on_hold" &&
+    job.rawStatus !== "cancelled"
+  ) {
+    const approved = (job.budgetCeilingEur ?? -1) >= job.costEstimateEur
+    return {
+      label: `${formatEurCompact(job.costEstimateEur)} ${approved ? "approved" : "submitted"}`,
+      variant: "success",
+    }
   }
   return null
 }
@@ -383,6 +415,7 @@ function BatteryBar({ level }: { level: number | null }) {
 
 export function VendorTechnicianPage() {
   const {
+    snapshotAt,
     smartLocks,
     cases,
     jobs,
@@ -523,12 +556,18 @@ export function VendorTechnicianPage() {
   const defaultVendorPersona = React.useMemo(() => {
     if (vendorPersonas.length === 0) return undefined
     const textOf = (p: DevPersona) => `${p.label} ${p.claims.name ?? ""}`.toLowerCase()
+    const isWorker = (p: DevPersona) => p.claims.worker_id != null
+    const isTech = (p: DevPersona) =>
+      /tech|handwerk|installat|plumb|maint|electr|heat/i.test(textOf(p))
+    const isNonCleaner = (p: DevPersona) => !/clean|housekeep|sauber/i.test(textOf(p))
     return (
+      vendorPersonas.find((p) => isWorker(p) && textOf(p).includes("kowalczyk")) ??
+      vendorPersonas.find((p) => isWorker(p) && isTech(p)) ??
+      vendorPersonas.find((p) => isWorker(p) && isNonCleaner(p)) ??
       vendorPersonas.find((p) => textOf(p).includes("kowalczyk")) ??
-      vendorPersonas.find((p) =>
-        /tech|handwerk|installat|plumb|maint|electr|heat/i.test(textOf(p))
-      ) ??
-      vendorPersonas.find((p) => !/clean|housekeep|sauber/i.test(textOf(p))) ??
+      vendorPersonas.find((p) => isTech(p)) ??
+      vendorPersonas.find((p) => isNonCleaner(p)) ??
+      vendorPersonas.find((p) => isWorker(p)) ??
       vendorPersonas[0]
     )
   }, [vendorPersonas])
@@ -1162,7 +1201,9 @@ export function VendorTechnicianPage() {
                 <h1 className="text-lg font-semibold tracking-tight text-balance text-title sm:text-xl">
                   Technician Dispatch
                 </h1>
-                <span className="hidden font-mono text-xs text-faint sm:inline">Sat 28 Nov</span>
+                <span className="hidden font-mono text-xs text-faint sm:inline">
+                  {formatShiftDateBadge(snapshotAt)}
+                </span>
               </div>
               <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
                 {openBackendJobs.length > 0 && (
@@ -1191,7 +1232,7 @@ export function VendorTechnicianPage() {
 
             <div className="flex flex-wrap items-center gap-2">
               {vendorPersonas.length > 0 && (
-                <label className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-panel px-2.5 py-1 text-xs ring-1 ring-border/70">
+                <label className="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-panel px-2.5 py-1 text-xs ring-1 ring-border/70 sm:min-h-9">
                   <span className="font-mono text-[10px] font-semibold tracking-wide text-faint uppercase">
                     Vendor
                   </span>
@@ -1199,7 +1240,7 @@ export function VendorTechnicianPage() {
                     aria-label="Select active vendor persona"
                     value={activeVendorPersonaKey}
                     onChange={(e) => setSelectedVendorKey(e.target.value)}
-                    className="max-w-48 truncate bg-transparent py-0.5 text-xs font-medium text-title outline-none"
+                    className="min-h-11 max-w-48 truncate bg-transparent py-0.5 text-base font-medium text-title outline-none sm:min-h-9 sm:text-sm"
                   >
                     {vendorPersonas.map((p) => {
                       const personaKey = getVendorPersonaKey(p)
@@ -1226,6 +1267,7 @@ export function VendorTechnicianPage() {
           <VendorTimeOffCard
             key={activeVendorPersonaKey || "default"}
             workerLabel={activeVendorPersona?.label ?? activeVendorAuthorName}
+            defaultDate={snapshotAt.slice(0, 10)}
             onSubmitTimeOff={({ from, to, reason }) =>
               reportVendorTimeOff(
                 {
@@ -1292,6 +1334,11 @@ export function VendorTechnicianPage() {
                       const estimateNeeded = needsEstimate(job)
                       const estimateBadge = getJobEstimateBadge(job)
                       const isVendorMismatch = !matchesVendorWorkerScope(job, selectedVendorActor)
+                      const isAcceptable = Boolean(
+                        job.vendorId != null &&
+                          !isVendorMismatch &&
+                          (job.rawStatus === "offered" || job.rawStatus === "open")
+                      )
                       const isStarted = Boolean(job.startedAt || job.rawStatus === "in_progress")
                       const commentProofCount = getJobCommentProofCount(job)
                       const rawStatusVariant =
@@ -1342,6 +1389,19 @@ export function VendorTechnicianPage() {
                               <Badge variant="secondary" className="rounded-md text-[11px] capitalize">
                                 {job.department}
                               </Badge>
+                              {(job.scheduledDate || job.scheduledTime) && (
+                                <Badge
+                                  variant="secondary"
+                                  className="gap-1 rounded-md font-mono text-[11px] tabular-nums"
+                                >
+                                  <ClockIcon className="size-3 shrink-0" aria-hidden="true" />
+                                  <span>
+                                    {job.scheduledDate ? formatShiftDateBadge(job.scheduledDate) : ""}
+                                    {job.scheduledDate && job.scheduledTime ? " · " : ""}
+                                    {job.scheduledTime ?? ""}
+                                  </span>
+                                </Badge>
+                              )}
                               {isVendorMismatch && (
                                 <Badge variant="warning" className="rounded-md text-[11px]">
                                   Assigned to {job.assignees[0] ?? `vendor #${job.vendorId}`}
@@ -1396,7 +1456,7 @@ export function VendorTechnicianPage() {
                           )}
 
                           <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
-                            {isOffered && job.quoteRequired ? (
+                            {isAcceptable && estimateNeeded ? (
                               <>
                                 <Button
                                   type="button"
@@ -1469,10 +1529,10 @@ export function VendorTechnicianPage() {
                               </Button>
                             ) : isCancelled ? null : (
                               <>
-                                {isOffered && (
+                                {isAcceptable && (
                                   <Button
                                     type="button"
-                                    variant="default"
+                                    variant="brand"
                                     disabled={acceptingJobId === job.jobId}
                                     onClick={() =>
                                       void handleAcceptVendorJob(job.jobId, {
@@ -1485,27 +1545,34 @@ export function VendorTechnicianPage() {
                                   >
                                     <CheckIcon className="size-4 shrink-0" />
                                     <span>
-                                      {acceptingJobId === job.jobId ? "Accepting…" : "Accept"}
+                                      {acceptingJobId === job.jobId
+                                        ? "Accepting…"
+                                        : job.scheduledTime
+                                          ? `Accept Assignment (${job.scheduledTime})`
+                                          : "Accept Assignment"}
                                     </span>
                                   </Button>
                                 )}
                                 <Button
                                   type="button"
-                                  variant="brand"
+                                  variant={isAcceptable ? "secondary" : "brand"}
                                   onClick={() =>
                                     setTicketTarget({ kind: "job", jobId: job.jobId })
                                   }
-                                  className="col-span-2 min-h-11 gap-1.5 px-3 sm:col-span-1 sm:min-h-9"
+                                  className={cn(
+                                    "col-span-2 min-h-11 gap-1.5 px-3 sm:col-span-1 sm:min-h-9",
+                                    isAcceptable && "bg-background text-title hover:bg-chip"
+                                  )}
                                 >
                                   <PenIcon className="size-4 shrink-0" />
-                                  <span>Complete / Proof</span>
+                                  <span>{isAcceptable ? "Details & Proof" : "Complete / Proof"}</span>
                                   {commentProofCount > 0 && (
                                     <span className="inline-flex min-w-4.5 shrink-0 items-center justify-center rounded-md bg-background/20 px-1 font-mono text-[10px] leading-tight font-semibold tabular-nums">
                                       {commentProofCount}
                                     </span>
                                   )}
                                 </Button>
-                                {!quoteBlocked && (
+                                {!quoteBlocked && !isAcceptable && !(job.plannerManaged && !isStarted) && (
                                   <Button
                                     type="button"
                                     variant="secondary"
@@ -1624,8 +1691,11 @@ export function VendorTechnicianPage() {
                         linkedBackendJob && isQuoteOrHoldBlocked(linkedBackendJob)
                       )
                       const linkedJobMismatch = Boolean(
-                        linkedBackendJob?.vendorId != null &&
-                          selectedVendorActor?.vendor_id !== linkedBackendJob.vendorId
+                        linkedBackendJob &&
+                          ((linkedBackendJob.vendorId != null &&
+                            selectedVendorActor?.vendor_id !== linkedBackendJob.vendorId) ||
+                            (linkedBackendJob.workerId != null &&
+                              selectedVendorActor?.worker_id !== linkedBackendJob.workerId))
                       )
 
                       return (
@@ -1808,14 +1878,18 @@ export function VendorTechnicianPage() {
 
                           {/* Fewest-Click Action Bar (44px min touch targets & balanced 2-col symmetry on mobile) */}
                           <div className="grid grid-cols-2 gap-2 pt-0.5 sm:flex sm:flex-wrap sm:items-center">
-                            {linkedBackendJob?.ticketId != null && linkedBackendJob.rawStatus === "offered" && (
+                            {linkedBackendJob?.ticketId != null &&
+                              linkedBackendJob.vendorId != null &&
+                              !linkedJobMismatch &&
+                              (linkedBackendJob.rawStatus === "offered" ||
+                                linkedBackendJob.rawStatus === "open") && (
                               <Button
                                 type="button"
-                                variant={linkedBackendJob.quoteRequired ? "brand" : "default"}
+                                variant={needsEstimate(linkedBackendJob) ? "brand" : "default"}
                                 disabled={acceptingJobId === linkedBackendJob.jobId}
                                 onClick={() =>
                                   void handleAcceptVendorJob(linkedBackendJob.jobId, {
-                                    openDrawerOnSuccess: Boolean(linkedBackendJob.quoteRequired),
+                                    openDrawerOnSuccess: needsEstimate(linkedBackendJob),
                                     ...(linkedBackendJob.plannerManaged
                                       ? { offerGeneration: linkedBackendJob.offerGeneration ?? null }
                                       : {}),
@@ -1827,9 +1901,11 @@ export function VendorTechnicianPage() {
                                 <span>
                                   {acceptingJobId === linkedBackendJob.jobId
                                     ? "Accepting…"
-                                    : linkedBackendJob.quoteRequired
+                                    : needsEstimate(linkedBackendJob)
                                       ? "Accept to Quote"
-                                      : "Accept"}
+                                      : linkedBackendJob.scheduledTime
+                                        ? `Accept Assignment (${linkedBackendJob.scheduledTime})`
+                                        : "Accept Assignment"}
                                 </span>
                               </Button>
                             )}
@@ -1850,7 +1926,8 @@ export function VendorTechnicianPage() {
                                   <PenIcon className="size-4 shrink-0" />
                                   <span>
                                     {needsEstimate(linkedBackendJob)
-                                      ? linkedBackendJob.rawStatus === "offered"
+                                      ? linkedBackendJob.rawStatus === "offered" ||
+                                        linkedBackendJob.rawStatus === "open"
                                         ? "Open Estimate"
                                         : "Give Estimate"
                                       : "View Estimate"}
@@ -2211,7 +2288,7 @@ export function VendorTechnicianPage() {
 
           {/* PRIORITY 4 — COMPLETED THIS SHIFT (Always expanded in mobile Done tab; quiet collapsible footer on desktop) */}
           <section
-            aria-labelledby="completed-shift-heading"
+            aria-label="Completed this shift"
             className={cn(
               "min-w-0 lg:border-t lg:border-border/70 lg:pt-4",
               activeMobileTab === "done" ? "block" : "hidden lg:block"
@@ -2850,8 +2927,8 @@ function BacklogSectionContent({
             const estimateBadge = getJobEstimateBadge(job)
             const isVendorMismatch = Boolean(
               job.ticketId != null &&
-                job.vendorId != null &&
-                selectedVendorActor?.vendor_id !== job.vendorId
+                ((job.vendorId != null && selectedVendorActor?.vendor_id !== job.vendorId) ||
+                  (job.workerId != null && selectedVendorActor?.worker_id !== job.workerId))
             )
             const commentProofCount = getJobCommentProofCount(job)
             return (
@@ -2934,21 +3011,26 @@ function BacklogSectionContent({
                 )}
 
                 <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
-                  {job.ticketId != null && job.rawStatus === "offered" && (
+                  {job.ticketId != null &&
+                    job.vendorId != null &&
+                    !isVendorMismatch &&
+                    (job.rawStatus === "offered" || job.rawStatus === "open") && (
                     <Button
                       type="button"
-                      variant={job.quoteRequired ? "brand" : "default"}
+                      variant={needsEstimate(job) ? "brand" : "default"}
                       disabled={acceptingJobId === job.jobId}
-                      onClick={() => onAcceptJob(job.jobId, Boolean(job.quoteRequired))}
+                      onClick={() => onAcceptJob(job.jobId, needsEstimate(job))}
                       className="col-span-2 min-h-11 gap-1.5 px-3 sm:col-span-1 sm:min-h-9"
                     >
                       <CheckIcon className="size-4 shrink-0" />
                       <span>
                         {acceptingJobId === job.jobId
                           ? "Accepting…"
-                          : job.quoteRequired
+                          : needsEstimate(job)
                             ? "Accept to Quote"
-                            : "Accept"}
+                            : job.scheduledTime
+                              ? `Accept Assignment (${job.scheduledTime})`
+                              : "Accept Assignment"}
                       </span>
                     </Button>
                   )}
@@ -2966,7 +3048,7 @@ function BacklogSectionContent({
                         <PenIcon className="size-4 shrink-0" />
                         <span>
                           {needsEstimate(job)
-                            ? job.rawStatus === "offered"
+                            ? job.rawStatus === "offered" || job.rawStatus === "open"
                               ? "Open Estimate"
                               : "Give Estimate"
                             : "View Estimate"}

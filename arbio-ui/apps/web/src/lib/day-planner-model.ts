@@ -204,13 +204,91 @@ function datePart(value: string | null | undefined): string {
   return (value ?? "").trim().slice(0, 10)
 }
 
-function hasProofValue(proof: unknown): boolean {
+function proofEntriesSatisfyType(proof: unknown, proofType: string | null | undefined): boolean {
   if (proof == null) return false
+  const required = normalizeToken(proofType)
   if (typeof proof === "boolean") return proof
-  if (typeof proof === "string") return proof.trim().length > 0
-  if (Array.isArray(proof)) return proof.length > 0
-  if (typeof proof === "object") return Object.keys(proof).length > 0
-  return true
+  if (typeof proof === "string") {
+    if (required === "photo") return /\/api\/v1\/(uploads|ui\/media)\/|^https?:\/\//i.test(proof.trim())
+    return proof.trim().length > 0
+  }
+  const entries: unknown[] = Array.isArray(proof) ? proof : [proof]
+  if (entries.length === 0) return false
+  for (const entry of entries) {
+    if (entry == null) continue
+    if (typeof entry === "string") {
+      if (required === "photo") {
+        if (/\/api\/v1\/(uploads|ui\/media)\/|^https?:\/\//i.test(entry.trim())) return true
+      } else if (entry.trim().length > 0) {
+        return true
+      }
+      continue
+    }
+    if (typeof entry !== "object") continue
+    const rec = entry as Record<string, unknown>
+    const kind = normalizeToken(typeof rec.kind === "string" ? rec.kind : "")
+    if (required === "photo") {
+      const hasUrl = typeof rec.url === "string" && rec.url.trim().length > 0
+      const hasUrls =
+        Array.isArray(rec.urls) &&
+        rec.urls.some((u) => typeof u === "string" && u.trim().length > 0)
+      if ((kind === "photo" || kind === "" || kind === "image") && (hasUrl || hasUrls)) {
+        return true
+      }
+    } else if (required === "staff_note") {
+      const note =
+        typeof rec.note === "string"
+          ? rec.note.trim()
+          : typeof rec.text === "string"
+            ? rec.text.trim()
+            : ""
+      if (note.length > 0 && (kind === "staff_note" || kind === "" || kind === "note")) {
+        return true
+      }
+    } else if (required === "reading" || required === "device_reading") {
+      if (kind === "reading" || kind === "device_reading" || rec.value != null || rec.matched === true) {
+        return true
+      }
+    } else if (Object.keys(rec).length > 0) {
+      return true
+    }
+  }
+  return false
+}
+
+function hasVerifiedProofForSlot(params: {
+  stage: SlotDispatchStage
+  ticketStatus: string | null | undefined
+  proofType: string | null | undefined
+  proof: unknown
+  proofLogs?: FieldJob["proofLogs"]
+}): boolean {
+  const statusToken = normalizeToken(params.ticketStatus)
+  const serverCompleted =
+    params.stage === "completed" ||
+    statusToken === "proven" ||
+    statusToken === "closed" ||
+    statusToken === "complete"
+  if (!serverCompleted) return false
+
+  if (proofEntriesSatisfyType(params.proof, params.proofType)) {
+    return true
+  }
+
+  const required = normalizeToken(params.proofType)
+  const logs = params.proofLogs ?? []
+  if (required === "photo") {
+    return logs.some((log) =>
+      (log.attachments ?? []).some((att) => att.kind === "image" && Boolean(att.url?.trim())),
+    )
+  }
+  if (required === "staff_note") {
+    return logs.some((log) => Boolean(log.text?.trim()))
+  }
+  if (!required) {
+    return logs.length > 0
+  }
+  return false
 }
 
 function extractTimeLabel(value: string | null | undefined): string | null {
@@ -948,9 +1026,13 @@ export function buildDayPlannerModel(input: DayPlannerModelInput): DayPlannerMod
         isArrivalCritical,
         isNeglectedWork,
         proofType: item.proof_type ?? matchingJob?.proofType ?? null,
-        hasProof:
-          hasProofValue(item.proof) ||
-          Boolean(matchingJob?.proofLogs && matchingJob.proofLogs.length > 0),
+        hasProof: hasVerifiedProofForSlot({
+          stage,
+          ticketStatus: item.ticket_status || matchingTicket?.status || item.status,
+          proofType: item.proof_type ?? matchingJob?.proofType ?? null,
+          proof: item.proof,
+          proofLogs: matchingJob?.proofLogs,
+        }),
         offerGeneration: item.offer_generation ?? matchingJob?.offerGeneration ?? null,
         readyAt: item.ready_at ?? null,
         model: item.model ?? null,
@@ -1034,7 +1116,13 @@ export function buildDayPlannerModel(input: DayPlannerModelInput): DayPlannerMod
           isArrivalCritical,
           isNeglectedWork,
           proofType: job.proofType ?? null,
-          hasProof: Boolean(job.proofLogs && job.proofLogs.length > 0),
+          hasProof: hasVerifiedProofForSlot({
+            stage,
+            ticketStatus: matchingTicket?.status ?? job.rawStatus ?? job.status,
+            proofType: job.proofType ?? null,
+            proof: undefined,
+            proofLogs: job.proofLogs,
+          }),
           offerGeneration: job.offerGeneration ?? null,
           readyAt: null,
           model: null,

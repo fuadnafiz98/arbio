@@ -3462,6 +3462,9 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       if (!targetJob || targetJob.ticketId == null) {
         return { ok: false, error: "This job does not have a live backend ticket." }
       }
+      if (targetJob.costEstimateEur != null) {
+        return { ok: false, error: "An estimate has already been submitted for this ticket." }
+      }
       if (!Number.isFinite(payload.amountEur) || payload.amountEur < 0) {
         return { ok: false, error: "Enter a valid non-negative estimate amount." }
       }

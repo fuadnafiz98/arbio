@@ -196,7 +196,7 @@ function VendorJobStartAndDeclineBarInner({
                   type="button"
                   variant="brand"
                   size="lg"
-                  disabled={starting || declining}
+                  disabled={starting || declining || Boolean(startBlockedHint)}
                   onClick={() => void handleStartWork()}
                   className="min-h-10 min-w-0 flex-1 whitespace-normal text-center sm:flex-none sm:px-4"
                 >

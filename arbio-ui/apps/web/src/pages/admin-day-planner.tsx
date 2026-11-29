@@ -21,6 +21,7 @@ import { AdminHeader } from "@/components/admin/admin-header"
 import { DayPlannerBuildingGrid } from "@/components/admin/day-planner-building-grid"
 import { DayPlannerWorkerRail } from "@/components/admin/day-planner-worker-rail"
 import { OperationalIntakePanel } from "@/components/admin/operational-intake-panel"
+import { OperatingLessons } from "@/components/admin/operating-lessons"
 import { ServerWorkInbox } from "@/components/admin/server-work-inbox"
 import { TaskDetailSheet } from "@/components/admin/task-detail-sheet"
 import { SegmentedFilter } from "@/components/segmented-filter"
@@ -152,6 +153,22 @@ function collectConfirmedVacancyReservationIds(
   return confirmed
 }
 
+function mergeServerTickets(
+  openTickets: ServerTicketRecord[],
+  provenTickets: ServerTicketRecord[]
+): ServerTicketRecord[] {
+  const byId = new Map<number, ServerTicketRecord>()
+  for (const ticket of openTickets) {
+    byId.set(ticket.id, ticket)
+  }
+  for (const ticket of provenTickets) {
+    if (!byId.has(ticket.id)) {
+      byId.set(ticket.id, ticket)
+    }
+  }
+  return Array.from(byId.values())
+}
+
 export function AdminDayPlannerPage() {
   const store = useArbioStore()
   const {
@@ -265,11 +282,16 @@ export function AdminDayPlannerPage() {
     let cancelled = false
 
     async function loadServerData() {
-      const [planRes, ticketsRes, eventsRes] = await Promise.allSettled([
+      const [planRes, ticketsRes, provenTicketsRes, eventsRes] = await Promise.allSettled([
         fetchOperationsPlan(actor, { signal: controller.signal }),
         fetchServerTickets(actor, {
           status: "open_any",
           limit: 200,
+          signal: controller.signal,
+        }),
+        fetchServerTickets(actor, {
+          status: "proven",
+          limit: 50,
           signal: controller.signal,
         }),
         fetchServerEvents(actor, {
@@ -289,11 +311,13 @@ export function AdminDayPlannerPage() {
       }
 
       if (ticketsRes.status === "fulfilled") {
-        setServerTickets(ticketsRes.value)
+        const provenItems =
+          provenTicketsRes.status === "fulfilled" ? provenTicketsRes.value : []
+        setServerTickets(mergeServerTickets(ticketsRes.value, provenItems))
         setTicketsError(null)
       } else {
         setTicketsError(
-          getErrorMessage(ticketsRes.reason, "Failed to load open server tickets.")
+          getErrorMessage(ticketsRes.reason, "Failed to load server tickets.")
         )
       }
 
@@ -323,9 +347,10 @@ export function AdminDayPlannerPage() {
 
   const refreshLiveEndpoints = React.useCallback(
     async (actor: DevActorClaims) => {
-      const [planRes, ticketsRes, eventsRes] = await Promise.allSettled([
+      const [planRes, ticketsRes, provenTicketsRes, eventsRes] = await Promise.allSettled([
         fetchOperationsPlan(actor),
         fetchServerTickets(actor, { status: "open_any", limit: 200 }),
+        fetchServerTickets(actor, { status: "proven", limit: 50 }),
         fetchServerEvents(actor, { limit: 100 }),
       ])
 
@@ -338,7 +363,9 @@ export function AdminDayPlannerPage() {
       }
 
       if (ticketsRes.status === "fulfilled") {
-        setServerTickets(ticketsRes.value)
+        const provenItems =
+          provenTicketsRes.status === "fulfilled" ? provenTicketsRes.value : []
+        setServerTickets(mergeServerTickets(ticketsRes.value, provenItems))
         setTicketsError(null)
       } else {
         setTicketsError(getErrorMessage(ticketsRes.reason, "Failed to refresh server tickets."))
@@ -449,6 +476,11 @@ export function AdminDayPlannerPage() {
 
   // Authoritative categorized server tickets from day planner model
   const { openServerTickets, teamDecisions, standaloneHandovers } = plannerModel
+
+  const activeLockReviewCount = React.useMemo(
+    () => openServerTickets.filter((t) => t.kind === "lock_work_review").length,
+    [openServerTickets]
+  )
 
   const openWorkBadgeCount = teamDecisions.length + standaloneHandovers.length
 
@@ -772,7 +804,10 @@ export function AdminDayPlannerPage() {
     [intakeEventCount, openWorkBadgeCount]
   )
 
-  const asOfLabel = formatAsOfTime(plan?.as_of ?? null)
+  const asOfLabel = formatAsOfTime(
+    plan?.as_of ?? null,
+    cityFilter === "Vienna" ? "Vienna" : "Berlin"
+  )
   const planRuns = plan?.runs ?? []
   const latestPlanRun = React.useMemo(() => getLatestPlanRun(plan?.runs), [plan?.runs])
   const latestPlanNeedsReview =
@@ -935,7 +970,11 @@ export function AdminDayPlannerPage() {
               label="Open Handovers & Decisions"
               value={kpis.openHandoversAndDecisions}
               tone={kpis.openHandoversAndDecisions > 0 ? "warning" : "default"}
-              hint={`${teamDecisions.length} decisions · ${standaloneHandovers.length} handovers`}
+              hint={
+                activeLockReviewCount > 0
+                  ? `${teamDecisions.length} decisions · ${standaloneHandovers.length} handovers · ${activeLockReviewCount} lock review`
+                  : `${teamDecisions.length} decisions · ${standaloneHandovers.length} handovers`
+              }
             />
           </div>
         </section>
@@ -1241,7 +1280,20 @@ export function AdminDayPlannerPage() {
             role="tabpanel"
             id="day-planner-panel-work"
             aria-labelledby="day-planner-tab-work"
+            className="space-y-4"
           >
+            {selectedAdminActor ? (
+              <div aria-label="Assignment review and operating lessons">
+                <OperatingLessons
+                  key={selectedAdminActor.sub}
+                  actor={selectedAdminActor}
+                  tickets={serverTickets}
+                  onRefresh={() => {
+                    void handleRefreshAll()
+                  }}
+                />
+              </div>
+            ) : null}
             <ServerWorkInbox
               adminPersonas={adminPersonas}
               standaloneHandovers={standaloneHandovers}

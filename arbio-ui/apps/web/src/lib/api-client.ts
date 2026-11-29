@@ -385,11 +385,13 @@ function encodeAsciiJson(value: unknown): string {
   )
 }
 
-function devActorHeaders(actor: DevActorClaims, extra?: Record<string, string>): HeadersInit {
-  // Strip display-only fields and ASCII-escape any non-Latin-1 characters so fetch() never rejects headers
+export function devActorHeaders(actor: DevActorClaims, extra?: Record<string, string>): HeadersInit {
+  // ASCII-escape any non-Latin-1 characters (e.g. names with diacritics) so fetch() never rejects headers,
+  // while preserving actor.name so server audit fields (accepted_by, actor_name) record human names.
   const headerClaims: DevActorClaims = {
     role: actor.role,
     sub: actor.sub,
+    ...(actor.name ? { name: actor.name } : {}),
     ...(actor.team ? { team: actor.team } : {}),
     ...(actor.vendor_id != null ? { vendor_id: actor.vendor_id } : {}),
     ...(actor.worker_id != null ? { worker_id: actor.worker_id } : {}),

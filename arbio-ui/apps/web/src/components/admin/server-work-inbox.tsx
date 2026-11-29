@@ -2,13 +2,17 @@ import * as React from "react"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import {
+  BadgeCheckIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronUpIcon,
   CircleCheckIcon,
   ClockIcon,
+  ImageIcon,
   InfoIcon,
+  LinkIcon,
   RefreshIcon,
+  ShareIcon,
   SparklesIcon,
   TriangleAlertIcon,
 } from "@workspace/ui/components/icons"
@@ -47,11 +51,244 @@ export interface ServerWorkInboxProps {
 const TEAM_SLUG_LABELS: Record<string, string> = {
   guest_communication: "Guest Communication",
   property_management: "Property Management",
+  property_management_de: "Property Management (DE)",
+  property_management_at: "Property Management (AT)",
   central_ops: "Central Ops",
   maintenance: "Maintenance",
   guest_experience: "Guest Experience",
   finops: "FinOps",
   cleaning: "Cleaning Partner",
+}
+
+const LOCK_WORK_TYPE_LABELS: Record<string, string> = {
+  interior_lock: "Interior lock",
+  exterior_lock: "Exterior lock",
+  unknown_lock: "Unknown lock",
+}
+
+const PROOF_KIND_LABELS: Record<string, string> = {
+  staff_note: "Staff note",
+  photo: "Photo",
+  reading: "Reading",
+  device_reading: "Device reading",
+  guest_confirms: "Guest confirmation",
+  decided: "Decision",
+}
+
+interface AssignmentRouteCoverage {
+  team: string | null
+  eligible: boolean | null
+  onShiftCount: number | null
+  nextAvailableAt: string | null
+}
+
+interface AssignmentRouteInitial {
+  team: string | null
+  status: string | null
+  reason: string | null
+  lessonId: number | null
+  sourceTicketId: number | null
+  coverage: AssignmentRouteCoverage | null
+}
+
+interface AssignmentRouteRecord {
+  propertyId: string | null
+  workType: string | null
+  initial: AssignmentRouteInitial | null
+}
+
+interface ParsedProofItem {
+  kind: string
+  note: string | null
+  photoUrls: string[]
+  byRole: string | null
+  by: string | null
+  at: string | null
+  match: boolean | null
+  ok: boolean | null
+  handle: string | null
+  rawSummary: string | null
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null
+  return value as Record<string, unknown>
+}
+
+function readOptionalString(value: unknown): string | null {
+  if (typeof value !== "string") return null
+  const trimmed = value.trim()
+  return trimmed || null
+}
+
+function readOptionalNumber(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value
+  return null
+}
+
+function isSafeHttpOrRelativeUrl(url: string): boolean {
+  return /^https?:\/\//i.test(url) || url.startsWith("/")
+}
+
+function isSafeImageSrc(url: string): boolean {
+  return isSafeHttpOrRelativeUrl(url) || /^data:image\/(png|jpe?g|webp|gif);/i.test(url)
+}
+
+function formatLockWorkTypeLabel(workType: string): string {
+  const normalized = workType.trim().toLowerCase()
+  if (LOCK_WORK_TYPE_LABELS[normalized]) return LOCK_WORK_TYPE_LABELS[normalized]
+  return normalized
+    .split("_")
+    .filter(Boolean)
+    .map((part) => (part[0] ? part[0].toUpperCase() + part.slice(1) : part))
+    .join(" ")
+}
+
+function formatProofKindLabel(kind: string): string {
+  const normalized = kind.trim().toLowerCase()
+  if (PROOF_KIND_LABELS[normalized]) return PROOF_KIND_LABELS[normalized]
+  if (!normalized) return "Evidence"
+  return normalized
+    .split("_")
+    .filter(Boolean)
+    .map((part) => (part[0] ? part[0].toUpperCase() + part.slice(1) : part))
+    .join(" ")
+}
+
+function formatPhotoLinkLabel(url: string, index: number): string {
+  try {
+    const parsed = new URL(url, "https://arbio.local")
+    const segment = parsed.pathname.split("/").filter(Boolean).pop()
+    if (segment) return decodeURIComponent(segment)
+  } catch {
+    // Fall back to numbered label if URL cannot be parsed
+  }
+  return `Photo ${index + 1}`
+}
+
+function parseAssignmentRoute(
+  brief: ServerTicketDetail["brief"]
+): AssignmentRouteRecord | null {
+  const briefObj = asRecord(brief)
+  if (!briefObj) return null
+  const routeObj = asRecord(briefObj.assignment_route)
+  if (!routeObj) return null
+
+  const propertyId = readOptionalString(routeObj.property_id)
+  const workType = readOptionalString(routeObj.work_type)
+  const initialObj = asRecord(routeObj.initial)
+
+  let initial: AssignmentRouteInitial | null = null
+  if (initialObj) {
+    const coverageObj = asRecord(initialObj.coverage)
+    const coverage: AssignmentRouteCoverage | null = coverageObj
+      ? {
+          team: readOptionalString(coverageObj.team),
+          eligible: typeof coverageObj.eligible === "boolean" ? coverageObj.eligible : null,
+          onShiftCount: Array.isArray(coverageObj.on_shift)
+            ? coverageObj.on_shift.length
+            : null,
+          nextAvailableAt: readOptionalString(coverageObj.next_available_at),
+        }
+      : null
+
+    initial = {
+      team: readOptionalString(initialObj.team),
+      status: readOptionalString(initialObj.status),
+      reason: readOptionalString(initialObj.reason),
+      lessonId: readOptionalNumber(initialObj.lesson_id),
+      sourceTicketId: readOptionalNumber(initialObj.source_ticket_id),
+      coverage,
+    }
+  }
+
+  if (!propertyId && !workType && !initial) return null
+  return { propertyId, workType, initial }
+}
+
+function parseProofItems(rawProof: unknown): ParsedProofItem[] {
+  if (!Array.isArray(rawProof)) return []
+
+  const items: ParsedProofItem[] = []
+  for (const entry of rawProof) {
+    if (typeof entry === "string") {
+      const trimmed = entry.trim()
+      if (!trimmed) continue
+      items.push({
+        kind: "evidence",
+        note: null,
+        photoUrls: [],
+        byRole: null,
+        by: null,
+        at: null,
+        match: null,
+        ok: null,
+        handle: null,
+        rawSummary: trimmed,
+      })
+      continue
+    }
+
+    const obj = asRecord(entry)
+    if (!obj) continue
+
+    const kind = readOptionalString(obj.kind) ?? "evidence"
+    const note =
+      readOptionalString(obj.note) ??
+      readOptionalString(obj.text) ??
+      readOptionalString(obj.summary)
+
+    const urlSet = new Set<string>()
+    const singleUrl = readOptionalString(obj.url)
+    if (singleUrl) urlSet.add(singleUrl)
+    if (Array.isArray(obj.urls)) {
+      for (const candidate of obj.urls) {
+        const clean = readOptionalString(candidate)
+        if (clean) urlSet.add(clean)
+      }
+    }
+    const photoUrls = Array.from(urlSet)
+
+    const byRole = readOptionalString(obj.by_role)
+    const by = readOptionalString(obj.by)
+    const at = readOptionalString(obj.at)
+    const match = typeof obj.match === "boolean" ? obj.match : null
+    const ok = typeof obj.ok === "boolean" ? obj.ok : null
+    const handle = readOptionalString(obj.handle)
+
+    const hasStructuredContent = Boolean(
+      note || photoUrls.length > 0 || match !== null || ok !== null || handle
+    )
+    let rawSummary: string | null = null
+    if (!hasStructuredContent) {
+      const fallbackParts = Object.entries(obj)
+        .filter(([key]) => !["kind", "by_role", "by", "at"].includes(key))
+        .map(([key, val]) => {
+          if (val == null) return null
+          if (typeof val === "string" || typeof val === "number" || typeof val === "boolean") {
+            return `${key}: ${String(val)}`
+          }
+          return null
+        })
+        .filter((part): part is string => Boolean(part))
+      rawSummary = fallbackParts.length > 0 ? fallbackParts.join(" · ") : null
+    }
+
+    items.push({
+      kind,
+      note,
+      photoUrls,
+      byRole,
+      by,
+      at,
+      match,
+      ok,
+      handle,
+      rawSummary,
+    })
+  }
+
+  return items
 }
 
 function formatOwnerTeamLabel(
@@ -174,19 +411,286 @@ interface DecisionOutcome {
   ticket?: ServerTicketRecord
 }
 
-function TicketDetailsPanel({
-  ticket,
+function ProofEvidenceList({
+  items,
+  proofType,
+  timeZoneHint,
+  heading,
+  emptyLabel,
+  ticketId,
+}: {
+  items: ParsedProofItem[]
+  proofType?: string | null
+  timeZoneHint?: string | null
+  heading: string
+  emptyLabel?: string
+  ticketId: number
+}) {
+  if (items.length === 0) {
+    if (!emptyLabel) return null
+    return (
+      <div data-ticket-proof={ticketId} className="space-y-1">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <p className="font-medium text-foreground">{heading}</p>
+          {proofType ? (
+            <span className="font-mono text-[10px] text-faint">({proofType})</span>
+          ) : null}
+        </div>
+        <p className="text-muted-foreground">{emptyLabel}</p>
+      </div>
+    )
+  }
+
+  return (
+    <div data-ticket-proof={ticketId} className="min-w-0 space-y-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <p className="font-medium text-foreground">{heading}</p>
+        <Badge variant="success" className="rounded-md font-mono text-[10px]">
+          {items.length}
+        </Badge>
+        {proofType ? (
+          <span className="font-mono text-[10px] text-faint">required: {proofType}</span>
+        ) : null}
+      </div>
+      <ul className="space-y-1.5" role="list">
+        {items.map((item, idx) => {
+          const timestampLabel = formatTimestamp(item.at, timeZoneHint)
+          const kindLabel = formatProofKindLabel(item.kind)
+          const isPhoto = item.kind.toLowerCase() === "photo" || item.photoUrls.length > 0
+          return (
+            <li
+              key={`${item.kind}-${item.at ?? idx}-${idx}`}
+              className="min-w-0 space-y-1.5 rounded-md border border-border/50 bg-panel/60 px-2.5 py-2"
+            >
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <Badge variant="secondary" className="rounded-md font-mono text-[10px]">
+                  {isPhoto ? <ImageIcon className="size-3 shrink-0" aria-hidden="true" /> : null}
+                  <span>{kindLabel}</span>
+                </Badge>
+                {item.match !== null && (
+                  <Badge
+                    variant={item.match ? "success" : "destructive"}
+                    className="rounded-md font-mono text-[10px]"
+                  >
+                    {item.match ? "Matched" : "Mismatch"}
+                  </Badge>
+                )}
+                {item.ok !== null && (
+                  <Badge
+                    variant={item.ok ? "success" : "warning"}
+                    className="rounded-md font-mono text-[10px]"
+                  >
+                    {item.ok ? "Verified" : "Unverified"}
+                  </Badge>
+                )}
+                {item.byRole ? (
+                  <span className="font-mono text-[10px] text-faint">{item.byRole}</span>
+                ) : null}
+                {item.by ? (
+                  <span className="min-w-0 break-all text-[11px] text-muted-foreground">
+                    by {item.by}
+                  </span>
+                ) : null}
+                {timestampLabel ? (
+                  <span className="font-mono text-[10px] text-faint">{timestampLabel}</span>
+                ) : null}
+              </div>
+
+              {item.note && (
+                <p className="whitespace-pre-line break-words text-pretty text-foreground">
+                  {item.note}
+                </p>
+              )}
+
+              {item.handle && (
+                <p className="break-all font-mono text-[11px] text-muted-foreground">
+                  Handle: {item.handle}
+                </p>
+              )}
+
+              {item.photoUrls.length > 0 && (
+                <div className="flex flex-wrap gap-2 pt-0.5">
+                  {item.photoUrls.map((url, photoIdx) => {
+                    const label = formatPhotoLinkLabel(url, photoIdx)
+                    const canOpenLink = isSafeHttpOrRelativeUrl(url)
+                    const canPreviewImage = isSafeImageSrc(url)
+                    return (
+                      <div
+                        key={`${url}-${photoIdx}`}
+                        className="min-w-0 max-w-full space-y-1 rounded-md border border-border/60 bg-background p-1.5"
+                      >
+                        {canPreviewImage ? (
+                          <img
+                            src={url}
+                            alt={`Completion proof photo ${photoIdx + 1} for ticket #${ticketId}`}
+                            loading="lazy"
+                            className="h-16 w-24 max-w-full rounded object-cover bg-muted"
+                          />
+                        ) : null}
+                        {canOpenLink ? (
+                          <a
+                            href={url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex max-w-44 items-center gap-1 text-[11px] font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                          >
+                            <span className="truncate">{label}</span>
+                            <ShareIcon className="size-3 shrink-0" aria-hidden="true" />
+                          </a>
+                        ) : (
+                          <span className="block max-w-44 truncate font-mono text-[11px] text-muted-foreground">
+                            {label}
+                          </span>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+
+              {item.rawSummary && (
+                <p className="break-words font-mono text-[11px] text-muted-foreground">
+                  {item.rawSummary}
+                </p>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+    </div>
+  )
+}
+
+function SourceTicketPreview({
+  panelId,
+  sourceTicketId,
   detail,
   loading,
   error,
   onRetry,
 }: {
-  ticket: ServerTicketRecord
+  panelId: string
+  sourceTicketId: number
   detail: ServerTicketDetail | undefined
   loading: boolean
   error: string | null | undefined
   onRetry: () => void
 }) {
+  const sourceProofItems = React.useMemo(
+    () => parseProofItems(detail?.proof),
+    [detail?.proof]
+  )
+  const sourceTimeZoneHint = detail?.unit_name ?? detail?.unit_id
+  const sourceOwnerLabel = detail
+    ? formatOwnerTeamLabel(detail.owner_ref, detail.owner_name)
+    : null
+  const showSourceOwnerSlug = Boolean(
+    detail?.owner_ref &&
+      sourceOwnerLabel &&
+      detail.owner_ref.trim().toLowerCase() !== sourceOwnerLabel.trim().toLowerCase()
+  )
+
+  return (
+    <div
+      id={panelId}
+      role="region"
+      aria-label={`Source ticket #${sourceTicketId}`}
+      data-source-ticket-panel={sourceTicketId}
+      className="min-w-0 max-w-full space-y-2 rounded-md border border-border/70 bg-panel/80 px-2.5 py-2 text-xs"
+    >
+      {loading && !detail ? (
+        <p role="status" aria-live="polite" className="text-muted-foreground">
+          Loading source ticket #{sourceTicketId}…
+        </p>
+      ) : error && !detail ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-destructive-muted px-2.5 py-2 text-xs text-destructive"
+        >
+          <div className="flex min-w-0 items-start gap-1.5">
+            <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+            <span className="break-words">{error}</span>
+          </div>
+          <Button type="button" variant="ghost" size="xs" onClick={onRetry}>
+            Retry
+          </Button>
+        </div>
+      ) : detail ? (
+        <div className="min-w-0 space-y-2">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <p className="break-words font-semibold text-title">
+                <span className="font-mono text-[11px] text-faint">#{detail.id}</span> ·{" "}
+                {detail.title}
+              </p>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
+                <span>
+                  Owner:{" "}
+                  <span className="font-medium text-foreground">{sourceOwnerLabel}</span>
+                  {showSourceOwnerSlug ? (
+                    <span className="font-mono text-faint"> ({detail.owner_ref})</span>
+                  ) : null}
+                </span>
+                {detail.unit_name || detail.unit_id ? (
+                  <span className="break-words">· {detail.unit_name ?? detail.unit_id}</span>
+                ) : null}
+              </div>
+            </div>
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+              {detail.kind === "lock_work_review" && (
+                <Badge variant="outline" className="rounded-md font-mono text-[10px]">
+                  Lock review
+                </Badge>
+              )}
+              <Badge
+                variant={getTicketStatusBadgeVariant(detail.status)}
+                className="rounded-md font-mono text-[10px]"
+              >
+                {detail.status}
+              </Badge>
+            </div>
+          </div>
+
+          <ProofEvidenceList
+            items={sourceProofItems}
+            proofType={detail.proof_type}
+            timeZoneHint={sourceTimeZoneHint}
+            heading="Persisted proof observations"
+            emptyLabel={`No persisted proof observations recorded on source ticket #${detail.id}.`}
+            ticketId={detail.id}
+          />
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function TicketDetailsPanel({
+  panelId,
+  ticket,
+  detail,
+  loading,
+  error,
+  onRetry,
+  ticketDetailsById,
+  ticketDetailLoadingById,
+  ticketDetailErrorById,
+  onLoadSourceTicket,
+}: {
+  panelId: string
+  ticket: ServerTicketRecord
+  detail: ServerTicketDetail | undefined
+  loading: boolean
+  error: string | null | undefined
+  onRetry: () => void
+  ticketDetailsById: Record<number, ServerTicketDetail>
+  ticketDetailLoadingById: Record<number, boolean>
+  ticketDetailErrorById: Record<number, string | null>
+  onLoadSourceTicket: (sourceTicketId: number) => void
+}) {
+  const [expandedSourceTicketId, setExpandedSourceTicketId] = React.useState<number | null>(
+    null
+  )
   const effectiveKind = detail?.kind ?? ticket.kind
   const isPlanningCapacity = effectiveKind === "planning_capacity"
   const brief = detail?.brief
@@ -199,41 +703,75 @@ function TicketDetailsPanel({
   const nextActionText = brief?.next_action?.trim() || brief?.body?.trim() || null
   const bulletinText = brief?.bulletin?.trim() || null
   const showBulletin = Boolean(bulletinText && bulletinText !== nextActionText)
+  const assignmentRoute = React.useMemo(() => parseAssignmentRoute(brief), [brief])
+  const proofItems = React.useMemo(() => parseProofItems(detail?.proof), [detail?.proof])
+  const sourceTicketId = assignmentRoute?.initial?.sourceTicketId ?? null
+  const sourceExpanded = sourceTicketId != null && expandedSourceTicketId === sourceTicketId
+
+  const sourcePanelId =
+    sourceTicketId != null ? `source-ticket-${ticket.id}-${sourceTicketId}` : undefined
+
+  const handleToggleSourceTicket = React.useCallback(() => {
+    if (sourceTicketId == null) return
+    const nextOpen = !sourceExpanded
+    setExpandedSourceTicketId(nextOpen ? sourceTicketId : null)
+    if (nextOpen && !ticketDetailsById[sourceTicketId]) {
+      onLoadSourceTicket(sourceTicketId)
+    }
+  }, [onLoadSourceTicket, sourceExpanded, sourceTicketId, ticketDetailsById])
+
   const hasBriefContent = Boolean(
     leadName ||
       workDeadlineLabel ||
       dueAtLabel ||
       blockers.length > 0 ||
       nextActionText ||
-      showBulletin
+      showBulletin ||
+      assignmentRoute ||
+      proofItems.length > 0
+  )
+
+  const initialRoute = assignmentRoute?.initial ?? null
+  const initialStatus = initialRoute?.status ?? null
+  const initialTeamLabel = initialRoute?.team
+    ? formatOwnerTeamLabel(initialRoute.team, undefined)
+    : null
+  const nextAvailableLabel = formatTimestamp(
+    initialRoute?.coverage?.nextAvailableAt,
+    timeZoneHint
   )
 
   return (
     <div
+      id={panelId}
+      role="region"
+      aria-label={`Details for ticket #${ticket.id}`}
       data-ticket-details-panel={ticket.id}
-      className="space-y-2.5 rounded-lg border border-border/60 bg-background px-3 py-2.5 text-xs"
+      className="min-w-0 max-w-full space-y-2.5 overflow-x-clip rounded-lg border border-border/60 bg-background px-3 py-2.5 text-xs"
     >
       {loading && !detail ? (
-        <p className="text-muted-foreground">Loading details…</p>
+        <p role="status" aria-live="polite" className="text-muted-foreground">
+          Loading details…
+        </p>
       ) : error && !detail ? (
         <div
           role="alert"
           className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-destructive-muted px-2.5 py-2 text-xs text-destructive"
         >
-          <div className="flex items-start gap-1.5">
-            <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" />
-            <span>{error}</span>
+          <div className="flex min-w-0 items-start gap-1.5">
+            <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+            <span className="break-words">{error}</span>
           </div>
           <Button type="button" variant="ghost" size="xs" onClick={onRetry}>
             Retry
           </Button>
         </div>
       ) : detail ? (
-        <div className="space-y-2">
+        <div className="min-w-0 space-y-2.5">
           {(leadName || workDeadlineLabel || dueAtLabel) && (
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-muted-foreground">
               {leadName ? (
-                <span>
+                <span className="break-words">
                   <span className="font-medium text-foreground">Lead:</span> {leadName}
                 </span>
               ) : null}
@@ -252,20 +790,164 @@ function TicketDetailsPanel({
             </div>
           )}
 
+          {assignmentRoute && (
+            <div
+              data-assignment-route={ticket.id}
+              className="min-w-0 space-y-2 rounded-md border border-border/60 bg-panel/60 px-2.5 py-2"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <p className="font-medium text-foreground">Assignment route</p>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {initialRoute?.lessonId != null && (
+                    <Badge variant="success" className="rounded-md font-mono text-[10px]">
+                      <BadgeCheckIcon className="size-3 shrink-0" aria-hidden="true" />
+                      <span>Approved lesson #{initialRoute.lessonId}</span>
+                    </Badge>
+                  )}
+                  {initialStatus && (
+                    <Badge
+                      variant={
+                        initialStatus.toLowerCase() === "open"
+                          ? "success"
+                          : initialStatus.toLowerCase() === "on_hold"
+                            ? "warning"
+                            : getTicketStatusBadgeVariant(initialStatus)
+                      }
+                      className="rounded-md font-mono text-[10px]"
+                    >
+                      initial: {initialStatus}
+                    </Badge>
+                  )}
+                </div>
+              </div>
+
+              <dl className="grid min-w-0 grid-cols-1 gap-x-4 gap-y-1.5 text-[11px] sm:grid-cols-2">
+                {assignmentRoute.propertyId && (
+                  <div className="min-w-0">
+                    <dt className="inline font-medium text-foreground">Property: </dt>
+                    <dd className="inline break-all font-mono text-muted-foreground">
+                      {assignmentRoute.propertyId}
+                    </dd>
+                  </div>
+                )}
+                {assignmentRoute.workType && (
+                  <div className="min-w-0">
+                    <dt className="inline font-medium text-foreground">Work type: </dt>
+                    <dd className="inline text-muted-foreground">
+                      <span>{formatLockWorkTypeLabel(assignmentRoute.workType)}</span>{" "}
+                      <span className="font-mono text-[10px] text-faint">
+                        ({assignmentRoute.workType})
+                      </span>
+                    </dd>
+                  </div>
+                )}
+                {initialStatus && (
+                  <div className="min-w-0">
+                    <dt className="inline font-medium text-foreground">Initial status: </dt>
+                    <dd className="inline font-mono text-muted-foreground">{initialStatus}</dd>
+                  </div>
+                )}
+                {initialTeamLabel && initialRoute?.team && (
+                  <div className="min-w-0">
+                    <dt className="inline font-medium text-foreground">Initial team: </dt>
+                    <dd className="inline break-words text-muted-foreground">
+                      {initialTeamLabel}{" "}
+                      <span className="font-mono text-[10px] text-faint">
+                        ({initialRoute.team})
+                      </span>
+                    </dd>
+                  </div>
+                )}
+                {initialRoute?.lessonId != null && (
+                  <div className="min-w-0">
+                    <dt className="inline font-medium text-foreground">Operating lesson: </dt>
+                    <dd className="inline font-mono text-muted-foreground">
+                      #{initialRoute.lessonId}
+                    </dd>
+                  </div>
+                )}
+                {initialRoute?.coverage && (
+                  <div className="min-w-0">
+                    <dt className="inline font-medium text-foreground">Coverage check: </dt>
+                    <dd className="inline break-words text-muted-foreground">
+                      {initialRoute.coverage.eligible === false
+                        ? "Not eligible"
+                        : initialRoute.coverage.onShiftCount === 0
+                          ? `Eligible · 0 on shift${nextAvailableLabel ? ` (next ${nextAvailableLabel})` : ""}`
+                          : initialRoute.coverage.onShiftCount != null
+                            ? `Eligible · ${initialRoute.coverage.onShiftCount} on shift`
+                            : "Eligible"}
+                    </dd>
+                  </div>
+                )}
+              </dl>
+
+              {initialRoute?.reason && (
+                <p className="break-words text-pretty text-muted-foreground">
+                  <span className="font-medium text-foreground">Reason:</span>{" "}
+                  {initialRoute.reason}
+                </p>
+              )}
+
+              {sourceTicketId != null && sourcePanelId && (
+                <div className="min-w-0 space-y-2 border-t border-border/50 pt-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[11px] text-muted-foreground">
+                      <span className="font-medium text-foreground">Source ticket:</span>{" "}
+                      <span className="font-mono">#{sourceTicketId}</span>
+                    </span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      aria-expanded={sourceExpanded}
+                      aria-controls={sourcePanelId}
+                      data-inspect-source-ticket={sourceTicketId}
+                      onClick={handleToggleSourceTicket}
+                    >
+                      <LinkIcon className="size-3 shrink-0" aria-hidden="true" />
+                      <span>
+                        {sourceExpanded
+                          ? `Hide source ticket #${sourceTicketId}`
+                          : `Inspect source ticket #${sourceTicketId}`}
+                      </span>
+                      {sourceExpanded ? (
+                        <ChevronUpIcon className="size-3 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <ChevronDownIcon className="size-3 shrink-0" aria-hidden="true" />
+                      )}
+                    </Button>
+                  </div>
+
+                  {sourceExpanded && (
+                    <SourceTicketPreview
+                      panelId={sourcePanelId}
+                      sourceTicketId={sourceTicketId}
+                      detail={ticketDetailsById[sourceTicketId]}
+                      loading={Boolean(ticketDetailLoadingById[sourceTicketId])}
+                      error={ticketDetailErrorById[sourceTicketId]}
+                      onRetry={() => onLoadSourceTicket(sourceTicketId)}
+                    />
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {blockers.length > 0 && (
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1">
               <p className="font-medium text-foreground">Blocked jobs</p>
               <ul className="space-y-1">
                 {blockers.map((blocker) => (
                   <li
                     key={`${blocker.ticket_id}-${blocker.title}`}
-                    className="rounded-md border border-border/50 bg-panel/60 px-2.5 py-1.5"
+                    className="min-w-0 rounded-md border border-border/50 bg-panel/60 px-2.5 py-1.5"
                   >
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                       <span className="font-mono text-[11px] font-semibold text-title">
                         #{blocker.ticket_id}
                       </span>
-                      <span className="font-medium text-title">{blocker.title}</span>
+                      <span className="break-words font-medium text-title">{blocker.title}</span>
                       {blocker.duration_minutes != null ? (
                         <span className="font-mono text-[11px] text-faint">
                           {blocker.duration_minutes} min
@@ -273,7 +955,7 @@ function TicketDetailsPanel({
                       ) : null}
                     </div>
                     {blocker.reason ? (
-                      <p className="mt-0.5 text-muted-foreground">{blocker.reason}</p>
+                      <p className="mt-0.5 break-words text-muted-foreground">{blocker.reason}</p>
                     ) : null}
                   </li>
                 ))}
@@ -282,21 +964,31 @@ function TicketDetailsPanel({
           )}
 
           {nextActionText && (
-            <div className="space-y-0.5">
+            <div className="min-w-0 space-y-0.5">
               <p className="font-medium text-foreground">Next action</p>
-              <p className="whitespace-pre-line text-pretty text-muted-foreground">
+              <p className="whitespace-pre-line break-words text-pretty text-muted-foreground">
                 {nextActionText}
               </p>
             </div>
           )}
 
           {showBulletin && (
-            <div className="space-y-0.5">
+            <div className="min-w-0 space-y-0.5">
               <p className="font-medium text-foreground">Bulletin</p>
-              <p className="whitespace-pre-line text-pretty text-muted-foreground">
+              <p className="whitespace-pre-line break-words text-pretty text-muted-foreground">
                 {bulletinText}
               </p>
             </div>
+          )}
+
+          {proofItems.length > 0 && (
+            <ProofEvidenceList
+              items={proofItems}
+              proofType={detail.proof_type}
+              timeZoneHint={timeZoneHint}
+              heading="Persisted proof"
+              ticketId={ticket.id}
+            />
           )}
 
           {!hasBriefContent && (
@@ -307,8 +999,8 @@ function TicketDetailsPanel({
 
           {isPlanningCapacity && (
             <div className="flex items-start gap-1.5 rounded-md border border-border/60 bg-panel/70 px-2.5 py-1.5 text-[11px] text-muted-foreground">
-              <InfoIcon className="mt-0.5 size-3.5 shrink-0 text-faint" />
-              <span>
+              <InfoIcon className="mt-0.5 size-3.5 shrink-0 text-faint" aria-hidden="true" />
+              <span className="break-words">
                 Completing this handover logs the cover decision — the flat still requires actual
                 pre-arrival/turnover proof to be marked ready.
               </span>
@@ -406,49 +1098,57 @@ export function ServerWorkInbox({
     [adminPersonas]
   )
 
-  const loadTicketDetail = React.useCallback(
-    async (ticket: ServerTicketRecord, actorOverride?: DevActorClaims) => {
-      if (ticketDetailInFlightRef.current.has(ticket.id)) {
+  const loadTicketDetailById = React.useCallback(
+    async (ticketId: number, actorOverride?: DevActorClaims) => {
+      if (ticketDetailInFlightRef.current.has(ticketId)) {
         return
       }
-      const actorClaims =
-        actorOverride ??
-        resolveStaffPersona(ticket, handoverStaffSubByTicket)?.claims ??
-        adminPersonas[0]?.claims
+      const actorClaims = actorOverride ?? adminPersonas[0]?.claims
 
       if (!actorClaims) {
         setTicketDetailErrorById((prev) => ({
           ...prev,
-          [ticket.id]: "No authenticated staff actor is available to load ticket details.",
+          [ticketId]: "No authenticated staff actor is available to load ticket details.",
         }))
         return
       }
 
-      ticketDetailInFlightRef.current.add(ticket.id)
-      setTicketDetailLoadingById((prev) => ({ ...prev, [ticket.id]: true }))
-      setTicketDetailErrorById((prev) => ({ ...prev, [ticket.id]: null }))
+      ticketDetailInFlightRef.current.add(ticketId)
+      setTicketDetailLoadingById((prev) => ({ ...prev, [ticketId]: true }))
+      setTicketDetailErrorById((prev) => ({ ...prev, [ticketId]: null }))
 
       try {
-        const detail = await fetchServerTicketDetail(ticket.id, actorClaims)
+        const detail = await fetchServerTicketDetail(ticketId, actorClaims)
         setTicketDetailsById((prev) => ({
           ...prev,
-          [ticket.id]: detail,
+          [ticketId]: detail,
         }))
-        setTicketDetailErrorById((prev) => ({ ...prev, [ticket.id]: null }))
+        setTicketDetailErrorById((prev) => ({ ...prev, [ticketId]: null }))
       } catch (err) {
         setTicketDetailErrorById((prev) => ({
           ...prev,
-          [ticket.id]:
+          [ticketId]:
             err instanceof Error
               ? err.message
-              : `Could not load details for ticket #${ticket.id}.`,
+              : `Could not load details for ticket #${ticketId}.`,
         }))
       } finally {
-        ticketDetailInFlightRef.current.delete(ticket.id)
-        setTicketDetailLoadingById((prev) => ({ ...prev, [ticket.id]: false }))
+        ticketDetailInFlightRef.current.delete(ticketId)
+        setTicketDetailLoadingById((prev) => ({ ...prev, [ticketId]: false }))
       }
     },
-    [adminPersonas, handoverStaffSubByTicket, resolveStaffPersona]
+    [adminPersonas]
+  )
+
+  const loadTicketDetail = React.useCallback(
+    async (ticket: ServerTicketRecord, actorOverride?: DevActorClaims) => {
+      const actorClaims =
+        actorOverride ??
+        resolveStaffPersona(ticket, handoverStaffSubByTicket)?.claims ??
+        adminPersonas[0]?.claims
+      await loadTicketDetailById(ticket.id, actorClaims)
+    },
+    [adminPersonas, handoverStaffSubByTicket, loadTicketDetailById, resolveStaffPersona]
   )
 
   const handleToggleTicketDetails = React.useCallback(
@@ -604,6 +1304,16 @@ export function ServerWorkInbox({
           }))
           setHandoverNotes((prev) => ({ ...prev, [ticket.id]: "" }))
           setHandoverErrorByTicket((prev) => ({ ...prev, [ticket.id]: null }))
+          if (expandedTicketIds[ticket.id]) {
+            void loadTicketDetailById(ticket.id, actorPersona.claims)
+          } else {
+            setTicketDetailsById((prev) => {
+              if (!(ticket.id in prev)) return prev
+              const next = { ...prev }
+              delete next[ticket.id]
+              return next
+            })
+          }
         } else {
           if (returnedStatus) {
             setHandoverResultByTicket((prev) => ({
@@ -638,9 +1348,11 @@ export function ServerWorkInbox({
       }
     },
     [
+      expandedTicketIds,
       handoverNotes,
       handoverStaffSubByTicket,
       handoverSubmittingId,
+      loadTicketDetailById,
       onCompleteHandover,
       resolveStaffPersona,
     ]
@@ -678,7 +1390,7 @@ export function ServerWorkInbox({
   }, [standaloneHandovers, handoverResultByTicket])
 
   return (
-    <div className="space-y-6" data-server-work-inbox="true">
+    <div className="min-w-0 max-w-full space-y-6" data-server-work-inbox="true">
       {/* Header bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0 space-y-1">
@@ -796,11 +1508,11 @@ export function ServerWorkInbox({
                     key={ticket.id}
                     data-team-decision={ticket.id}
                     data-decision-status={effectiveStatus}
-                    className="space-y-2 rounded-xl border border-success/30 bg-success/5 p-4"
+                    className="min-w-0 max-w-full space-y-2 rounded-xl border border-success/30 bg-success/5 p-4"
                   >
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <div className="min-w-0 space-y-0.5">
-                        <p className="text-sm font-semibold text-title">
+                        <p className="break-words text-sm font-semibold text-title">
                           Decision #{ticket.id} · {ticket.title}
                         </p>
                         <p className="text-xs text-muted-foreground">
@@ -837,11 +1549,11 @@ export function ServerWorkInbox({
                   key={ticket.id}
                   data-team-decision={ticket.id}
                   data-decision-status={effectiveStatus}
-                  className="space-y-3 rounded-xl border border-border/70 bg-panel p-4"
+                  className="min-w-0 max-w-full space-y-3 rounded-xl border border-border/70 bg-panel p-4"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0 space-y-1">
-                      <p className="text-sm font-semibold text-title">
+                      <p className="break-words text-sm font-semibold text-title">
                         Decision #{ticket.id} · {ticket.title}
                       </p>
                       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
@@ -1169,7 +1881,9 @@ export function ServerWorkInbox({
               const dueLabel = formatTimestamp(ticket.due_at ?? ticket.planned_at, unitLabel)
               const blockedBy = ticket.blocked_by ?? []
               const isPlanningCapacity = ticket.kind === "planning_capacity"
+              const isLockWorkReview = ticket.kind === "lock_work_review"
               const isDetailsExpanded = Boolean(expandedTicketIds[ticket.id])
+              const detailsPanelId = `ticket-details-panel-${ticket.id}`
               const detailActorClaims = actingPersona?.claims ?? adminPersonas[0]?.claims
 
               if (isCompleted) {
@@ -1178,14 +1892,14 @@ export function ServerWorkInbox({
                     key={ticket.id}
                     data-standalone-handover={ticket.id}
                     data-handover-status={effectiveStatus}
-                    className="space-y-2 rounded-xl border border-success/30 bg-success/5 p-4"
+                    className="min-w-0 max-w-full space-y-2 rounded-xl border border-success/30 bg-success/5 p-4"
                   >
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <div className="min-w-0 space-y-0.5">
-                        <p className="text-sm font-semibold text-title">
+                        <p className="break-words text-sm font-semibold text-title">
                           Handover #{ticket.id} · {ticket.title}
                         </p>
-                        <p className="text-xs text-muted-foreground">
+                        <p className="break-words text-xs text-muted-foreground">
                           {teamLabel}
                           {ticket.owner_ref ? ` (${ticket.owner_ref})` : ""}
                           {serverOutcome?.actorName
@@ -1194,6 +1908,14 @@ export function ServerWorkInbox({
                         </p>
                       </div>
                       <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                        {isLockWorkReview && (
+                          <Badge
+                            variant="outline"
+                            className="rounded-md font-mono text-[10px]"
+                          >
+                            Lock review
+                          </Badge>
+                        )}
                         {isPlanningCapacity && (
                           <Badge
                             variant="warning"
@@ -1208,16 +1930,48 @@ export function ServerWorkInbox({
                         >
                           {effectiveStatus}
                         </Badge>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          aria-expanded={isDetailsExpanded}
+                          aria-controls={detailsPanelId}
+                          data-ticket-details-toggle={ticket.id}
+                          onClick={() => handleToggleTicketDetails(ticket, detailActorClaims)}
+                        >
+                          <span>{isDetailsExpanded ? "Hide details" : "Details"}</span>
+                          {isDetailsExpanded ? (
+                            <ChevronUpIcon className="size-3 shrink-0" aria-hidden="true" />
+                          ) : (
+                            <ChevronDownIcon className="size-3 shrink-0" aria-hidden="true" />
+                          )}
+                        </Button>
                       </div>
                     </div>
                     <div className="flex items-start gap-1.5 text-xs text-success">
-                      <CircleCheckIcon className="mt-0.5 size-3.5 shrink-0" />
-                      <span>
+                      <CircleCheckIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                      <span className="break-words">
                         {serverOutcome?.note
                           ? `Marked ${effectiveStatus} on server: "${serverOutcome.note}"`
                           : `Marked ${effectiveStatus} on server.`}
                       </span>
                     </div>
+                    {isDetailsExpanded && (
+                      <TicketDetailsPanel
+                        panelId={detailsPanelId}
+                        ticket={ticket}
+                        detail={ticketDetailsById[ticket.id]}
+                        loading={Boolean(ticketDetailLoadingById[ticket.id])}
+                        error={ticketDetailErrorById[ticket.id]}
+                        onRetry={() => void loadTicketDetail(ticket, detailActorClaims)}
+                        ticketDetailsById={ticketDetailsById}
+                        ticketDetailLoadingById={ticketDetailLoadingById}
+                        ticketDetailErrorById={ticketDetailErrorById}
+                        onLoadSourceTicket={(sourceId) =>
+                          void loadTicketDetailById(sourceId, detailActorClaims)
+                        }
+                      />
+                    )}
                   </div>
                 )
               }
@@ -1227,11 +1981,11 @@ export function ServerWorkInbox({
                   key={ticket.id}
                   data-standalone-handover={ticket.id}
                   data-handover-status={effectiveStatus}
-                  className="space-y-3 rounded-xl border border-border/70 bg-panel p-4"
+                  className="min-w-0 max-w-full space-y-3 rounded-xl border border-border/70 bg-panel p-4"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0 space-y-1">
-                      <p className="text-sm font-semibold text-title">
+                      <p className="break-words text-sm font-semibold text-title">
                         Handover #{ticket.id} · {ticket.title}
                       </p>
                       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
@@ -1245,16 +1999,24 @@ export function ServerWorkInbox({
                             </span>
                           ) : null}
                         </span>
-                        {unitLabel ? <span>· {unitLabel}</span> : null}
+                        {unitLabel ? <span className="break-words">· {unitLabel}</span> : null}
                         {dueLabel ? (
                           <span className="inline-flex items-center gap-1 font-mono text-[11px]">
-                            <ClockIcon className="size-3 shrink-0" />
+                            <ClockIcon className="size-3 shrink-0" aria-hidden="true" />
                             <span>Due {dueLabel}</span>
                           </span>
                         ) : null}
                       </div>
                     </div>
                     <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                      {isLockWorkReview && (
+                        <Badge
+                          variant="outline"
+                          className="rounded-md font-mono text-[10px]"
+                        >
+                          Lock review
+                        </Badge>
+                      )}
                       {isPlanningCapacity && (
                         <Badge
                           variant="warning"
@@ -1282,14 +2044,15 @@ export function ServerWorkInbox({
                         variant="ghost"
                         size="xs"
                         aria-expanded={isDetailsExpanded}
+                        aria-controls={detailsPanelId}
                         data-ticket-details-toggle={ticket.id}
                         onClick={() => handleToggleTicketDetails(ticket, detailActorClaims)}
                       >
                         <span>{isDetailsExpanded ? "Hide details" : "Details"}</span>
                         {isDetailsExpanded ? (
-                          <ChevronUpIcon className="size-3 shrink-0" />
+                          <ChevronUpIcon className="size-3 shrink-0" aria-hidden="true" />
                         ) : (
-                          <ChevronDownIcon className="size-3 shrink-0" />
+                          <ChevronDownIcon className="size-3 shrink-0" aria-hidden="true" />
                         )}
                       </Button>
                     </div>
@@ -1297,11 +2060,18 @@ export function ServerWorkInbox({
 
                   {isDetailsExpanded && (
                     <TicketDetailsPanel
+                      panelId={detailsPanelId}
                       ticket={ticket}
                       detail={ticketDetailsById[ticket.id]}
                       loading={Boolean(ticketDetailLoadingById[ticket.id])}
                       error={ticketDetailErrorById[ticket.id]}
                       onRetry={() => void loadTicketDetail(ticket, detailActorClaims)}
+                      ticketDetailsById={ticketDetailsById}
+                      ticketDetailLoadingById={ticketDetailLoadingById}
+                      ticketDetailErrorById={ticketDetailErrorById}
+                      onLoadSourceTicket={(sourceId) =>
+                        void loadTicketDetailById(sourceId, detailActorClaims)
+                      }
                     />
                   )}
 
@@ -1427,6 +2197,17 @@ export function ServerWorkInbox({
                     </div>
                   )}
 
+                  {isLockWorkReview && ticket.status !== "accepted" && (
+                    <div
+                      role="status"
+                      className="rounded-lg border border-warning/35 bg-warning-muted/45 px-3 py-2 text-xs text-foreground"
+                    >
+                      Lock handovers must be assigned and accepted in{" "}
+                      <span className="font-semibold">Assignment review</span> before recording
+                      completion proof.
+                    </div>
+                  )}
+
                   <div className="flex flex-wrap items-center justify-end gap-2">
                     <Button
                       type="button"
@@ -1438,7 +2219,8 @@ export function ServerWorkInbox({
                         !noteDraft.trim() ||
                         !actingPersona ||
                         isWrongTeam ||
-                        noMatchingStaff
+                        noMatchingStaff ||
+                        (isLockWorkReview && ticket.status !== "accepted")
                       }
                       onClick={() => void handleCompleteHandover(ticket)}
                     >
@@ -1478,7 +2260,9 @@ export function ServerWorkInbox({
               const dueLabel = formatTimestamp(ticket.due_at, unitLabel)
               const blockedBy = ticket.blocked_by ?? []
               const isPlanningCapacity = ticket.kind === "planning_capacity"
+              const isLockWorkReview = ticket.kind === "lock_work_review"
               const isDetailsExpanded = Boolean(expandedTicketIds[ticket.id])
+              const detailsPanelId = `ticket-details-panel-${ticket.id}`
               const rowActorClaims =
                 resolveStaffPersona(ticket, handoverStaffSubByTicket)?.claims ??
                 adminPersonas[0]?.claims
@@ -1487,11 +2271,11 @@ export function ServerWorkInbox({
                 <div
                   key={ticket.id}
                   data-server-ticket={ticket.id}
-                  className="space-y-2 px-4 py-2.5 text-xs"
+                  className="min-w-0 max-w-full space-y-2 px-4 py-2.5 text-xs"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                         <span className="font-mono text-[11px] font-semibold text-faint">
                           #{ticket.id}
                         </span>
@@ -1501,6 +2285,14 @@ export function ServerWorkInbox({
                         >
                           {ticket.type}
                         </Badge>
+                        {isLockWorkReview && (
+                          <Badge
+                            variant="outline"
+                            className="rounded-md font-mono text-[10px]"
+                          >
+                            Lock review
+                          </Badge>
+                        )}
                         {isPlanningCapacity && (
                           <Badge
                             variant="warning"
@@ -1509,7 +2301,7 @@ export function ServerWorkInbox({
                             Capacity coverage
                           </Badge>
                         )}
-                        <span className="truncate font-medium text-title">
+                        <span className="min-w-0 max-w-full truncate font-medium text-title">
                           {ticket.title}
                         </span>
                       </div>
@@ -1523,7 +2315,7 @@ export function ServerWorkInbox({
                             </span>
                           ) : null}
                         </span>
-                        {unitLabel ? <span>· {unitLabel}</span> : null}
+                        {unitLabel ? <span className="break-words">· {unitLabel}</span> : null}
                         {dueLabel ? (
                           <span className="font-mono">· Due {dueLabel}</span>
                         ) : null}
@@ -1550,14 +2342,15 @@ export function ServerWorkInbox({
                         variant="ghost"
                         size="xs"
                         aria-expanded={isDetailsExpanded}
+                        aria-controls={detailsPanelId}
                         data-ticket-details-toggle={ticket.id}
                         onClick={() => handleToggleTicketDetails(ticket, rowActorClaims)}
                       >
                         <span>{isDetailsExpanded ? "Hide details" : "Details"}</span>
                         {isDetailsExpanded ? (
-                          <ChevronUpIcon className="size-3 shrink-0" />
+                          <ChevronUpIcon className="size-3 shrink-0" aria-hidden="true" />
                         ) : (
-                          <ChevronDownIcon className="size-3 shrink-0" />
+                          <ChevronDownIcon className="size-3 shrink-0" aria-hidden="true" />
                         )}
                       </Button>
                     </div>
@@ -1565,11 +2358,18 @@ export function ServerWorkInbox({
 
                   {isDetailsExpanded && (
                     <TicketDetailsPanel
+                      panelId={detailsPanelId}
                       ticket={ticket}
                       detail={ticketDetailsById[ticket.id]}
                       loading={Boolean(ticketDetailLoadingById[ticket.id])}
                       error={ticketDetailErrorById[ticket.id]}
                       onRetry={() => void loadTicketDetail(ticket, rowActorClaims)}
+                      ticketDetailsById={ticketDetailsById}
+                      ticketDetailLoadingById={ticketDetailLoadingById}
+                      ticketDetailErrorById={ticketDetailErrorById}
+                      onLoadSourceTicket={(sourceId) =>
+                        void loadTicketDetailById(sourceId, rowActorClaims)
+                      }
                     />
                   )}
                 </div>

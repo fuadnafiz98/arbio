@@ -88,6 +88,13 @@ const MONTHS = [
 ]
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
 
+function formatShortCalendarDate(dateStr: string): string {
+  const [y, m, d] = dateStr.slice(0, 10).split("-").map(Number)
+  if (!y || !m || !d) return dateStr
+  const date = new Date(Date.UTC(y, m - 1, d))
+  return `${WEEKDAYS[date.getUTCDay()]}, ${MONTHS[m - 1]} ${d}`
+}
+
 function formatDayHeading(dateStr: string | null, todayStr: string): string {
   if (!dateStr) return "Unscheduled"
   const [y, m, d] = dateStr.slice(0, 10).split("-").map(Number)
@@ -317,12 +324,12 @@ function hasCleanerPhotoProof(job: FieldJob): boolean {
 }
 
 function matchesCleanerScope(job: FieldJob, actor?: DevActorClaims): boolean {
-  if (!actor || job.ticketId == null) return true
-  const selectedVendorId = actor.vendor_id ?? null
-  if (selectedVendorId != null && job.vendorId != null && job.vendorId !== selectedVendorId) {
+  if (job.ticketId == null) return true
+  const selectedVendorId = actor?.vendor_id ?? null
+  if (job.vendorId == null || (selectedVendorId != null && job.vendorId !== selectedVendorId)) {
     return false
   }
-  const selectedWorkerId = actor.worker_id ?? null
+  const selectedWorkerId = actor?.worker_id ?? null
   const jobWorkerId = job.workerId ?? null
   if (selectedWorkerId != null && jobWorkerId != null && jobWorkerId !== selectedWorkerId) {
     return false
@@ -950,13 +957,21 @@ export function VendorCleanerPage() {
         key={job.jobId}
         className="min-w-0 space-y-3.5 rounded-xl bg-panel p-4 sm:p-5"
       >
-        {/* Top Row: Time + Urgency + Assignee */}
+        {/* Top Row: Time + Ticket + Urgency + Assignee */}
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-1.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             <span className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-background px-2 font-mono text-xs font-semibold text-title tabular-nums ring-1 ring-border/60">
               <ClockIcon className="size-3 shrink-0 text-muted-foreground" />
               {job.scheduledTime ?? "11:00"}
             </span>
+            {job.ticketId != null && (
+              <Badge
+                variant="brand"
+                className="h-6 rounded-md px-2 font-mono text-[11px] font-semibold tabular-nums"
+              >
+                Ticket #{job.ticketId}
+              </Badge>
+            )}
             <Badge
               variant={urgencyBadge.variant}
               className="h-6 rounded-md px-2 text-xs font-semibold"
@@ -985,6 +1000,11 @@ export function VendorCleanerPage() {
               <h2 className="truncate text-base font-semibold text-title group-hover:underline">
                 {unitName}
               </h2>
+              {job.name.trim() && (
+                <p className="mt-0.5 line-clamp-2 text-xs font-medium text-pretty text-foreground">
+                  {job.name}
+                </p>
+              )}
               <p className="mt-0.5 truncate text-xs text-muted-foreground">
                 {formatUnitMeta(unit)}
               </p>
@@ -1095,6 +1115,22 @@ export function VendorCleanerPage() {
               <span className="font-semibold">Blocker reported: </span>
               <span>{job.blocker}</span>
             </div>
+          </div>
+        )}
+
+        {/* Updated Instructions / Task Notes Callout */}
+        {job.notes?.trim() && (
+          <div
+            role="status"
+            className="space-y-1 rounded-lg bg-brand-muted px-3 py-2.5 ring-1 ring-brand/25"
+          >
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-title">
+              <InfoIcon className="size-3.5 shrink-0 text-brand" />
+              <span>Updated instructions</span>
+            </div>
+            <p className="whitespace-pre-wrap text-xs leading-snug text-pretty text-foreground">
+              {job.notes.trim()}
+            </p>
           </div>
         )}
 
@@ -1215,7 +1251,17 @@ export function VendorCleanerPage() {
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-1.5">
             <span className="truncate text-sm font-semibold text-title">{unitName}</span>
+            {job.ticketId != null && (
+              <span className="shrink-0 font-mono text-[10px] font-semibold text-brand tabular-nums">
+                #{job.ticketId}
+              </span>
+            )}
           </div>
+          {job.name.trim() && (
+            <div className="mt-0.5 truncate text-xs font-medium text-foreground">
+              {job.name}
+            </div>
+          )}
           <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
             <span className="shrink-0 font-mono text-[11px] text-title tabular-nums">
               {showDate ? `${formatShortDay(job.scheduledDate, todayStr)} · ` : ""}
@@ -1226,6 +1272,11 @@ export function VendorCleanerPage() {
               {unit?.city ?? ""} · {assignee}
             </span>
           </div>
+          {job.notes?.trim() && (
+            <p className="mt-0.5 truncate text-xs text-muted-foreground">
+              {job.notes.trim()}
+            </p>
+          )}
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
@@ -1391,6 +1442,7 @@ export function VendorCleanerPage() {
           <VendorCalendarView
             role="cleaner"
             cityFilter={cityFilter}
+            vendorActor={selectedCleanerActor}
             onOpenTicket={(target) => {
               if (target.kind === "job") {
                 openTicketDrawer(target.jobId)
@@ -1438,7 +1490,7 @@ export function VendorCleanerPage() {
                           Today&apos;s turnovers
                         </h1>
                         <span className="shrink-0 font-mono text-xs text-faint">
-                          Sat, Nov 28
+                          {formatShortCalendarDate(todayStr)}
                         </span>
                       </div>
                       <span className="shrink-0 text-xs font-medium text-muted-foreground tabular-nums">
@@ -1987,11 +2039,11 @@ export function VendorCleanerPage() {
         }
         description={
           activeRoomJob
-            ? `#${activeRoomJob.jobId} · ${formatShortDay(activeRoomJob.scheduledDate, todayStr)} ${activeRoomJob.scheduledTime ?? "11:00"} · ${activeRoomJob.assignees[0] ?? getPartnerLabel(activeRoomUnit?.city)}`
+            ? `${activeRoomJob.ticketId != null ? `Ticket #${activeRoomJob.ticketId}` : `#${activeRoomJob.jobId}`} · ${formatShortDay(activeRoomJob.scheduledDate, todayStr)} ${activeRoomJob.scheduledTime ?? "11:00"} · ${activeRoomJob.assignees[0] ?? getPartnerLabel(activeRoomUnit?.city)}`
             : undefined
         }
         footer={
-          activeRoomJob && activeRoomJob.status !== "finished" ? (
+          activeRoomJob && !isCleanerJobDone(activeRoomJob) ? (
             <div className="flex items-center gap-2">
               <Button
                 type="button"
@@ -2033,31 +2085,65 @@ export function VendorCleanerPage() {
           ) : undefined
         }
       >
-        {activeRoomJob && activeRoomUnit && (
+        {activeRoomJob && (
           <div className="space-y-4">
-            {/* Unit Photo & Location */}
-            <div className="flex min-w-0 items-center gap-3 rounded-xl bg-panel p-3">
-              <img
-                src={getUnitPhotos(activeRoomUnit.resourceId)[0]}
-                alt={activeRoomUnit.name}
-                className="size-16 shrink-0 rounded-lg bg-chip object-cover"
-              />
-              <div className="min-w-0 flex-1 space-y-0.5">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-title">
-                  <HouseIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                  <span className="truncate">{formatUnitAddress(activeRoomUnit)}</span>
-                </div>
-                <p className="text-xs leading-snug text-pretty text-foreground">
-                  {activeRoomUnit.locationInBuilding}
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  {activeRoomUnit.bedrooms === 0
-                    ? "Studio"
-                    : `${activeRoomUnit.bedrooms} bedroom${activeRoomUnit.bedrooms === 1 ? "" : "s"}`}{" "}
-                  · Max {activeRoomUnit.maxOccupancy} guests · {activeRoomUnit.area} m²
-                </p>
+            {/* Task Title & Updated Instructions (distinct from static apartment prep notes) */}
+            {(activeRoomJob.name.trim() || activeRoomJob.notes?.trim()) && (
+              <div className="space-y-2 rounded-xl bg-brand-muted p-3.5 ring-1 ring-brand/25">
+                {activeRoomJob.name.trim() && (
+                  <div className="space-y-0.5">
+                    <div className="font-mono text-[10px] font-semibold tracking-wide text-muted-foreground uppercase">
+                      Task
+                    </div>
+                    <div className="text-sm font-semibold text-pretty text-title">
+                      {activeRoomJob.name}
+                    </div>
+                  </div>
+                )}
+                {activeRoomJob.notes?.trim() && (
+                  <div
+                    className={cn(
+                      "space-y-0.5",
+                      activeRoomJob.name.trim() && "border-t border-brand/15 pt-2"
+                    )}
+                  >
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-title">
+                      <InfoIcon className="size-3.5 shrink-0 text-brand" />
+                      <span>Updated instructions</span>
+                    </div>
+                    <p className="whitespace-pre-wrap text-xs leading-snug text-pretty text-foreground">
+                      {activeRoomJob.notes.trim()}
+                    </p>
+                  </div>
+                )}
               </div>
-            </div>
+            )}
+
+            {/* Unit Photo & Location */}
+            {activeRoomUnit && (
+              <div className="flex min-w-0 items-center gap-3 rounded-xl bg-panel p-3">
+                <img
+                  src={getUnitPhotos(activeRoomUnit.resourceId)[0]}
+                  alt={activeRoomUnit.name}
+                  className="size-16 shrink-0 rounded-lg bg-chip object-cover"
+                />
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-title">
+                    <HouseIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    <span className="truncate">{formatUnitAddress(activeRoomUnit)}</span>
+                  </div>
+                  <p className="text-xs leading-snug text-pretty text-foreground">
+                    {activeRoomUnit.locationInBuilding}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {activeRoomUnit.bedrooms === 0
+                      ? "Studio"
+                      : `${activeRoomUnit.bedrooms} bedroom${activeRoomUnit.bedrooms === 1 ? "" : "s"}`}{" "}
+                    · Max {activeRoomUnit.maxOccupancy} guests · {activeRoomUnit.area} m²
+                  </p>
+                </div>
+              </div>
+            )}
 
             {/* Active Room Alert */}
             {activeRoomAlert && (
@@ -2121,7 +2207,7 @@ export function VendorCleanerPage() {
                     onClick={() =>
                       handleCopyCode(
                         activeRoomAccess.code!,
-                        activeRoomUnit.name,
+                        activeRoomUnit?.name ?? activeRoomJob.name,
                         `drawer-${activeRoomJob.jobId}`
                       )
                     }
@@ -2188,7 +2274,7 @@ export function VendorCleanerPage() {
                 </div>
               )}
 
-              {activeRoomUnit.checkInSteps.length > 0 && (
+              {activeRoomUnit && activeRoomUnit.checkInSteps.length > 0 && (
                 <div className="space-y-1.5 rounded-lg bg-panel p-3">
                   <div className="text-xs font-semibold text-title">Entrance steps</div>
                   <ol className="space-y-1.5 text-xs text-foreground">
@@ -2212,7 +2298,7 @@ export function VendorCleanerPage() {
                 </div>
               )}
 
-              {activeRoomUnit.operationalNotes && (
+              {activeRoomUnit?.operationalNotes && (
                 <div className="rounded-lg bg-panel p-3 text-xs leading-snug text-pretty text-foreground">
                   <div className="mb-1 font-semibold text-title">Apartment prep notes</div>
                   {cleanOperationalNote(activeRoomUnit.operationalNotes)}
@@ -2266,7 +2352,7 @@ export function VendorCleanerPage() {
                       key={idx}
                       label={step.label}
                       checked={step.done}
-                      disabled={activeRoomJob.status === "finished"}
+                      disabled={isCleanerJobDone(activeRoomJob)}
                       onToggle={() => toggleJobChecklist(activeRoomJob.jobId, idx)}
                     />
                   ))}
