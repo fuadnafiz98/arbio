@@ -1618,12 +1618,14 @@ export function GuestMessages({
             <Button
               type="button"
               variant="tactile-soft"
-              size="icon"
-              aria-label="Call Arbio"
+              size="sm"
+              aria-label="Call host"
+              title="Call host"
               onClick={() => onOpenCall(activeReservation.resourceId)}
-              className="size-10 rounded-lg sm:size-8"
+              className="h-10 rounded-lg max-sm:w-10 max-sm:px-0 sm:h-8"
             >
-              <PhoneIcon className="size-3.5 shrink-0" />
+              <PhoneIcon className="size-3.5 shrink-0" aria-hidden="true" />
+              <span className="hidden sm:inline">Call host</span>
             </Button>
 
             {!showReservationPanel && (
@@ -2326,16 +2328,16 @@ export function GuestMessages({
                   </div>
 
                   <div className="flex items-center gap-2">
-                    {/* Squircle Voice Wave button right next to Send */}
                     <Button
                       type="button"
                       variant="tactile-soft"
-                      size="icon"
-                      aria-label="Talk to Arbio voice agent"
+                      size="sm"
+                      aria-label="Start AI voice call"
                       onClick={() => onOpenVoice(activeReservation.resourceId, "ai_voice")}
-                      className="size-10 shrink-0 rounded-lg sm:size-8"
+                      className="h-10 shrink-0 rounded-lg sm:h-8"
                     >
-                      <AudioWaveIcon className="size-4 shrink-0" />
+                      <AudioWaveIcon className="size-4 shrink-0" aria-hidden="true" />
+                      AI voice
                     </Button>
 
                     <Button
