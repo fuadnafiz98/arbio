@@ -1,8 +1,7 @@
+import { isAssignmentReview } from "@/lib/assignment-review"
 import * as React from "react"
-import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import {
-  CalendarIcon,
   CircleAlertIcon,
   CircleCheckIcon,
   ClockIcon,
@@ -43,6 +42,8 @@ import type {
   ServerEventRecord,
   ServerTicketRecord,
 } from "@/lib/peak-season-types"
+
+import { useSearchParams } from "@/lib/router"
 
 type PlannerTab = "planner" | "work" | "intake"
 type CityFilter = "All" | "Berlin" | "Vienna"
@@ -122,9 +123,9 @@ function KpiCard({ label, value, hint, tone = "default" }: KpiCardProps) {
           : "text-title"
 
   return (
-    <div className="flex flex-col justify-between gap-1 rounded-xl bg-background px-3.5 py-2.5 ring-1 ring-border/65">
+    <div className="flex flex-col justify-between gap-0.5 lg:px-4 lg:first:pl-0 lg:last:pr-0">
       <span className="text-[11px] font-medium text-muted-foreground">{label}</span>
-      <div className={cn("font-mono text-lg font-semibold leading-tight tabular-nums", valueClass)}>
+      <div className={cn("font-mono text-base font-semibold leading-tight tabular-nums", valueClass)}>
         {value}
       </div>
       {hint ? <span className="text-[11px] text-faint">{hint}</span> : null}
@@ -207,7 +208,16 @@ export function AdminDayPlannerPage() {
   const selectedAdminActor: DevActorClaims | null = selectedAdminPersona?.claims ?? null
 
   // Navigation & filter state
-  const [activeTab, setActiveTab] = React.useState<PlannerTab>("planner")
+  const [searchParams, setSearchParams] = useSearchParams()
+  const requestedTab = searchParams.get("tab")
+  const activeTab: PlannerTab =
+    requestedTab === "work" || requestedTab === "intake" ? requestedTab : "planner"
+  function setActiveTab(tab: PlannerTab) {
+    const next = new URLSearchParams(searchParams)
+    if (tab === "planner") next.delete("tab")
+    else next.set("tab", tab)
+    setSearchParams(next, { replace: true })
+  }
   const [cityFilter, setCityFilter] = React.useState<CityFilter>("All")
   const [buildingFilter, setBuildingFilter] = React.useState<string>("all")
   const [selectedCaseId, setSelectedCaseId] = React.useState<string | null>(null)
@@ -477,8 +487,8 @@ export function AdminDayPlannerPage() {
   // Authoritative categorized server tickets from day planner model
   const { openServerTickets, teamDecisions, standaloneHandovers } = plannerModel
 
-  const activeLockReviewCount = React.useMemo(
-    () => openServerTickets.filter((t) => t.kind === "lock_work_review").length,
+  const assignmentReviewCount = React.useMemo(
+    () => openServerTickets.filter((t) => isAssignmentReview(t.kind)).length,
     [openServerTickets]
   )
 
@@ -827,6 +837,25 @@ export function AdminDayPlannerPage() {
     return items
   }, [planError, ticketsError, eventsError])
 
+  const propertyNames = React.useMemo(() => {
+    const map = new Map<string, string>()
+    const unitById = new Map(units.map((u) => [u.resourceId, u]))
+    for (const item of plan?.items ?? []) {
+      const propId = item.property_id?.trim()
+      if (!propId || map.has(propId)) continue
+      const matchedUnit = item.unit_id ? unitById.get(item.unit_id) : undefined
+      const label =
+        matchedUnit?.propertyName ||
+        matchedUnit?.buildingName ||
+        item.unit_name ||
+        ""
+      if (label.trim()) {
+        map.set(propId, label.trim())
+      }
+    }
+    return map
+  }, [plan?.items, units])
+
   return (
     <div className="flex min-h-screen flex-col bg-background">
       <AdminHeader
@@ -835,8 +864,8 @@ export function AdminDayPlannerPage() {
         actions={
           <div className="flex items-center gap-2">
             {asOfLabel ? (
-              <span className="hidden items-center gap-1 font-mono text-[11px] text-muted-foreground tabular-nums xl:inline-flex">
-                <ClockIcon className="size-3" aria-hidden="true" />
+              <span className="hidden items-center gap-1 whitespace-nowrap font-mono text-[11px] text-muted-foreground tabular-nums 2xl:inline-flex">
+                <ClockIcon className="size-3 shrink-0" aria-hidden="true" />
                 <span>As of {asOfLabel}</span>
               </span>
             ) : null}
@@ -883,7 +912,7 @@ export function AdminDayPlannerPage() {
         }
       />
 
-      <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-5 px-4 py-5 md:px-6">
+      <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-4 px-4 py-4 md:px-6">
         {/* Offline notice when backend is disconnected */}
         {!backendConnected ? (
           <div
@@ -915,81 +944,16 @@ export function AdminDayPlannerPage() {
           </div>
         ) : null}
 
-        {/* Top KPI / Status Bar */}
-        <section
-          aria-label="Day planner status summary"
-          className="rounded-xl bg-panel p-3 ring-1 ring-border/60"
-        >
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
-            <KpiCard
-              label="Buildings"
-              value={kpis.buildings}
-              hint={cityFilter === "All" ? "Berlin & Vienna" : cityFilter}
-            />
-            <KpiCard
-              label="Same-Day Turnovers"
-              value={kpis.sameDayTurnovers}
-              hint="Checkout → Check-in"
-            />
-            <KpiCard
-              label="Confirmed Vacant"
-              value={kpis.confirmedVacant}
-              tone={kpis.confirmedVacant > 0 ? "success" : "default"}
-              hint="Ready for slot release"
-            />
-            <div className="flex flex-col justify-between gap-1 rounded-xl bg-background px-3.5 py-2.5 ring-1 ring-border/65">
-              <span className="text-[11px] font-medium text-muted-foreground">
-                Planned vs Released / Assigned
-              </span>
-              <div className="flex items-center gap-2 font-mono text-sm font-semibold tabular-nums">
-                <span
-                  className="inline-flex items-center gap-1.5 rounded-md border border-dashed border-border bg-panel/60 px-2 py-0.5 text-muted-foreground"
-                  title="Planned slots (dashed): preplanned windows awaiting release/vacancy"
-                >
-                  <span>{kpis.plannedSlots}</span>
-                  <span className="font-sans text-[10px] font-normal">planned</span>
-                </span>
-                <span className="text-faint">/</span>
-                <span
-                  className="inline-flex items-center gap-1.5 rounded-md border border-solid border-title/30 bg-chip px-2 py-0.5 text-title"
-                  title="Released or assigned slots (solid): actively dispatched to workers"
-                >
-                  <span>{kpis.releasedOrAssigned}</span>
-                  <span className="font-sans text-[10px] font-normal">active</span>
-                </span>
-              </div>
-              <span className="text-[11px] text-faint">Dashed tentative · Solid live</span>
-            </div>
-            <KpiCard
-              label="Blocked / At-Risk"
-              value={kpis.blockedOrAtRisk}
-              tone={kpis.blockedOrAtRisk > 0 ? "destructive" : "success"}
-              hint={kpis.blockedOrAtRisk > 0 ? "Needs dispatch attention" : "All rooms on track"}
-            />
-            <KpiCard
-              label="Open Handovers & Decisions"
-              value={kpis.openHandoversAndDecisions}
-              tone={kpis.openHandoversAndDecisions > 0 ? "warning" : "default"}
-              hint={
-                activeLockReviewCount > 0
-                  ? `${teamDecisions.length} decisions · ${standaloneHandovers.length} handovers · ${activeLockReviewCount} lock review`
-                  : `${teamDecisions.length} decisions · ${standaloneHandovers.length} handovers`
-              }
-            />
-          </div>
-        </section>
-
-        {/* Top Filter + Action Bar */}
+        {/* Unified single-row view switcher + context controls (no duplicate buttons) */}
         <section
           aria-label="Planner filters and staff controls"
-          className="flex flex-col gap-3 rounded-xl bg-panel/70 p-3 ring-1 ring-border/60"
+          className="flex flex-wrap items-center justify-between gap-3 border-b border-border/60 pb-3"
         >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            {/* Primary tab switcher with explicit ARIA tablist/tab semantics */}
+          <div className="flex min-w-0 flex-wrap items-center gap-2.5">
             <div
               role="tablist"
               aria-label="Day planner view"
-              className="flex max-w-full items-center gap-0.5 overflow-x-auto rounded-lg bg-panel p-1"
+              className="inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-lg bg-panel p-0.5 ring-1 ring-border/60"
             >
               {tabOptions.map((tab) => {
                 const isSelected = activeTab === tab.value
@@ -1003,7 +967,7 @@ export function AdminDayPlannerPage() {
                     aria-controls={`day-planner-panel-${tab.value}`}
                     onClick={() => setActiveTab(tab.value)}
                     className={cn(
-                      "shrink-0 rounded-[calc(var(--radius-lg)-3px)] px-2.5 py-1 text-xs font-medium whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/25",
+                      "shrink-0 rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/25",
                       isSelected
                         ? "bg-background text-title ring-1 ring-border/70"
                         : "text-muted-foreground hover:text-foreground"
@@ -1015,131 +979,128 @@ export function AdminDayPlannerPage() {
               })}
             </div>
 
-            {/* Acting staff selector */}
-            <div className="flex flex-wrap items-center gap-2">
-              <label
-                htmlFor="day-planner-acting-staff"
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground"
-              >
-                <UserIcon className="size-3.5 text-faint" aria-hidden="true" />
-                <span>Acting Staff</span>
-              </label>
-              <NativeSelect
-                id="day-planner-acting-staff"
-                size="sm"
-                aria-label="Acting Staff"
-                value={selectedAdminPersona?.claims.sub ?? ""}
-                disabled={adminPersonas.length === 0}
-                onChange={(e) => {
-                  setSelectedActorSub(e.target.value)
-                  setReplanError(null)
-                }}
-                className="min-w-[210px] rounded-lg bg-background"
-              >
-                {adminPersonas.length === 0 ? (
-                  <NativeSelectOption value="">No admin personas loaded</NativeSelectOption>
-                ) : (
-                  adminPersonas.map((persona) => (
-                    <NativeSelectOption key={persona.claims.sub} value={persona.claims.sub}>
-                      {persona.label}
+            {activeTab === "planner" && (
+              <>
+                <SegmentedFilter
+                  ariaLabel="Filter by city"
+                  value={cityFilter}
+                  onChange={(nextCity) => {
+                    setCityFilter(nextCity)
+                    setBuildingFilter("all")
+                  }}
+                  options={CITY_OPTIONS}
+                  compact
+                />
+
+                <div className="flex items-center gap-1.5">
+                  <HouseIcon className="size-3.5 text-faint" aria-hidden="true" />
+                  <NativeSelect
+                    id="day-planner-building-filter"
+                    size="sm"
+                    aria-label="Filter by building"
+                    value={effectiveBuildingFilter}
+                    onChange={(e) => setBuildingFilter(e.target.value)}
+                    className="min-w-[164px] rounded-lg bg-background"
+                  >
+                    <NativeSelectOption value="all">
+                      All buildings ({buildingsForCity.length})
                     </NativeSelectOption>
-                  ))
-                )}
-              </NativeSelect>
-            </div>
+                    {buildingsForCity.map((building) => (
+                      <NativeSelectOption key={building.buildingKey} value={building.buildingKey}>
+                        {building.buildingName} ({building.rooms.length})
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </div>
+              </>
+            )}
           </div>
 
-          {/* Secondary row: City + Building filters + Replan / Refresh controls */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/50 pt-3">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <SegmentedFilter
-                ariaLabel="Filter by city"
-                value={cityFilter}
-                onChange={(nextCity) => {
-                  setCityFilter(nextCity)
-                  setBuildingFilter("all")
-                }}
-                options={CITY_OPTIONS}
-                compact
-              />
-
-              <div className="flex items-center gap-1.5">
-                <label
-                  htmlFor="day-planner-building-filter"
-                  className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground"
-                >
-                  <HouseIcon className="size-3.5 text-faint" aria-hidden="true" />
-                  <span className="max-sm:hidden">Building</span>
-                </label>
-                <NativeSelect
-                  id="day-planner-building-filter"
-                  size="sm"
-                  aria-label="Filter by building"
-                  value={effectiveBuildingFilter}
-                  onChange={(e) => setBuildingFilter(e.target.value)}
-                  className="min-w-[180px] rounded-lg bg-background"
-                >
-                  <NativeSelectOption value="all">
-                    All buildings ({buildingsForCity.length})
+          {/* Acting staff selector */}
+          <div className="flex items-center gap-2">
+            <label
+              htmlFor="day-planner-acting-staff"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground"
+            >
+              <UserIcon className="size-3.5 text-faint" aria-hidden="true" />
+              <span className="max-sm:hidden">Acting Staff</span>
+            </label>
+            <NativeSelect
+              id="day-planner-acting-staff"
+              size="sm"
+              aria-label="Acting Staff"
+              value={selectedAdminPersona?.claims.sub ?? ""}
+              disabled={adminPersonas.length === 0}
+              onChange={(e) => {
+                setSelectedActorSub(e.target.value)
+                setReplanError(null)
+              }}
+              className="min-w-[205px] rounded-lg bg-background"
+            >
+              {adminPersonas.length === 0 ? (
+                <NativeSelectOption value="">No admin personas loaded</NativeSelectOption>
+              ) : (
+                adminPersonas.map((persona) => (
+                  <NativeSelectOption key={persona.claims.sub} value={persona.claims.sub}>
+                    {persona.label}
                   </NativeSelectOption>
-                  {buildingsForCity.map((building) => (
-                    <NativeSelectOption key={building.buildingKey} value={building.buildingKey}>
-                      {building.buildingName} ({building.rooms.length})
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {selectedAdminPersona?.claims.team ? (
-                <Badge variant="outline" className="hidden gap-1 font-mono text-[11px] sm:inline-flex">
-                  <CalendarIcon className="size-3" aria-hidden="true" />
-                  <span>{selectedAdminPersona.claims.team}</span>
-                </Badge>
-              ) : null}
-
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={isLoadingServerData || !backendConnected}
-                onClick={() => void handleRefreshAll()}
-              >
-                <RefreshIcon
-                  className={cn("size-3.5", isLoadingServerData && "animate-spin")}
-                  aria-hidden="true"
-                />
-                <span>{isLoadingServerData ? "Refreshing…" : "Refresh"}</span>
-              </Button>
-
-              <Button
-                type="button"
-                variant="brand"
-                size="sm"
-                disabled={
-                  replanningDay ||
-                  !backendConnected ||
-                  !selectedAdminActor ||
-                  isEmptyScopedFilter
-                }
-                title={
-                  isEmptyScopedFilter
-                    ? "No units match the current city/building filter"
-                    : undefined
-                }
-                onClick={() => void handleReplanDay()}
-              >
-                {replanningDay ? (
-                  <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
-                ) : (
-                  <SparklesIcon className="size-3.5" aria-hidden="true" />
-                )}
-                <span>{replanningDay ? "Replanning…" : "Replan Day"}</span>
-              </Button>
-            </div>
+                ))
+              )}
+            </NativeSelect>
           </div>
         </section>
+
+        {/* Compact divider-separated KPI strip (schedule tab only — keeps work/triage focused) */}
+        {activeTab === "planner" && (
+          <section
+            aria-label="Day planner status summary"
+            className="grid grid-cols-2 gap-y-3 rounded-xl border border-border/60 bg-panel/30 px-4 py-2.5 sm:grid-cols-3 lg:grid-cols-6 lg:divide-x lg:divide-border/60"
+          >
+            <KpiCard
+              label="Buildings"
+              value={kpis.buildings}
+              hint={cityFilter === "All" ? "Berlin & Vienna" : cityFilter}
+            />
+            <KpiCard
+              label="Turnovers"
+              value={kpis.sameDayTurnovers}
+              hint="Same-day"
+            />
+            <KpiCard
+              label="Vacant"
+              value={kpis.confirmedVacant}
+              tone={kpis.confirmedVacant > 0 ? "success" : "default"}
+              hint="Confirmed"
+            />
+            <div className="flex flex-col justify-between gap-0.5 lg:px-4">
+              <span className="text-[11px] font-medium text-muted-foreground">Slots</span>
+              <div className="flex items-baseline gap-1.5 font-mono text-sm font-semibold tabular-nums">
+                <span className="text-muted-foreground">{kpis.plannedSlots}</span>
+                <span className="text-[10px] font-sans font-normal text-faint">plan</span>
+                <span className="text-faint">/</span>
+                <span className="text-title">{kpis.releasedOrAssigned}</span>
+                <span className="text-[10px] font-sans font-normal text-faint">live</span>
+              </div>
+              <span className="text-[11px] text-faint">Tentative / active</span>
+            </div>
+            <KpiCard
+              label="At-Risk"
+              value={kpis.blockedOrAtRisk}
+              tone={kpis.blockedOrAtRisk > 0 ? "destructive" : "success"}
+              hint={kpis.blockedOrAtRisk > 0 ? "Needs attention" : "On track"}
+            />
+            <KpiCard
+              label="Open Work"
+              value={kpis.openHandoversAndDecisions}
+              tone={kpis.openHandoversAndDecisions > 0 ? "warning" : "default"}
+              hint={
+                assignmentReviewCount > 0
+                  ? `${assignmentReviewCount} review · ${standaloneHandovers.length} handovers`
+                  : `${teamDecisions.length} decisions · ${standaloneHandovers.length} handovers`
+              }
+            />
+          </section>
+        )}
 
         {/* Inline Replan Needs-Review Notice (HTTP 200 with needs_review run status) */}
         {activeReviewNotice ? (
@@ -1237,19 +1198,21 @@ export function AdminDayPlannerPage() {
             role="tabpanel"
             id="day-planner-panel-planner"
             aria-labelledby="day-planner-tab-planner"
-            className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1fr)_360px]"
+            className="space-y-4"
           >
             <div className="min-w-0 space-y-4">
               {backendConnected && isLoadingServerData && !plan ? (
                 <div className="flex items-center gap-2 rounded-xl border border-dashed border-border bg-panel/40 px-4 py-4 text-xs text-muted-foreground">
                   <Loader2Icon className="size-4 animate-spin" aria-hidden="true" />
-                  <span>Loading authoritative day plan from server…</span>
+                  <span>Loading day plan…</span>
                 </div>
               ) : null}
+              {replanningDay && (
+                <p role="status" className="text-sm text-muted-foreground">Prioritizing work…</p>
+              )}
 
               <DayPlannerBuildingGrid
                 buildings={filteredBuildings}
-                asOfLabel={asOfLabel}
                 confirmingReservationId={confirmingReservationId}
                 confirmErrorByReservation={confirmErrorByReservation}
                 queuedCheckoutReservationIds={effectiveQueuedCheckoutReservationIds}
@@ -1264,14 +1227,17 @@ export function AdminDayPlannerPage() {
               />
             </div>
 
-            <div className="min-w-0">
+            <details className="rounded-lg border border-border/60 px-3">
+              <summary className="cursor-pointer py-3 text-sm font-medium text-title">
+                Worker assignments and plan history
+              </summary>
               <DayPlannerWorkerRail
                 workers={filteredWorkers}
                 runs={planRuns}
                 asOf={plan?.as_of ?? null}
                 loading={isLoadingServerData && !plan}
               />
-            </div>
+            </details>
           </div>
         ) : null}
 
@@ -1283,28 +1249,43 @@ export function AdminDayPlannerPage() {
             className="space-y-4"
           >
             {selectedAdminActor ? (
-              <div aria-label="Assignment review and operating lessons">
-                <OperatingLessons
-                  key={selectedAdminActor.sub}
-                  actor={selectedAdminActor}
-                  tickets={serverTickets}
-                  onRefresh={() => {
-                    void handleRefreshAll()
-                  }}
-                />
-              </div>
-            ) : null}
-            <ServerWorkInbox
-              adminPersonas={adminPersonas}
-              standaloneHandovers={standaloneHandovers}
-              teamDecisions={teamDecisions}
-              openServerTickets={openServerTickets}
-              loading={isLoadingServerData && serverTickets.length === 0}
-              loadError={ticketsError}
-              onRefresh={handleRefreshAll}
-              onCompleteHandover={handleCompleteStandaloneHandover}
-              onDecideTicket={handleDecideTicket}
-            />
+              <OperatingLessons
+                refreshKey={requestKey}
+                key={selectedAdminActor.sub}
+                actor={selectedAdminActor}
+                tickets={serverTickets}
+                propertyNames={propertyNames}
+                allWorkCount={openWorkBadgeCount}
+                allWorkContent={
+                  <ServerWorkInbox
+                    adminPersonas={adminPersonas}
+                    standaloneHandovers={standaloneHandovers}
+                    teamDecisions={teamDecisions}
+                    openServerTickets={openServerTickets}
+                    loading={isLoadingServerData && serverTickets.length === 0}
+                    loadError={ticketsError}
+                    onRefresh={handleRefreshAll}
+                    onCompleteHandover={handleCompleteStandaloneHandover}
+                    onDecideTicket={handleDecideTicket}
+                  />
+                }
+                onRefresh={() => {
+                  void handleRefreshAll()
+                }}
+              />
+            ) : (
+              <ServerWorkInbox
+                adminPersonas={adminPersonas}
+                standaloneHandovers={standaloneHandovers}
+                teamDecisions={teamDecisions}
+                openServerTickets={openServerTickets}
+                loading={isLoadingServerData && serverTickets.length === 0}
+                loadError={ticketsError}
+                onRefresh={handleRefreshAll}
+                onCompleteHandover={handleCompleteStandaloneHandover}
+                onDecideTicket={handleDecideTicket}
+              />
+            )}
           </div>
         ) : null}
 

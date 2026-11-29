@@ -161,6 +161,16 @@ def _extract_path(data: Any, path: str) -> Any:
     return cur
 
 
+def resolve_snapshot_fact(
+    predicate: dict[str, Any], facts: dict[str, Any], property_id: str | None
+) -> Any:
+    spec = predicate["resolver_spec"]
+    fact_name = spec.get("fact")
+    if property_id and spec.get("subject") == property_id and isinstance(fact_name, str):
+        return _coerce_typed(facts.get(fact_name), predicate["value_type"])
+    return "unknown"
+
+
 async def resolve_predicates(
     tx: Tx,
     *,
@@ -168,6 +178,7 @@ async def resolve_predicates(
     rsv_id: str | None,
     db_facts: dict[str, dict[str, Any]],
     observations: dict[str, Any] | None = None,
+    snapshot_facts: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Resolve all CERTIFIED ontology predicates into typed FactSnapshot entries (Tier-0)."""
     cache = await get_cache(tx)
@@ -186,12 +197,16 @@ async def resolve_predicates(
 
         # Optional subject filter on predicate spec
         spec_subject = spec.get("subject")
-        if spec_subject and scopes and spec_subject not in scopes:
+        if spec_subject and spec_subject not in scopes:
             continue
 
         if kind == "core_code":
             continue
-        if kind == "observation_enum":
+        if kind == "snapshot_fact":
+            out[slug] = resolve_snapshot_fact(
+                pred, snapshot_facts or {}, unit["property_id"] if unit else None
+            )
+        elif kind == "observation_enum":
             if slug in obs and obs[slug] is not None and obs[slug] != "unknown":
                 out[slug] = _coerce_typed(obs[slug], vtype)
             elif "default_value" in spec:

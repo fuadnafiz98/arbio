@@ -1,3 +1,4 @@
+import { isAssignmentReview } from "@/lib/assignment-review"
 import * as React from "react"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
@@ -134,7 +135,7 @@ function isSafeImageSrc(url: string): boolean {
   return isSafeHttpOrRelativeUrl(url) || /^data:image\/(png|jpe?g|webp|gif);/i.test(url)
 }
 
-function formatLockWorkTypeLabel(workType: string): string {
+function formatWorkTypeLabel(workType: string): string {
   const normalized = workType.trim().toLowerCase()
   if (LOCK_WORK_TYPE_LABELS[normalized]) return LOCK_WORK_TYPE_LABELS[normalized]
   return normalized
@@ -637,9 +638,9 @@ function SourceTicketPreview({
               </div>
             </div>
             <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-              {detail.kind === "lock_work_review" && (
+              {isAssignmentReview(detail.kind) && (
                 <Badge variant="outline" className="rounded-md font-mono text-[10px]">
-                  Lock review
+                  Assignment review
                 </Badge>
               )}
               <Badge
@@ -834,7 +835,7 @@ function TicketDetailsPanel({
                   <div className="min-w-0">
                     <dt className="inline font-medium text-foreground">Work type: </dt>
                     <dd className="inline text-muted-foreground">
-                      <span>{formatLockWorkTypeLabel(assignmentRoute.workType)}</span>{" "}
+                      <span>{formatWorkTypeLabel(assignmentRoute.workType)}</span>{" "}
                       <span className="font-mono text-[10px] text-faint">
                         ({assignmentRoute.workType})
                       </span>
@@ -1881,7 +1882,7 @@ export function ServerWorkInbox({
               const dueLabel = formatTimestamp(ticket.due_at ?? ticket.planned_at, unitLabel)
               const blockedBy = ticket.blocked_by ?? []
               const isPlanningCapacity = ticket.kind === "planning_capacity"
-              const isLockWorkReview = ticket.kind === "lock_work_review"
+              const needsAssignmentReview = isAssignmentReview(ticket.kind)
               const isDetailsExpanded = Boolean(expandedTicketIds[ticket.id])
               const detailsPanelId = `ticket-details-panel-${ticket.id}`
               const detailActorClaims = actingPersona?.claims ?? adminPersonas[0]?.claims
@@ -1908,12 +1909,12 @@ export function ServerWorkInbox({
                         </p>
                       </div>
                       <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                        {isLockWorkReview && (
+                        {needsAssignmentReview && (
                           <Badge
                             variant="outline"
                             className="rounded-md font-mono text-[10px]"
                           >
-                            Lock review
+                            Assignment review
                           </Badge>
                         )}
                         {isPlanningCapacity && (
@@ -2009,12 +2010,12 @@ export function ServerWorkInbox({
                       </div>
                     </div>
                     <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                      {isLockWorkReview && (
+                      {needsAssignmentReview && (
                         <Badge
                           variant="outline"
                           className="rounded-md font-mono text-[10px]"
                         >
-                          Lock review
+                          Assignment review
                         </Badge>
                       )}
                       {isPlanningCapacity && (
@@ -2197,12 +2198,12 @@ export function ServerWorkInbox({
                     </div>
                   )}
 
-                  {isLockWorkReview && ticket.status !== "accepted" && (
+                  {needsAssignmentReview && ticket.status !== "accepted" && (
                     <div
                       role="status"
                       className="rounded-lg border border-warning/35 bg-warning-muted/45 px-3 py-2 text-xs text-foreground"
                     >
-                      Lock handovers must be assigned and accepted in{" "}
+                      These handovers must be assigned and accepted in{" "}
                       <span className="font-semibold">Assignment review</span> before recording
                       completion proof.
                     </div>
@@ -2220,7 +2221,7 @@ export function ServerWorkInbox({
                         !actingPersona ||
                         isWrongTeam ||
                         noMatchingStaff ||
-                        (isLockWorkReview && ticket.status !== "accepted")
+                        (needsAssignmentReview && ticket.status !== "accepted")
                       }
                       onClick={() => void handleCompleteHandover(ticket)}
                     >
@@ -2260,7 +2261,7 @@ export function ServerWorkInbox({
               const dueLabel = formatTimestamp(ticket.due_at, unitLabel)
               const blockedBy = ticket.blocked_by ?? []
               const isPlanningCapacity = ticket.kind === "planning_capacity"
-              const isLockWorkReview = ticket.kind === "lock_work_review"
+              const needsAssignmentReview = isAssignmentReview(ticket.kind)
               const isDetailsExpanded = Boolean(expandedTicketIds[ticket.id])
               const detailsPanelId = `ticket-details-panel-${ticket.id}`
               const rowActorClaims =
@@ -2285,12 +2286,12 @@ export function ServerWorkInbox({
                         >
                           {ticket.type}
                         </Badge>
-                        {isLockWorkReview && (
+                        {needsAssignmentReview && (
                           <Badge
                             variant="outline"
                             className="rounded-md font-mono text-[10px]"
                           >
-                            Lock review
+                            Assignment review
                           </Badge>
                         )}
                         {isPlanningCapacity && (

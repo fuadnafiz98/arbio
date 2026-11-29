@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 OntologyKind = Literal["predicate", "system", "edge"]
 OntologyStatus = Literal["draft", "certified", "disputed", "retired"]
 ValueType = Literal["bool", "enum", "number", "duration", "text", "fact_status"]
-ResolverKind = Literal["core_code", "fact_store", "unit_field", "observation_enum"]
+ResolverKind = Literal["core_code", "fact_store", "unit_field", "observation_enum", "snapshot_fact"]
 ScopeLevel = Literal["unit", "building", "property", "city", "reservation", "case", "org"]
 Visibility = Literal["guest", "admin", "vendor", "property_manager"]
 SystemScopeType = Literal["city", "property", "building", "unit"]

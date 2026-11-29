@@ -1079,6 +1079,8 @@ export interface CreateCaseInput {
 interface ArbioStoreValue {
   snapshotAt: string
   backendConnected: boolean
+  bootstrapLoaded: boolean
+  bootstrapFailed: boolean
   units: ArbioUnit[]
   smartLocks: SmartLockDevice[]
   accessCodes: AccessCode[]
@@ -1294,10 +1296,27 @@ const ArbioStoreContext =
     undefined
   ))
 
+function mergeDeliveryStatus(incoming: ChatMessage, existing?: ChatMessage): ChatMessage {
+  const current = existing?.deliveryStatus
+  const next = incoming.deliveryStatus
+  // A send response can arrive after the live delivery receipt.
+  if (
+    current &&
+    (!next || (next === "queued" && current !== "queued") ||
+      (next === "submitted" && ["delivered", "guest_acknowledged", "failed"].includes(current)) ||
+      (next === "delivered" && current === "guest_acknowledged"))
+  ) {
+    return { ...incoming, deliveryStatus: current }
+  }
+  return incoming
+}
+
 function mergeMessageUnique(list: ChatMessage[], incoming: ChatMessage): ChatMessage[] {
   if (list.some((m) => m.id === incoming.id)) {
     return list.map((m) =>
-      m.id === incoming.id ? { ...m, ...incoming, clientKey: m.clientKey ?? incoming.clientKey } : m
+      m.id === incoming.id
+        ? { ...m, ...mergeDeliveryStatus(incoming, m), clientKey: m.clientKey ?? incoming.clientKey }
+        : m
     )
   }
   // Replace optimistic temp guest message if same body & direction arrived from server
@@ -1327,11 +1346,13 @@ function resolveOfferGeneration(job?: FieldJob, explicit?: number | null): numbe
 export function ArbioStoreProvider({ children }: { children: React.ReactNode }) {
   const [snapshotAt, setSnapshotAt] = React.useState<string>(snapshot.meta.snapshotAt)
   const [backendConnected, setBackendConnected] = React.useState(false)
+  const [bootstrapLoaded, setBootstrapLoaded] = React.useState(false)
+  const [bootstrapFailed, setBootstrapFailed] = React.useState(false)
   const [units, setUnits] = React.useState<ArbioUnit[]>(snapshot.units)
   const [smartLocks, setSmartLocks] = React.useState<SmartLockDevice[]>(snapshot.smartLocks)
   const [accessCodes, setAccessCodes] = React.useState<AccessCode[]>(snapshot.accessCodes)
   const [reservations, setReservations] = React.useState<Reservation[]>(snapshot.reservations)
-  const [conversations, setConversations] = React.useState<Conversation[]>(snapshot.conversations)
+  const [conversations, setConversations] = React.useState<Conversation[]>([])
   const [jobs, setJobs] = React.useState<FieldJob[]>(() => enrichJobs(snapshot.jobs))
   const [knowledge, setKnowledge] = React.useState<KnowledgeEntry[]>(snapshot.knowledge)
   const [people, setPeople] = React.useState<PersonRecord[]>(snapshot.people)
@@ -1483,6 +1504,7 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
               channel: "direct",
               recipientName: msg.sentBy ?? "Guest",
               hasUnreadMessages: msg.isIncoming,
+              unreadMessageCount: msg.isIncoming ? 1 : 0,
               latestActivityAt: msg.sentAt,
               messages: [msg],
             },
@@ -1495,11 +1517,14 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
               (targetRsvId && c.reservationResourceId === targetRsvId)
             if (!isMatch) return c
             sseConvUpdatedAtRef.current[c.id] = nowMs
+            const messages = mergeMessageUnique(c.messages, msg)
+            const addedUnread = msg.isIncoming && messages.length > c.messages.length
             return {
               ...c,
               latestActivityAt: msg.sentAt || c.latestActivityAt,
-              hasUnreadMessages: msg.isIncoming ? true : c.hasUnreadMessages,
-              messages: mergeMessageUnique(c.messages, msg),
+              hasUnreadMessages: addedUnread || c.hasUnreadMessages,
+              unreadMessageCount: (c.unreadMessageCount ?? 0) + Number(addedUnread),
+              messages,
             }
           })
         }
@@ -1569,13 +1594,13 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
   const applyServerBootstrap = React.useCallback(
     (data: Awaited<ReturnType<typeof fetchBootstrap>>, requestedAtMs: number) => {
       if (data.snapshotAt) setSnapshotAt(data.snapshotAt)
-      if (Array.isArray(data.units) && data.units.length > 0) setUnits(data.units)
+      if (Array.isArray(data.units)) setUnits(data.units)
       if (Array.isArray(data.smartLocks)) {
         smartLocksRef.current = data.smartLocks
         setSmartLocks(data.smartLocks)
       }
       if (Array.isArray(data.accessCodes)) setAccessCodes(data.accessCodes)
-      if (Array.isArray(data.reservations) && data.reservations.length > 0) {
+      if (Array.isArray(data.reservations)) {
         setReservations(data.reservations)
       }
       if (Array.isArray(data.conversations)) {
@@ -1602,7 +1627,8 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
             return serverConv
           }
           // Preserve any fresher SSE/optimistic messages that arrived while bootstrap was in flight
-          let messages = [...serverConv.messages]
+          const currentMessages = new Map(existing.messages.map((msg) => [msg.id, msg]))
+          let messages = serverConv.messages.map((msg) => mergeDeliveryStatus(msg, currentMessages.get(msg.id)))
           for (const localMsg of existing.messages) {
             if (!messages.some((m) => m.id === localMsg.id)) {
               messages = mergeMessageUnique(messages, localMsg)
@@ -1611,6 +1637,8 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
           return {
             ...serverConv,
             messages,
+            hasUnreadMessages: existing.hasUnreadMessages,
+            unreadMessageCount: existing.unreadMessageCount,
             latestActivityAt:
               existing.latestActivityAt > serverConv.latestActivityAt
                 ? existing.latestActivityAt
@@ -1727,6 +1755,8 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       }
       backendConnectedRef.current = true
       setBackendConnected(true)
+      setBootstrapLoaded(true)
+      setBootstrapFailed(false)
     } catch {
       // Leave current state intact on transient refresh failure
     }
@@ -1740,6 +1770,10 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
 
     const attemptBootstrap = () => {
       if (cancelled) return
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer)
+        retryTimer = null
+      }
       activeController?.abort()
       const controller = new AbortController()
       activeController = controller
@@ -1750,7 +1784,7 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
         fetchSimPersonas(controller.signal).catch(() => [] as DevPersona[]),
       ])
         .then(([data, fetchedPersonas]) => {
-          if (cancelled) return
+          if (cancelled || controller.signal.aborted) return
           applyServerBootstrap(data, requestedAtMs)
           if (fetchedPersonas.length > 0) {
             personasRef.current = fetchedPersonas
@@ -1759,13 +1793,15 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
           const wasOffline = !backendConnectedRef.current
           backendConnectedRef.current = true
           setBackendConnected(true)
+          setBootstrapLoaded(true)
+          setBootstrapFailed(false)
           if (wasOffline) setSseReconnectNonce((n) => n + 1)
         })
         .catch(() => {
           if (cancelled || controller.signal.aborted) return
           backendConnectedRef.current = false
           setBackendConnected(false)
-          if (retryTimer !== null) window.clearTimeout(retryTimer)
+          setBootstrapFailed(true)
           retryTimer = window.setTimeout(attemptBootstrap, 4000)
         })
     }
@@ -1802,7 +1838,7 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       setBackendConnected(true)
     })
 
-    es.addEventListener("message.created", (ev) => {
+    const applyMessageEvent = (ev: Event) => {
       try {
         const parsed = JSON.parse((ev as MessageEvent<string>).data) as
           | ChatMessage
@@ -1817,7 +1853,9 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       } catch {
         // Ignore malformed SSE payload
       }
-    })
+    }
+    es.addEventListener("message.created", applyMessageEvent)
+    es.addEventListener("message.updated", applyMessageEvent)
 
     es.addEventListener("conversation.updated", (ev) => {
       try {
@@ -1838,12 +1876,13 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
                 c.reservationResourceId === conv.reservationResourceId)
             if (!isMatch) return c
             sseConvUpdatedAtRef.current[c.id] = nowMs
+            const currentMessages = new Map(c.messages.map((message) => [message.id, message]))
             return {
               ...c,
               ...conv,
               messages:
                 Array.isArray(conv.messages) && conv.messages.length >= c.messages.length
-                  ? conv.messages
+                  ? conv.messages.map((message) => mergeDeliveryStatus(message, currentMessages.get(message.id)))
                   : c.messages,
             }
           })
@@ -2259,6 +2298,7 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
             isIncoming: true,
             sentBy: null,
             sentAt: nowIso,
+            deliveryStatus: "queued",
           },
           reservationId
         )
@@ -2339,6 +2379,20 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
           })
           return res
         } catch (err) {
+          setConversations((previous) =>
+            previous.map((conversation) =>
+              conversation.reservationResourceId !== reservationId
+                ? conversation
+                : {
+                    ...conversation,
+                    messages: conversation.messages.map((message) =>
+                      message.id === optimisticId
+                        ? { ...message, deliveryStatus: "delivery_unknown" }
+                        : message
+                    ),
+                  }
+            )
+          )
           setAgentRunsByReservation((prev) => {
             const cur = prev[reservationId]
             if (!cur) return prev
@@ -2355,7 +2409,7 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
           })
           toast.add({
             title: "Could not reach backend",
-            description: err instanceof Error ? err.message : "Retrying locally.",
+            description: err instanceof Error ? err.message : "Delivery could not be confirmed.",
             type: "error",
           })
           return null
@@ -2585,8 +2639,8 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
               return next
             })
             toast.add({
-              title: "Reply delivered",
-              description: `Sent as ${senderName} and synced live to Guest Portal.`,
+              title: "Reply submitted",
+              description: `Submitted as ${senderName}.`,
               type: "success",
             })
           }
@@ -2610,8 +2664,8 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
       }
       upsertMessageIntoConversations(offlineMsg)
       toast.add({
-        title: "Reply delivered (offline)",
-        description: `Sent as ${senderName}.`,
+        title: "Reply saved locally",
+        description: `Saved as ${senderName} while offline.`,
         type: "success",
       })
       return { ok: true, blocked: false, message: offlineMsg, warnings: [], refusedReasons: [] }
@@ -2631,9 +2685,14 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
   }, [])
 
   const markConversationRead = React.useCallback((conversationId: string) => {
-    setConversations((prev) =>
-      prev.map((c) => (c.id === conversationId ? { ...c, hasUnreadMessages: false } : c))
-    )
+    sseConvUpdatedAtRef.current[conversationId] = Date.now()
+    setConversations((prev) => {
+      const updated = prev.map((c) =>
+        c.id === conversationId ? { ...c, hasUnreadMessages: false, unreadMessageCount: 0 } : c
+      )
+      conversationsRef.current = updated
+      return updated
+    })
     if (backendConnectedRef.current) {
       void postMarkConversationRead(conversationId).catch(() => {})
     }
@@ -3510,14 +3569,6 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
         window.setTimeout(() => {
           void refreshBootstrap()
         }, 1200)
-        toast.add({
-          title: `Estimate €${nextEstimate.toLocaleString("de-DE")} sent`,
-          description:
-            nextRawStatus === "on_hold"
-              ? `Ticket #${targetJob.ticketId} is waiting for owner approval.`
-              : `Estimate recorded on Ticket #${targetJob.ticketId}.`,
-          type: "success",
-        })
         return { ok: true, status: nextRawStatus }
       } catch (err) {
         const msg = err instanceof Error ? err.message : "Could not send the estimate."
@@ -4837,6 +4888,8 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
     () => ({
       snapshotAt,
       backendConnected,
+      bootstrapLoaded,
+      bootstrapFailed,
       units,
       smartLocks,
       accessCodes,
@@ -4910,6 +4963,8 @@ export function ArbioStoreProvider({ children }: { children: React.ReactNode }) 
     [
       snapshotAt,
       backendConnected,
+      bootstrapLoaded,
+      bootstrapFailed,
       units,
       smartLocks,
       accessCodes,

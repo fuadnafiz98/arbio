@@ -28,7 +28,7 @@ from app.db.models import (
 from app.db.session import Row
 from app.ingest.goal_keys import thing_of, trade_for
 from app.llm.types import ModelOutput, ToolCall
-from app.operating_lessons.routing import LOCK_REVIEW, LOCK_WORK, TRIAGE_TEAM
+from app.operating_lessons.routing import LOCK_REVIEW, LOCK_WORK, TRIAGE_TEAM, WORK_REVIEW
 from app.replies.brief import Brief, BriefPromise, Point
 from app.timeutil import DEFAULT_ZONE as BERLIN
 from app.tools.registry import ToolCtx
@@ -1082,7 +1082,15 @@ class OfflinePolicy:
             (
                 j
                 for j in (jobs_out.get("jobs") or [])
-                if j.get("trade") == "cleaning"
+                if rid
+                and j.get("reservation_id") == rid
+                and j.get("type") == "job"
+                and j.get("trade") == "cleaning"
+                and (
+                    j.get("kind") == "turnover_clean"
+                    or (j.get("goal_key") or "").endswith(":departure_clean")
+                    or "departure clean" in (j.get("title") or "").lower()
+                )
                 and j.get("status") in ("open", "offered", "accepted")
             ),
             None,
@@ -1502,6 +1510,14 @@ class OfflinePolicy:
                 self.say("custom", txt, need["id"], text=txt)
                 self.expect(by)
             return
+        coordinated = bool(need["assignment_identity"])
+        if coordinated:
+            from app.tickets.proof import jobs_for_need
+
+            jobs = await self.db(lambda tx: jobs_for_need(tx, need))
+            if any(job["status"] not in {"cancelled", "declined", "expired"} for job in jobs):
+                await self._report_assignment_review(need)
+                return
         thing = need["hypothesis"] or thing_of(need["summary"]) or "other"
         fault = await self.linked_fault(need)
         if fault and fault["family"] in ("internet", "outside"):
@@ -1589,6 +1605,9 @@ class OfflinePolicy:
             ):
                 cands = []  # nobody before Monday for something urgent: the local team on call decides
             if not cands:
+                if coordinated:
+                    await self._report_assignment_review(need)
+                    return
                 yield [
                     call(
                         "open_tickets",
@@ -1629,7 +1648,7 @@ class OfflinePolicy:
                     "need_id": need["id"],
                     "hold_until_consent": bool(self.stay),
                 }
-                if thing == "toilet_overflow":
+                if coordinated or thing == "toilet_overflow":
                     spec.update(quote_required=True, planned_at=None, hold_until_consent=False)
                 elif avail.get("mode") == "emergency":
                     spec.update(
@@ -1799,6 +1818,25 @@ class OfflinePolicy:
             self.say("consent_request", q, need["id"], question=q)
         await self.db(lambda tx: tx.set(needs, need["id"], step=1))
         self.news = True
+
+    async def _report_assignment_review(self, need: Row) -> None:
+        if not self.kinds & GUEST_EVENTS:
+            return
+        handover = await self.db(
+            lambda tx: tx.first(
+                tx.select(
+                    tickets,
+                    tickets.c.need_id == need["id"],
+                    tickets.c.kind == WORK_REVIEW,
+                    tickets.c.status.in_(OPEN_TICKET_STATUSES),
+                )
+            )
+        )
+        if handover:
+            self.say(
+                "work_review_pending", "We sent your report to our team for review.", need["id"]
+            )
+            self.news = True
 
     async def _next_vendor_after_decline(self) -> Gen:
         """A declined or unanswered offer goes to the next vendor; after two, to the team."""
@@ -2560,6 +2598,9 @@ class OfflinePolicy:
         self.news = True
 
     async def h_default_unknown(self, need: Row) -> Gen:
+        if need["assignment_identity"]:
+            await self._report_assignment_review(need)
+            return
         sub = self._default(need)
         sent = None
         while True:

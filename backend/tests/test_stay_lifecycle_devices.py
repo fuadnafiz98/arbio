@@ -205,16 +205,18 @@ async def test_guest_checkout_triggers_post_departure_eco_cleaning_and_vendor_ro
     await drain(services)
     async with services.db.tx() as tx:
         thermostat = await tx.get(climate_devices, "clm-kb-loft")
-        clean = await tx.first(
+        turnover_jobs = await tx.all(
             tx.select(
                 tickets,
                 tickets.c.unit_id == "unt-01c572fed84c",
+                tickets.c.reservation_id == departing_rid,
                 tickets.c.trade == "cleaning",
                 tickets.c.status.in_(("open", "offered", "accepted")),
             )
         )
     assert thermostat["mode"] == "eco"
-    assert clean is not None
+    (clean,) = turnover_jobs
+    assert clean["goal_key"] == f"reservation:{departing_rid}:departure_clean"
     checklist = " ".join((clean["brief"] or {}).get("checklist") or [])
     assert "window" in checklist.lower()
     assert "router" in checklist.lower()

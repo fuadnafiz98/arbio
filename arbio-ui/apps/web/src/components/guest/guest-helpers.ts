@@ -98,7 +98,11 @@ export function getUnitPhotos(unitId?: string): string[] {
   return UNIT_PHOTOS[unitId] ?? ["/apartments/berlin-loft.jpg"]
 }
 
-export const GUEST_AVATAR_URL = "/avatars/anna.jpg"
+const ANNA_AVATAR_URL = "/avatars/anna.jpg"
+
+export function getGuestAvatar(reservationId?: string): string | undefined {
+  return reservationId === PRIMARY_GUEST_RESERVATION_ID ? ANNA_AVATAR_URL : undefined
+}
 
 export function getHostInfo(city?: string) {
   if (city === "Vienna") {
@@ -390,25 +394,41 @@ export interface GuestNotice {
 export function buildGuestNotices({
   reservation,
   unit,
+  conversation,
   cases,
   smartLocks,
   accessCode,
 }: {
   reservation: Reservation
   unit: ArbioUnit
+  conversation?: Conversation
   cases: CaseRecord[]
   smartLocks: SmartLockDevice[]
   accessCode?: AccessCode
 }): GuestNotice[] {
   const notices: GuestNotice[] = []
+  const hasGuestMessage = conversation
+    ? conversation.messages.some((m) => m.isIncoming)
+    : true
 
-  const relatedCases = cases.filter(
-    (c) =>
-      c.reservationResourceIds.includes(reservation.resourceId) ||
-      (c.scope === "building" && c.unitResourceIds.includes(unit.resourceId))
-  )
+  const relatedCases = hasGuestMessage
+    ? cases.filter(
+        (c) =>
+          c.reservationResourceIds.includes(reservation.resourceId) ||
+          (c.scope === "building" && c.unitResourceIds.includes(unit.resourceId))
+      )
+    : []
 
   for (const cs of relatedCases) {
+    const rawUpdatedAt = cs.timeline[cs.timeline.length - 1]?.at
+    const formattedUpdatedAt = rawUpdatedAt ? formatListTimestamp(rawUpdatedAt) : "today"
+    const normalizedTitle = (cs.title ?? "").trim()
+    const normalizedGuest = (reservation.guest.fullName ?? "").trim()
+    const safeTitle =
+      !normalizedTitle || normalizedTitle.toLowerCase() === normalizedGuest.toLowerCase()
+        ? "Support update"
+        : normalizedTitle
+
     notices.push({
       id: `notice-case-${cs.id}`,
       category: cs.scope === "building" ? "building" : "stay",
@@ -419,9 +439,23 @@ export function buildGuestNotices({
           ? `${unit.propertyName} building update`
           : cs.status === "resolved"
             ? "Request resolved"
-            : cs.title || "Support update",
+            : safeTitle,
       body: cs.guestFacingStatus,
-      meta: `Updated ${cs.timeline[cs.timeline.length - 1]?.at ?? "today"} · Arbio ${cs.city}`,
+      meta: `Updated ${formattedUpdatedAt} · Arbio ${cs.city}`,
+      reservationId: reservation.resourceId,
+      actionLabel: "Open chat",
+    })
+  }
+
+  if (relatedCases.length === 0) {
+    notices.push({
+      id: `notice-welcome-${reservation.resourceId}`,
+      category: "stay",
+      tone: "info",
+      tag: "Welcome",
+      title: `Welcome to ${unit.name}`,
+      body: "Your check-in instructions, entry codes, and Wi-Fi details are ready in your chat. Reply anytime if you need anything during your stay.",
+      meta: `Arbio ${unit.city} · 24/7 Concierge`,
       reservationId: reservation.resourceId,
       actionLabel: "Open chat",
     })
@@ -464,7 +498,7 @@ export function buildGuestNotices({
     })
   } else if (accessCode) {
     const codeDisplay = accessCode.code.startsWith("vault:")
-      ? "is vault-protected and active"
+      ? "is active"
       : `${accessCode.code} is active`
     notices.push({
       id: `notice-code-${accessCode.resourceId}`,
@@ -472,7 +506,7 @@ export function buildGuestNotices({
       tone: "success",
       tag: "Active",
       title: "Self check-in code active",
-      body: `Your personal keypad code ${codeDisplay} for ${unit.name}. Enter your code followed by # on the door keypad.`,
+      body: `Your personal keypad code ${codeDisplay} for ${unit.name}. Enter your code followed by ✓ on the door keypad.`,
       meta: `Valid until ${formatShortDate(reservation.departureDate)}`,
     })
   }
@@ -542,12 +576,18 @@ export function buildGuestNotifications({
     })
   }
 
-  const activeCase = cases.find(
-    (c) =>
-      c.reservationResourceIds.includes(reservation.resourceId) ||
-      (c.scope === "building" && c.unitResourceIds.includes(unit.resourceId))
-  )
+  const hasGuestMessage = conversation
+    ? conversation.messages.some((m) => m.isIncoming)
+    : true
+  const activeCase = hasGuestMessage
+    ? cases.find(
+        (c) =>
+          c.reservationResourceIds.includes(reservation.resourceId) ||
+          (c.scope === "building" && c.unitResourceIds.includes(unit.resourceId))
+      )
+    : undefined
   if (activeCase) {
+    const rawTime = activeCase.timeline[activeCase.timeline.length - 1]?.at
     items.push({
       id: `notif-case-${activeCase.id}`,
       title:
@@ -555,7 +595,7 @@ export function buildGuestNotifications({
           ? `Resolved: ${unit.name}`
           : `Update for ${unit.name}`,
       body: activeCase.guestFacingStatus,
-      time: activeCase.timeline[activeCase.timeline.length - 1]?.at ?? "10:00",
+      time: rawTime ? formatListTimestamp(rawTime) : "Today",
       unread: activeCase.status !== "resolved",
       target: "trips",
       reservationId: reservation.resourceId,
@@ -565,7 +605,7 @@ export function buildGuestNotifications({
 
   if (accessCode) {
     const codePrefix = accessCode.code.startsWith("vault:")
-      ? "Your vault-protected door code"
+      ? "Your personal door code"
       : `Code ${accessCode.code}`
     items.push({
       id: `notif-access-${accessCode.resourceId}`,

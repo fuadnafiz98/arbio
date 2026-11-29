@@ -82,6 +82,14 @@ PHRASES: dict[str, dict[str, list[str]]] = {
         "en": ["We sent the lock report to our team for review."],
         "de": ["Wir haben die Meldung zum Türschloss zur Prüfung an unser Team weitergeleitet."],
     },
+    "work_report_received": {
+        "en": ["We have received your report."],
+        "de": ["Wir haben Ihre Meldung erhalten."],
+    },
+    "work_review_pending": {
+        "en": ["We sent your report to our team for review."],
+        "de": ["Wir haben Ihre Meldung zur Prüfung an unser Team weitergeleitet."],
+    },
     "repair_estimate_requested": {
         "en": ["We asked {who} for a written repair estimate."],
         "de": ["Wir haben {who} um einen schriftlichen Kostenvoranschlag gebeten."],

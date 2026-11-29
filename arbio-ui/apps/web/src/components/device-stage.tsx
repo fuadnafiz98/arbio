@@ -1,6 +1,5 @@
 import * as React from "react"
 import { cn } from "@workspace/ui/lib/utils"
-import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import { ArrowLeftIcon, RefreshIcon, ShareIcon } from "@workspace/ui/components/icons"
 import { Iphone } from "@workspace/ui/components/iphone"
@@ -158,7 +157,6 @@ function matchesViewUrl(currentSrc: string, viewUrl: string) {
 
 export function DeviceStage({
   title = "Arbio repair",
-  subtitle = "Local demo · Live Gemini · Three browser sessions",
   leftLabel = "Guest chat",
   leftSrc = "/guest/messages",
   leftViews,
@@ -214,10 +212,11 @@ export function DeviceStage({
 
   const activeTabId = React.useMemo(() => {
     const clean = displayCenterPath.split("?")[0] ?? displayCenterPath
-    const exact = safariTabs.find((t) => clean === t.url)
+    const tabPath = (tab: SafariTabItem) => tab.url.split("?")[0]
+    const exact = safariTabs.find((tab) => clean === tabPath(tab))
     if (exact) return exact.id
     const prefixMatch = safariTabs
-      .filter((t) => clean.startsWith(`${t.url}/`))
+      .filter((tab) => clean.startsWith(`${tabPath(tab)}/`))
       .sort((a, b) => b.url.length - a.url.length)[0]
     return prefixMatch?.id ?? safariTabs[0]?.id
   }, [displayCenterPath, safariTabs])
@@ -260,26 +259,22 @@ export function DeviceStage({
       )}
     >
       {/* Top studio bar */}
-      <header className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border/70 bg-sidebar px-4 py-2 lg:h-12 lg:flex-nowrap lg:px-5 lg:py-0">
+      <header className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border/60 bg-sidebar px-4 py-1.5 lg:h-11 lg:flex-nowrap lg:px-5 lg:py-0">
         <div className="flex min-w-0 items-center gap-2.5">
           <Link
             href="/"
             aria-label="Back to Arbio workspace"
-            className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-brand text-brand-foreground transition-opacity duration-150 ease-out hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-brand text-brand-foreground outline-none hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring/40 motion-safe:active:scale-[0.97]"
           >
             <Logo className="size-3.5" />
           </Link>
           <h1 className="truncate text-sm font-semibold text-title">{title}</h1>
-          <span className="hidden shrink-0 text-faint xl:inline" aria-hidden="true">
-            /
-          </span>
-          <p className="hidden truncate text-xs text-muted-foreground xl:block">{subtitle}</p>
         </div>
 
         <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2 lg:flex-nowrap">
           <nav
             aria-label="Demo scenario"
-            className="inline-flex max-w-full items-center overflow-x-auto rounded-md bg-panel p-0.5 ring-1 ring-border/70"
+            className="inline-flex max-w-full items-center overflow-x-auto rounded-lg bg-panel p-0.5 ring-1 ring-border/60"
           >
             {DEMO_STAGE_MODES.map((mode) => {
               const active = activeMode === mode.id
@@ -289,7 +284,7 @@ export function DeviceStage({
                   href={mode.href}
                   aria-current={active ? "page" : undefined}
                   className={cn(
-                    "rounded-[5px] px-2 py-0.5 text-[11px] font-medium whitespace-nowrap transition-colors duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                    "rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                     active
                       ? "bg-background text-title ring-1 ring-border/70"
                       : "text-muted-foreground hover:text-foreground"
@@ -301,14 +296,9 @@ export function DeviceStage({
             })}
           </nav>
 
-          <Badge variant="success" className="hidden gap-1.5 2xl:inline-flex">
-            <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
-            <span>3 live sessions</span>
-          </Badge>
-
           <Button type="button" variant="ghost" size="sm" onClick={handleReloadAll}>
             <RefreshIcon data-icon="inline-start" />
-            <span className="sr-only md:not-sr-only">Reload all</span>
+            <span className="sr-only md:not-sr-only">Reload</span>
           </Button>
 
           <ThemeToggle />
@@ -325,24 +315,21 @@ export function DeviceStage({
         </div>
       </header>
 
-      {/* Main three-device canvas: iPhone 18 Pro Max | Safari | iPhone 18 Pro Max */}
-      <main className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-3.5 lg:flex-row lg:items-stretch lg:gap-5 lg:overflow-hidden lg:p-5">
-        {/* Left: iPhone 18 Pro Max — Guest chat */}
+      {/* Main three-device canvas: iPhone | Safari | iPhone */}
+      <main className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-3 lg:flex-row lg:items-stretch lg:gap-4 lg:overflow-hidden lg:p-4">
+        {/* Left: Guest phone */}
         <section
           aria-label={leftLabel}
-          className="flex shrink-0 flex-col items-center gap-2.5 lg:w-[clamp(256px,22vw,372px)]"
+          className="flex shrink-0 flex-col items-center gap-2 lg:w-[clamp(250px,21vw,356px)]"
         >
-          <div className="flex w-full max-w-[372px] items-center justify-between gap-2 px-1">
-            <div className="flex min-w-0 items-center gap-2">
-              <span className="size-2 shrink-0 rounded-full bg-brand ring-1 ring-border/70" />
-              <span className="truncate text-xs font-semibold text-title">{leftLabel}</span>
-            </div>
+          <div className="flex w-full max-w-[356px] items-center justify-between gap-2 px-1">
+            <span className="truncate text-xs font-medium text-muted-foreground">{leftLabel}</span>
             <div className="flex shrink-0 items-center gap-1">
-              {leftViews && leftViews.length > 0 ? (
+              {leftViews && leftViews.length > 0 && (
                 <div
                   role="tablist"
                   aria-label={`${leftLabel} view`}
-                  className="inline-flex items-center rounded-md bg-panel p-0.5 ring-1 ring-border/70"
+                  className="inline-flex items-center rounded-md bg-panel p-0.5 ring-1 ring-border/60"
                 >
                   {leftViews.map((view) => {
                     const active = matchesViewUrl(activeLeftSrc, view.url)
@@ -354,7 +341,7 @@ export function DeviceStage({
                         aria-selected={active}
                         onClick={() => setLeftSelection({ base: leftBaseKey, src: view.url })}
                         className={cn(
-                          "rounded-[5px] px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap transition-colors duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                          "rounded-[5px] px-1.5 py-0.5 text-[11px] font-medium whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                           active
                             ? "bg-background text-title ring-1 ring-border/70"
                             : "text-muted-foreground hover:text-foreground"
@@ -365,14 +352,12 @@ export function DeviceStage({
                     )
                   })}
                 </div>
-              ) : (
-                <span className="font-mono text-[11px] text-faint">iPhone 18 Pro Max</span>
               )}
               <button
                 type="button"
                 onClick={() => setLeftKey((k) => k + 1)}
                 aria-label={`Reload ${leftLabel}`}
-                className="inline-flex size-5 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-chip hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-chip hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 motion-safe:active:scale-[0.97]"
               >
                 <RefreshIcon className="size-3" />
               </button>
@@ -381,7 +366,8 @@ export function DeviceStage({
                 target="_blank"
                 rel="noreferrer"
                 aria-label={`Open ${leftLabel} in new tab`}
-                className="inline-flex size-5 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-chip hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                title={`Open ${leftLabel} full page`}
+                className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-chip hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 motion-safe:active:scale-[0.97]"
               >
                 <ShareIcon className="size-3" />
               </a>
@@ -409,17 +395,22 @@ export function DeviceStage({
           </div>
         </section>
 
-        {/* Center: Safari tab — Operations & owner dashboard */}
+        {/* Center: Desktop operations */}
         <section
           aria-label={centerLabel}
-          className="flex min-h-[600px] min-w-0 flex-1 flex-col gap-2.5 lg:min-h-0"
+          className="flex min-h-[600px] min-w-0 flex-1 flex-col gap-2 lg:min-h-0"
         >
           <div className="flex items-center justify-between gap-2 px-1">
-            <div className="flex min-w-0 items-center gap-2">
-              <span className="size-2 shrink-0 rounded-full bg-brand ring-1 ring-border/70" />
-              <span className="truncate text-xs font-semibold text-title">{centerLabel}</span>
-            </div>
-            <span className="shrink-0 font-mono text-[11px] text-faint">Safari · Desktop</span>
+            <span className="truncate text-xs font-medium text-muted-foreground">{centerLabel}</span>
+            <a
+              href={displayCenterPath}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground hover:bg-chip hover:text-foreground"
+            >
+              <span>Open full page</span>
+              <ShareIcon className="size-3" aria-hidden="true" />
+            </a>
           </div>
 
           <div className="min-h-0 flex-1">
@@ -445,22 +436,19 @@ export function DeviceStage({
           </div>
         </section>
 
-        {/* Right: iPhone 18 Pro Max — Technician dashboard */}
+        {/* Right: Field worker phone */}
         <section
           aria-label={rightLabel}
-          className="flex shrink-0 flex-col items-center gap-2.5 lg:w-[clamp(256px,22vw,372px)]"
+          className="flex shrink-0 flex-col items-center gap-2 lg:w-[clamp(250px,21vw,356px)]"
         >
-          <div className="flex w-full max-w-[372px] items-center justify-between gap-2 px-1">
-            <div className="flex min-w-0 items-center gap-2">
-              <span className="size-2 shrink-0 rounded-full bg-brand ring-1 ring-border/70" />
-              <span className="truncate text-xs font-semibold text-title">{rightLabel}</span>
-            </div>
+          <div className="flex w-full max-w-[356px] items-center justify-between gap-2 px-1">
+            <span className="truncate text-xs font-medium text-muted-foreground">{rightLabel}</span>
             <div className="flex shrink-0 items-center gap-1">
-              {rightViews && rightViews.length > 0 ? (
+              {rightViews && rightViews.length > 0 && (
                 <div
                   role="tablist"
                   aria-label={`${rightLabel} view`}
-                  className="inline-flex items-center rounded-md bg-panel p-0.5 ring-1 ring-border/70"
+                  className="inline-flex items-center rounded-md bg-panel p-0.5 ring-1 ring-border/60"
                 >
                   {rightViews.map((view) => {
                     const active = matchesViewUrl(activeRightSrc, view.url)
@@ -472,7 +460,7 @@ export function DeviceStage({
                         aria-selected={active}
                         onClick={() => setRightSelection({ base: rightBaseKey, src: view.url })}
                         className={cn(
-                          "rounded-[5px] px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap transition-colors duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                          "rounded-[5px] px-1.5 py-0.5 text-[11px] font-medium whitespace-nowrap outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
                           active
                             ? "bg-background text-title ring-1 ring-border/70"
                             : "text-muted-foreground hover:text-foreground"
@@ -483,14 +471,12 @@ export function DeviceStage({
                     )
                   })}
                 </div>
-              ) : (
-                <span className="font-mono text-[11px] text-faint">iPhone 18 Pro Max</span>
               )}
               <button
                 type="button"
                 onClick={() => setRightKey((k) => k + 1)}
                 aria-label={`Reload ${rightLabel}`}
-                className="inline-flex size-5 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-chip hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-chip hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 motion-safe:active:scale-[0.97]"
               >
                 <RefreshIcon className="size-3" />
               </button>
@@ -499,7 +485,8 @@ export function DeviceStage({
                 target="_blank"
                 rel="noreferrer"
                 aria-label={`Open ${rightLabel} in new tab`}
-                className="inline-flex size-5 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-chip hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                title={`Open ${rightLabel} full page`}
+                className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-chip hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 motion-safe:active:scale-[0.97]"
               >
                 <ShareIcon className="size-3" />
               </a>

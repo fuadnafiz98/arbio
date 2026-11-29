@@ -206,6 +206,9 @@ async def get_jobs(ctx: ToolCtx, tx: Tx, args: GetJobs) -> dict[str, Any]:
             {
                 "ticket_id": r["id"],
                 "type": r["type"],
+                "kind": r["kind"],
+                "trade": r["trade"],
+                "need_id": r["need_id"] if r["case_id"] == ctx.case_id else None,
                 "title": r["title"],
                 "status": r["status"],
                 "owner": vnames.get(int(r["owner_ref"]))

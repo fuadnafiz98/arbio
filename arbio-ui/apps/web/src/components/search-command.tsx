@@ -18,7 +18,7 @@ import { navigate } from "@/lib/router"
 
 export function SearchCommand() {
   const [open, setOpen] = React.useState(false)
-  const { cases, units } = useArbioStore()
+  const { bootstrapLoaded, cases, units } = useArbioStore()
 
   React.useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -120,7 +120,7 @@ export function SearchCommand() {
                 ))}
             </CommandGroup>
             <CommandGroup heading="Active Tasks">
-              {cases.map((cs) => (
+              {bootstrapLoaded && cases.map((cs) => (
                 <CommandItem
                   key={cs.id}
                   value={`${cs.id} ${cs.title} ${cs.city} ${cs.ownerTeam}`}
@@ -132,7 +132,7 @@ export function SearchCommand() {
               ))}
             </CommandGroup>
             <CommandGroup heading="Apartments">
-              {units.map((u) => (
+              {bootstrapLoaded && units.map((u) => (
                 <CommandItem
                   key={u.resourceId}
                   value={`${u.name} ${u.city} ${u.resourceId}`}

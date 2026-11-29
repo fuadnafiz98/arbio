@@ -1,5 +1,4 @@
 import * as React from "react"
-import { Badge } from "@workspace/ui/components/badge"
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -18,14 +17,16 @@ export function SiteHeader({
   section,
   page,
   actions,
+  alignConversationRail = false,
 }: {
   section?: string
   page: string
   actions?: React.ReactNode
+  alignConversationRail?: boolean
 }) {
   return (
     <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border/70 px-4">
-      <SidebarTrigger className="-ml-1 shrink-0" />
+      <SidebarTrigger className={alignConversationRail ? "ml-0.5 shrink-0" : "-ml-1 shrink-0"} />
       <Separator
         orientation="vertical"
         className="mr-1 shrink-0 data-vertical:h-4 data-vertical:self-auto"
@@ -55,12 +56,6 @@ export function SiteHeader({
       </Breadcrumb>
       <div className="ml-auto flex shrink-0 items-center gap-2">
         {actions}
-        <Badge
-          variant="secondary"
-          className="hidden rounded-md font-mono text-[11px] font-medium tracking-wide text-muted-foreground md:inline-flex"
-        >
-          SAT 28 NOV · 10:00 CET
-        </Badge>
         <ThemeToggle />
       </div>
     </header>

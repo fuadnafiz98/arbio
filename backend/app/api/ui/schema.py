@@ -110,6 +110,7 @@ class ArbioUnit(CamelModel):
     sku: str = ""
     city: str
     property_name: str = ""
+    building_id: str | None = None
     building_name: str = ""
     address: str | dict[str, Any] = ""
     bedrooms: int = 0
@@ -251,6 +252,7 @@ class ChatMessage(CamelModel):
     direction: Literal["incoming", "outgoing"] = "incoming"
     modality: MessageModality = "text"
     author_kind: AuthorKind = "guest"
+    reply_feedback_id: str | None = None
     sent_by: str | None = None
     language: str = "en"
     attachments: list[MessageAttachment] = Field(default_factory=list)
@@ -269,6 +271,7 @@ class Conversation(CamelModel):
     channel: str = "airbnb"
     recipient_name: str
     has_unread_messages: bool = False
+    unread_message_count: int = 0
     speaker: str = "agent"
     speaker_locked_until: str | None = None
     speaker_pinned: bool = False
@@ -449,6 +452,7 @@ class FieldJob(CamelModel):
     raw_status: str
     proof_type: str | None
     quote_required: bool = False
+    approved_quote_decision_id: int | None = None
     entry_required: bool = False
     cost_estimate_eur: float | None = None
     budget_ceiling_eur: float | None = None

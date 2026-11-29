@@ -23,6 +23,7 @@ export interface ArbioUnit {
   sku: string
   city: string
   propertyName: string
+  buildingId?: string | null
   buildingName: string
   address: string | { street?: string; city?: string; zipCode?: string }
   bedrooms: number
@@ -200,6 +201,7 @@ export interface ChatMessage {
   sentAt: string
   modality?: "text" | "voice_note" | "call_summary" | string
   authorKind?: string
+  replyFeedbackId?: string | null
   language?: string | null
   attachments?: MessageAttachment[]
   claimCheck?: ClaimCheckResult | null
@@ -213,6 +215,7 @@ export interface Conversation {
   channel: string
   recipientName: string
   hasUnreadMessages: boolean
+  unreadMessageCount?: number
   latestActivityAt: string
   speaker?: string
   speakerLockedUntil?: string | null
@@ -248,9 +251,12 @@ export interface FieldJob {
   rawStatus?: string
   startedAt?: string | null
   plannerManaged?: boolean
+  plannedStart?: string | null
+  plannedEnd?: string | null
   offerGeneration?: number | null
   proofType?: string | null
   quoteRequired?: boolean
+  approvedQuoteDecisionId?: number | null
   costEstimateEur?: number | null
   budgetCeilingEur?: number | null
   entryRequired?: boolean

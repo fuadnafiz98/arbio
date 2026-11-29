@@ -1,16 +1,18 @@
 import * as React from "react"
+import { CalendarIcon, MailIcon } from "@workspace/ui/components/icons"
 
+import { BottomTabBar } from "@/components/bottom-tab-bar"
 import {
   buildBreakUiFixture,
   type BreakUiDataset,
 } from "@/components/guest/guest-break-fixtures"
 import { GuestCallModal } from "@/components/guest/guest-call-modal"
-import { GuestHeader } from "@/components/guest/guest-header"
+import { GuestHeader, type GuestSwitchOption } from "@/components/guest/guest-header"
 import {
   buildGuestNotices,
   buildGuestNotifications,
   buildUserSecondaryStays,
-  GUEST_AVATAR_URL,
+  getGuestAvatar,
   PRIMARY_GUEST_RESERVATION_ID,
   type GuestNotification,
 } from "@/components/guest/guest-helpers"
@@ -37,6 +39,7 @@ export function GuestPortalPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const {
     backendConnected,
+    bootstrapLoaded,
     reservations,
     units,
     accessCodes,
@@ -62,8 +65,13 @@ export function GuestPortalPage() {
   const [showBreakToggle, setShowBreakToggle] = React.useState(urlBreak.showToggle)
   const breakMode: BreakUiDataset = breakModeOverride ?? urlBreak.mode
 
+  const GUEST_STORAGE_KEY = "arbio_active_guest_rsv"
   const urlRsvParam = searchParams.get("rsv")
-  const requestedRsvId = urlRsvParam || PRIMARY_GUEST_RESERVATION_ID
+  const [savedRsvId, setSavedRsvId] = React.useState<string>(() => {
+    if (typeof window === "undefined") return PRIMARY_GUEST_RESERVATION_ID
+    return window.sessionStorage.getItem(GUEST_STORAGE_KEY) || PRIMARY_GUEST_RESERVATION_ID
+  })
+  const requestedRsvId = urlRsvParam || savedRsvId || PRIMARY_GUEST_RESERVATION_ID
 
   const handleSetBreakMode = (next: BreakUiDataset) => {
     setBreakModeOverride(next)
@@ -74,7 +82,12 @@ export function GuestPortalPage() {
     }
   }
 
-  // Single logged-in guest (defaults to Anna Zielińska; supports ?rsv=<id> for E2E scenarios)
+  const waitingForRequestedReservation =
+    !backendConnected &&
+    requestedRsvId !== PRIMARY_GUEST_RESERVATION_ID &&
+    !reservations.some((r) => r.resourceId === requestedRsvId)
+
+  // Single logged-in guest (clean switch via avatar menu; supports ?rsv= for links)
   const livePrimaryReservation = React.useMemo(
     () =>
       reservations.find((r) => r.resourceId === requestedRsvId) ??
@@ -82,6 +95,35 @@ export function GuestPortalPage() {
       reservations[0],
     [reservations, requestedRsvId]
   )
+
+  const guestSwitchOptions = React.useMemo<GuestSwitchOption[]>(() => {
+    const unitById = new Map(units.map((u) => [u.resourceId, u]))
+    const priorityOrder = [
+      PRIMARY_GUEST_RESERVATION_ID,
+      "rsv-03585cf0370c",
+      "rsv-02979f46a940",
+      "rsv-c3c3c18f9dec",
+    ]
+    const seen = new Set<string>()
+    const ordered = [
+      ...priorityOrder
+        .map((id) => reservations.find((r) => r.resourceId === id))
+        .filter((r): r is NonNullable<typeof r> => Boolean(r)),
+      ...reservations.filter((r) => r.lifecycleState === "checked_in"),
+    ]
+    const options: GuestSwitchOption[] = []
+    for (const rsv of ordered) {
+      if (seen.has(rsv.resourceId)) continue
+      seen.add(rsv.resourceId)
+      options.push({
+        reservationId: rsv.resourceId,
+        guestName: rsv.guest.fullName,
+        unitName: unitById.get(rsv.unitResourceId)?.name ?? "Apartment",
+      })
+      if (options.length >= 6) break
+    }
+    return options
+  }, [reservations, units])
 
   const livePrimaryUnit = React.useMemo(
     () => units.find((u) => u.resourceId === livePrimaryReservation?.unitResourceId),
@@ -104,6 +146,23 @@ export function GuestPortalPage() {
   const [voiceModalKind, setVoiceModalKind] = React.useState<CallKind>("ai_voice")
   const [callModalOpen, setCallModalOpen] = React.useState(false)
   const [modalRsvId, setModalRsvId] = React.useState(requestedRsvId)
+
+  const handleSwitchGuest = React.useCallback(
+    (nextRsvId: string) => {
+      setSavedRsvId(nextRsvId)
+      setSelectedThreadRsvId(nextRsvId)
+      setModalRsvId(nextRsvId)
+      if (typeof window !== "undefined") {
+        window.sessionStorage.setItem(GUEST_STORAGE_KEY, nextRsvId)
+      }
+      if (urlRsvParam) {
+        const nextParams = new URLSearchParams(searchParams)
+        nextParams.delete("rsv")
+        setSearchParams(nextParams, { replace: true })
+      }
+    },
+    [searchParams, setSearchParams, urlRsvParam]
+  )
 
   const livePrimaryCode = accessCodes.find(
     (c) => c.reservationResourceId === livePrimaryReservation?.resourceId && c.status !== "expired"
@@ -160,11 +219,19 @@ export function GuestPortalPage() {
     return buildGuestNotices({
       reservation: livePrimaryReservation,
       unit: livePrimaryUnit,
+      conversation: livePrimaryConversation,
       cases,
       smartLocks,
       accessCode: livePrimaryCode,
     })
-  }, [livePrimaryReservation, livePrimaryUnit, cases, smartLocks, livePrimaryCode])
+  }, [
+    livePrimaryReservation,
+    livePrimaryUnit,
+    livePrimaryConversation,
+    cases,
+    smartLocks,
+    livePrimaryCode,
+  ])
 
   const liveNotifications = React.useMemo(() => {
     if (!livePrimaryReservation || !livePrimaryUnit) return []
@@ -206,17 +273,23 @@ export function GuestPortalPage() {
     secondaryStays.past.map(({ reservation, unit }) => ({ reservation, unit }))
   const unreadMessagesCount =
     activeFixture?.unreadMessagesCount ??
-    threads.filter((t) => !t.isPast && t.conversation?.hasUnreadMessages).length
-  const avatarUrl = activeFixture?.avatarUrl ?? GUEST_AVATAR_URL
+    (bootstrapLoaded
+      ? threads.filter((t) => !t.isPast && t.conversation?.hasUnreadMessages).length
+      : 0)
+  const avatarUrl = activeFixture?.avatarUrl ?? getGuestAvatar(primaryReservation?.resourceId)
 
   const handleSendMessage = React.useCallback(
     async (reservationId: string, body: string, files?: File[]) => {
       const trimmed = body.trim()
       if (!trimmed && (!files || files.length === 0)) return
 
-      if (!activeFixture && reservationId === livePrimaryReservation?.resourceId) {
-        await sendGuestMessage(reservationId, trimmed, files)
-        return
+      if (!activeFixture) {
+        if (urlRsvParam && !backendConnected) {
+          throw new Error("The inbox is reconnecting. Try sending again in a moment.")
+        }
+        if (backendConnected || reservationId === livePrimaryReservation?.resourceId) {
+          return sendGuestMessage(reservationId, trimmed, files)
+        }
       }
 
       const nowIso = new Date().toISOString()
@@ -244,19 +317,16 @@ export function GuestPortalPage() {
         ],
       }))
     },
-    [activeFixture, livePrimaryReservation?.resourceId, sendGuestMessage, threads]
+    [activeFixture, backendConnected, livePrimaryReservation?.resourceId, sendGuestMessage, threads, urlRsvParam]
   )
 
-  const preserveQuery = () => {
-    const params = new URLSearchParams()
-    if (urlRsvParam) params.set("rsv", urlRsvParam)
-    if (import.meta.env.DEV && showBreakToggle) params.set("data", breakMode)
-    const str = params.toString()
-    return str ? `?${str}` : ""
-  }
-
-  const handleTabChange = (tab: "trips" | "messages") => {
-    navigate(`${tab === "messages" ? "/guest/messages" : "/guest"}${preserveQuery()}`)
+  const tabParams = new URLSearchParams()
+  if (urlRsvParam) tabParams.set("rsv", urlRsvParam)
+  if (import.meta.env.DEV && showBreakToggle) tabParams.set("data", breakMode)
+  const guestQuery = tabParams.size > 0 ? `?${tabParams}` : ""
+  const tabLinks = {
+    trips: `/guest${guestQuery}`,
+    messages: `/guest/messages${guestQuery}`,
   }
 
   const handleOpenMessages = (reservationId: string) => {
@@ -265,7 +335,7 @@ export function GuestPortalPage() {
     if (conv?.hasUnreadMessages) {
       markConversationRead(conv.id)
     }
-    navigate(`/guest/messages${preserveQuery()}`)
+    navigate(tabLinks.messages)
   }
 
   const handleOpenVoice = (reservationId: string, kind: CallKind = "ai_voice") => {
@@ -297,10 +367,12 @@ export function GuestPortalPage() {
 
   const handleNotificationClick = (notif: GuestNotification) => {
     setSelectedThreadRsvId(notif.reservationId)
-    navigate(`${notif.target === "messages" ? "/guest/messages" : "/guest"}${preserveQuery()}`)
+    navigate(notif.target === "messages" ? tabLinks.messages : tabLinks.trips)
   }
 
-  if (!primaryReservation || !primaryUnit) return null
+  if (waitingForRequestedReservation || !primaryReservation || !primaryUnit) {
+    return <div className="flex min-h-0 flex-1 bg-background" />
+  }
 
   const effectiveSelectedRsvId = threads.some(
     (t) => t.reservation.resourceId === selectedThreadRsvId
@@ -318,8 +390,10 @@ export function GuestPortalPage() {
     <div className="flex min-h-0 flex-1 flex-col bg-background">
       <GuestHeader
         activeTab={activeTab}
-        onTabChange={handleTabChange}
+        tabLinks={tabLinks}
         guestReservation={primaryReservation}
+        guestOptions={activeFixture ? undefined : guestSwitchOptions}
+        onSwitchGuest={activeFixture ? undefined : handleSwitchGuest}
         avatarUrl={avatarUrl}
         unreadMessagesCount={unreadMessagesCount}
         notifications={notifications}
@@ -359,38 +433,12 @@ export function GuestPortalPage() {
         />
       )}
 
-      {modalThread && (
-        <>
-          <GuestVoiceModal
-            open={voiceModalOpen}
-            onOpenChange={setVoiceModalOpen}
-            reservation={modalThread.reservation}
-            unit={modalThread.unit}
-            accessCode={modalCode}
-            initialCallKind={voiceModalKind}
-            backendConnected={backendConnected}
-            onStartSession={startCallSession}
-            onHandoffSession={handoffCallSession}
-            onSwitchToCall={() => setCallModalOpen(true)}
-            onSyncTranscript={(rsvId, text) => void handleSendMessage(rsvId, text)}
-          />
-          <GuestCallModal
-            open={callModalOpen}
-            onOpenChange={setCallModalOpen}
-            reservation={modalThread.reservation}
-            unit={modalThread.unit}
-            backendConnected={backendConnected}
-            onStartSession={startCallSession}
-          />
-        </>
-      )}
-
       {/* Dev-only /break-ui data switcher */}
       {import.meta.env.DEV && showBreakToggle && (
         <div
           role="region"
           aria-label="Break UI dataset toggle"
-          className="fixed bottom-3 left-1/2 z-50 flex -translate-x-1/2 items-center gap-0.5 rounded-full bg-neutral-200/95 p-1 font-sans text-xs text-neutral-700 shadow-lg ring-1 ring-black/10 backdrop-blur-sm dark:bg-neutral-800/95 dark:text-neutral-200 dark:ring-white/15"
+          className="my-2 flex shrink-0 items-center self-center gap-0.5 rounded-full bg-neutral-200/95 p-1 font-sans text-xs text-neutral-700 shadow-lg ring-1 ring-black/10 backdrop-blur-sm dark:bg-neutral-800/95 dark:text-neutral-200 dark:ring-white/15"
         >
           {(
             [
@@ -428,6 +476,48 @@ export function GuestPortalPage() {
             ×
           </button>
         </div>
+      )}
+
+      <BottomTabBar
+        ariaLabel="Guest bottom navigation"
+        activeTab={activeTab}
+        tabs={[
+          { id: "trips", label: "Trips", icon: CalendarIcon, href: tabLinks.trips },
+          {
+            id: "messages",
+            label: "Messages",
+            icon: MailIcon,
+            href: tabLinks.messages,
+            badge: unreadMessagesCount,
+            badgeTone: "destructive",
+          },
+        ]}
+      />
+
+      {modalThread && (
+        <>
+          <GuestVoiceModal
+            open={voiceModalOpen}
+            onOpenChange={setVoiceModalOpen}
+            reservation={modalThread.reservation}
+            unit={modalThread.unit}
+            accessCode={modalCode}
+            initialCallKind={voiceModalKind}
+            backendConnected={backendConnected}
+            onStartSession={startCallSession}
+            onHandoffSession={handoffCallSession}
+            onSwitchToCall={() => setCallModalOpen(true)}
+            onSyncTranscript={(rsvId, text) => void handleSendMessage(rsvId, text)}
+          />
+          <GuestCallModal
+            open={callModalOpen}
+            onOpenChange={setCallModalOpen}
+            reservation={modalThread.reservation}
+            unit={modalThread.unit}
+            backendConnected={backendConnected}
+            onStartSession={startCallSession}
+          />
+        </>
       )}
     </div>
   )

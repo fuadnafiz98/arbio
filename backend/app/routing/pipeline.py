@@ -35,8 +35,9 @@ from app.db.session import Row, Tx
 from app.events.stream import Audience
 from app.faults import service as fault_service
 from app.ingest.goal_keys import thing_of
-from app.messages.store import add_inbound, conversation_for
-from app.operating_lessons.routing import LOCK_WORK
+from app.messages.store import add_inbound, conversation_for, publish_delivery_update
+from app.operating_lessons.identity import CLASSIFICATION_REQUIRED, may_need_classification
+from app.operating_lessons.routing import LOCK_WORK, open_handover, property_work_keys
 from app.playbooks import store as playbook_store
 from app.routing.places import PlaceIndex
 from app.routing.safety import apply_guest_safety
@@ -173,16 +174,42 @@ async def attach_needs(
     ev: Row,
     *,
     language: str | None = None,
+    source_events: list[Row] | None = None,
+    keep_missed_reports: bool = False,
 ) -> list[Row]:
     """A second report of the same situation joins the existing need (section 21)."""
+    from app.planning.service import publish_change
+
     out: list[Row] = []
     unit = await tx.get(units, case["unit_id"]) if case["unit_id"] else None
     has_open = await tx.count(needs, needs.c.case_id == case["id"], needs.c.status == "open")
-    real = [d for d in drafts if d.situation_type != "default_unknown"]
-    if has_open or real:
-        # "Any news?" or a side remark joins the open needs instead of opening a new one.
-        drafts = real
-    for d in drafts:
+    real = [d for d in drafts if d.situation_type != "default_unknown" or d.assignment_identity]
+    selected = []
+    for draft in real if has_open or real else drafts:
+        report = draft.assignment_identity
+        excerpt = str(
+            report["source_excerpt"] if report else draft.reported_excerpt or draft.summary
+        )
+        source = next(
+            (
+                event
+                for event in source_events or ()
+                if excerpt.casefold() in (event["text"] or "").casefold()
+            ),
+            ev,
+        )
+        selected.append((draft, source, False))
+    if keep_missed_reports and (has_open or real):
+        addressed = {source["id"] for _, source, _ in selected}
+        for event in source_events or ():
+            source_text = event["text"] or ""
+            if (
+                event["id"] not in addressed
+                and not is_followup(source_text.lower(), standalone=True)
+                and may_need_classification(source_text)
+            ):
+                selected.append((NeedDraft(source_text[:200], "default_unknown"), event, True))
+    for d, source, manual_review in selected:
         if (
             d.situation_type == "building_outage"
             and unit is not None
@@ -196,15 +223,34 @@ async def attach_needs(
                 thing="boiler",
                 matched=d.matched,
             )
-        query = tx.select(
-            needs,
-            needs.c.case_id == case["id"],
-            needs.c.status == "open",
-            needs.c.situation_type == d.situation_type,
-        )
-        if d.situation_type == "something_broken" and d.thing:
-            query = query.where(needs.c.hypothesis == d.thing)
+        identity = d.assignment_identity
+        status = CLASSIFICATION_REQUIRED if manual_review else "open"
+        query = tx.select(needs, needs.c.case_id == case["id"])
+        if manual_review:
+            query = query.where(needs.c.source_event_id == source["id"])
+        else:
+            query = query.where(needs.c.status == status)
+            if identity:
+                query = query.where(
+                    needs.c.assignment_identity["work_type"].astext == identity["work_type"]
+                )
+            else:
+                query = query.where(needs.c.situation_type == d.situation_type)
+                if d.thing and d.situation_type == "something_broken":
+                    query = query.where(needs.c.hypothesis == d.thing)
         existing = await tx.first(query)
+        if existing is None and identity and d.thing and d.situation_type == "something_broken":
+            # A repeat report can acquire an identity after the specialist workflow already started.
+            existing = await tx.first(
+                tx.select(
+                    needs,
+                    needs.c.case_id == case["id"],
+                    needs.c.status == "open",
+                    needs.c.situation_type == d.situation_type,
+                    needs.c.hypothesis == d.thing,
+                    needs.c.assignment_identity["work_type"].astext.is_(None),
+                ).order_by(needs.c.id)
+            )
         if existing:
             merged = sorted(set(existing["flags"] or []) | set(d.flags))
             existing = await tx.set(needs, existing["id"], flags=merged)
@@ -233,12 +279,17 @@ async def attach_needs(
                 "lane": initial_lane,
                 "proof": body.proof.model_dump(exclude_none=True),
                 "hypothesis": d.thing,
-                "source_event_id": ev["id"],
+                "assignment_identity": identity,
+                "source_event_id": source["id"],
+                "status": status,
+                "waiting_on": "assignment_classification" if manual_review else None,
                 "created_at": services.now(),
             },
         )
         await playbook_store.count(tx, version_row["id"], "uses")
         out.append(need)
+        if manual_review:
+            tx.after_commit(lambda: publish_change(services, [case["unit_id"]]))
         services.bus.publish(
             "need.updated",
             need["id"],
@@ -366,7 +417,12 @@ async def _route_guest_message(tx: Tx, services: Any, batch: list[Row], routed: 
         )
     bodies = await playbook_store.bodies(tx)
     all_attachments = [a for b in batch for a in (b["attachments"] or [])]
-    outcome = await read_message(services, text, bodies, attachments=all_attachments)
+    unit = await tx.get(units, case["unit_id"]) if rsv and case["unit_id"] else None
+    property_id = unit["property_id"] if unit else None
+    assignment_keys = await property_work_keys(tx, property_id, text) if property_id else None
+    outcome = await read_message(
+        services, text, bodies, attachments=all_attachments, assignment_keys=assignment_keys
+    )
     drafts, language, flags, observations = (
         outcome.drafts,
         outcome.language,
@@ -374,23 +430,47 @@ async def _route_guest_message(tx: Tx, services: Any, batch: list[Row], routed: 
         outcome.observations,
     )
     if (
-        is_followup(text.lower())
+        is_followup(text.lower(), standalone=True)
         and drafts
-        and all(d.situation_type == "default_unknown" for d in drafts)
+        and all(d.situation_type == "default_unknown" and not d.assignment_identity for d in drafts)
     ):
         drafts = []  # "Any news?" joins the open needs; it does not open a new one
-    attached = await attach_needs(tx, services, case, drafts, ev, language=language)
+    attached = await attach_needs(
+        tx,
+        services,
+        case,
+        drafts,
+        ev,
+        language=language,
+        source_events=batch,
+        keep_missed_reports=bool(
+            property_id
+            and not {"danger", "health", "legal", "money"}.intersection(
+                [*flags, *(case["flags"] or [])]
+            )
+            and observations.get("guest.says_fixed") is not True
+            and not is_followup(text.lower(), standalone=True)
+        ),
+    )
     if observations.get("guest.says_fixed") is False:
         reported_locks = {draft.thing for draft in drafts if draft.thing in LOCK_WORK}
-        if reported_locks:
-            lock_needs = await tx.all(
+        reported_assignments = {
+            d.assignment_identity["work_type"] for d in drafts if d.assignment_identity
+        }
+        if reported_locks or reported_assignments:
+            reported_needs = await tx.all(
                 tx.select(
-                    needs, needs.c.case_id == case["id"], needs.c.hypothesis.in_(reported_locks)
+                    needs,
+                    needs.c.case_id == case["id"],
+                    sa.or_(
+                        needs.c.hypothesis.in_(reported_locks),
+                        needs.c.assignment_identity["work_type"].astext.in_(reported_assignments),
+                    ),
                 )
                 .order_by(needs.c.id)
                 .with_for_update()
             )
-            for need in lock_needs:
+            for need in reported_needs:
                 await _reopen_after_feedback(tx, services, case, need, ev)
         reported_item = thing_of(text)
         matched = await tx.all(
@@ -426,6 +506,15 @@ async def _route_guest_message(tx: Tx, services: Any, batch: list[Row], routed: 
     case = await apply_guest_safety(
         tx, services, case, ev, text, flags, batch_event_ids=tuple(item["id"] for item in batch)
     )
+    if (
+        property_id
+        and case["mode"] == "agent"
+        and phase != "after_stay"
+        and not {"danger", "health", "person_leads"} & set(case["flags"] or [])
+    ):
+        for need in attached:
+            if need["assignment_identity"]:
+                await open_handover(tx, services, case, need)
     if "danger" not in flags:
         # Step 5: Rank the case and its linked tickets and faults (section 7).
         from app.ranking.score import rank_linked
@@ -439,7 +528,7 @@ async def _route_guest_message(tx: Tx, services: Any, batch: list[Row], routed: 
         case,
         observations=observations,
         confidence=outcome.min_confidence,
-        need_ids=[n["id"] for n in attached],
+        need_ids=[n["id"] for n in attached if n["status"] == "open"],
     )
 
 
@@ -539,16 +628,16 @@ async def _route_feedback(tx: Tx, services: Any, batch: list[Row], routed: Route
 async def _reopen_after_feedback(tx: Tx, services: Any, case: Row, need: Row, ev: Row) -> None:
     repair = need["situation_type"] == "something_broken"
     evidence = need["proof_seen"] or []
-    lock_reopened = False
-    if need["hypothesis"] in LOCK_WORK:
+    assignment_reopened = False
+    if need["hypothesis"] in LOCK_WORK or need["assignment_identity"]:
         from app.operating_lessons.review import reopen_source
 
-        lock_reopened = await reopen_source(tx, services, need, ev)
+        assignment_reopened = await reopen_source(tx, services, need, ev)
     if need["status"] == "open" and not (
-        lock_reopened or (repair and "vendor_done_proven" in evidence)
+        assignment_reopened or (repair and "vendor_done_proven" in evidence)
     ):
         return
-    if repair:
+    if repair and (not assignment_reopened or "vendor_done_proven" in evidence):
         for job in await jobs_for_need(tx, need):
             await add_update(
                 tx,
@@ -1125,14 +1214,16 @@ async def _route_notification(tx: Tx, services: Any, batch: list[Row], routed: R
         nid = _ref(ev, "id", "notification_id")
         status = _ref(ev, "status")
         if nid and status:
-            await tx.execute(
-                tx.update(messages, messages.c.notification_id == nid).values(
-                    delivery_status=status
-                )
+            updated = await tx.all(
+                tx.update(messages, messages.c.notification_id == nid)
+                .values(delivery_status=status)
+                .returning(messages.c.id, messages.c.case_id)
             )
-            if status == "failed":
-                m = await tx.first(tx.select(messages, messages.c.notification_id == nid))
-                case = await tx.get(cases, m["case_id"]) if m and m["case_id"] else None
+            for message in updated:
+                publish_delivery_update(tx, services, message["id"])
+            if status == "failed" and updated:
+                case_id = updated[0]["case_id"]
+                case = await tx.get(cases, case_id) if case_id else None
                 if case:
                     await _case_target(tx, routed, case)
 

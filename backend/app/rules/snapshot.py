@@ -128,6 +128,7 @@ async def build_snapshot(
     tz_name = await tz_for_unit(tx, unit_id) if unit_id else "Europe/Berlin"
     meta["unit_id"] = unit_id
     meta["reservation_id"] = rsv_id
+    meta["property_id"] = unit["property_id"] if unit else None
     meta["timezone"] = tz_name
 
     # Stay facts
@@ -488,7 +489,7 @@ async def build_snapshot(
     from app.ontology import ground as ontology_ground
 
     ont_values = await ontology_ground.resolve_predicates(
-        tx, unit=unit, rsv_id=rsv_id, db_facts=db_f, observations=observations
+        tx, unit=unit, rsv_id=rsv_id, db_facts=db_f, observations=observations, snapshot_facts=f
     )
     for slug, val in ont_values.items():
         if slug not in f:

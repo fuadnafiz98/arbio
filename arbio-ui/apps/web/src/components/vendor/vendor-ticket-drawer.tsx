@@ -13,6 +13,7 @@ import {
   BoltIcon,
   CheckIcon,
   CircleCheckIcon,
+  ClockIcon,
   ImageIcon,
   MicIcon,
   PlusIcon,
@@ -758,56 +759,66 @@ export function VendorTicketDrawer({
       }
     >
       <div className="space-y-5">
-        {/* ── CONTEXT: Status Badges + Brief Summary ── */}
+        {/* ── CONTEXT: Clean Status + Schedule + Proof Badges (no noisy raw IDs) ── */}
         <div className="space-y-2.5">
           <div className="flex flex-wrap items-center gap-1.5">
-            {job?.ticketId != null && (
-              <Badge variant="brand" className="rounded-md font-mono text-[11px] tabular-nums">
-                Ticket #{job.ticketId}
-              </Badge>
-            )}
-            {job?.caseId && (
-              <Badge variant="secondary" className="rounded-md font-mono text-[11px] tabular-nums">
-                Case #{job.caseId}
-              </Badge>
-            )}
             {ticketStatusLabel && (
               <Badge
                 variant={ticketStatusVariant}
-                className="rounded-md font-mono text-[11px] capitalize"
+                className="gap-1.5 rounded-full py-1 pr-2.5 pl-1.5 text-[11px] font-medium capitalize"
               >
-                {ticketStatusLabel}
+                {ticketStatusVariant === "destructive" ? (
+                  <TriangleAlertIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                ) : ticketStatusVariant === "success" ? (
+                  <CircleCheckIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <ClockIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                )}
+                <span>{ticketStatusLabel}</span>
               </Badge>
             )}
             {vendorActorMismatch && job && (
-              <Badge variant="warning" className="rounded-md text-[11px]">
-                Assigned to{" "}
-                {job.assignees[0] ??
-                  (job.workerId != null ? `worker #${job.workerId}` : `vendor #${job.vendorId}`)}
+              <Badge
+                variant="warning"
+                className="gap-1.5 rounded-full py-1 pr-2.5 pl-1.5 text-[11px] font-medium"
+              >
+                <TriangleAlertIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  Assigned to{" "}
+                  {job.assignees[0] ??
+                    (job.workerId != null ? `worker #${job.workerId}` : `vendor #${job.vendorId}`)}
+                </span>
               </Badge>
             )}
             {caseRecord && (
               <Badge
                 variant={caseRecord.priority === "urgent" ? "destructive" : "warning"}
-                className="rounded-md font-mono text-[11px] ring-1 ring-current/20 tabular-nums"
+                className="gap-1.5 rounded-full py-1 pr-2.5 pl-1.5 font-mono text-[11px] font-medium tabular-nums"
               >
-                {caseRecord.slaLabel}
+                <ClockIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>{caseRecord.slaLabel}</span>
               </Badge>
             )}
             {job && (job.scheduledDate || job.scheduledTime || !caseRecord) && (
-              <Badge variant="secondary" className="rounded-md font-mono text-[11px] tabular-nums">
-                {job.scheduledDate
-                  ? `${job.scheduledDate}${job.scheduledTime ? ` · ${job.scheduledTime}` : ""}`
-                  : job.scheduledTime
-                    ? `Slot ${job.scheduledTime}`
-                    : "No visit scheduled"}
+              <Badge
+                variant="secondary"
+                className="gap-1.5 rounded-full py-1 pr-2.5 pl-1.5 font-mono text-[11px] font-medium tabular-nums"
+              >
+                <ClockIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <span>
+                  {job.scheduledDate
+                    ? `${job.scheduledDate}${job.scheduledTime ? ` · ${job.scheduledTime}` : ""}`
+                    : job.scheduledTime
+                      ? job.scheduledTime
+                      : "Unscheduled"}
+                </span>
               </Badge>
             )}
             <Badge
               variant={proofCount > 0 ? "success" : "secondary"}
-              className="gap-1 rounded-md py-0.5 pr-2 pl-1.5 font-mono text-[11px] tabular-nums"
+              className="gap-1.5 rounded-full py-1 pr-2.5 pl-1.5 font-mono text-[11px] font-medium tabular-nums"
             >
-              <BadgeCheckIcon className="size-3 shrink-0" />
+              <BadgeCheckIcon className="size-3.5 shrink-0" aria-hidden="true" />
               <span>
                 {proofCount} {proofCount === 1 ? "proof" : "proofs"}
               </span>
@@ -815,7 +826,12 @@ export function VendorTicketDrawer({
           </div>
 
           {(job?.quoteRequired || isOnHold) && job?.ticketId != null && (
-            <VendorRepairEstimate key={job.ticketId} job={job} actor={vendorActor} />
+            <VendorRepairEstimate
+              key={job.ticketId}
+              job={job}
+              actor={vendorActor}
+              onSubmitted={() => handleDrawerOpenChange(false)}
+            />
           )}
 
           {actionError && (
@@ -887,9 +903,9 @@ export function VendorTicketDrawer({
           {isOnHold && (
             <div
               role="status"
-              className="flex items-start gap-2 rounded-xl bg-warning-muted px-3.5 py-2.5 text-xs font-medium text-warning ring-1 ring-warning/25"
+              className="flex items-start gap-2 rounded-xl bg-warning-muted px-3.5 py-2.5 text-xs leading-4 font-medium text-warning ring-1 ring-warning/25"
             >
-              <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />
+              <TriangleAlertIcon className="size-4 shrink-0" />
               <span>On hold — paid work must wait until the repair estimate is approved.</span>
             </div>
           )}

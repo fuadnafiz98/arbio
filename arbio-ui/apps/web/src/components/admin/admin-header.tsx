@@ -131,19 +131,9 @@ export function AdminHeader({ activeTab, title, actions }: AdminHeaderProps) {
           })}
         </nav>
 
-        {/* Right: Actions + Shift badge + Notification bell + Theme */}
+        {/* Right: Actions + Notification bell + Theme */}
         <div className="flex flex-1 items-center justify-end gap-1.5">
           {actions}
-
-          <span
-            className={cn(
-              "hidden shrink-0 items-center gap-1.5 rounded-lg bg-panel px-2.5 py-1 font-mono text-[11px] whitespace-nowrap text-muted-foreground tabular-nums",
-              actions ? "2xl:inline-flex" : "xl:inline-flex"
-            )}
-          >
-            <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
-            SAT 28 NOV · 10:00
-          </span>
 
           <Popover open={notifOpen} onOpenChange={setNotifOpen}>
             <PopoverTrigger

@@ -6,6 +6,7 @@ from typing import Any
 
 from sqlalchemy import func
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.sql import ColumnElement
 
 from app.db.models import decisions, ontology_predicates, playbook_rules, ruleset_meta
 from app.db.session import Row, Tx
@@ -86,6 +87,14 @@ async def list_rules(
     )
 
 
+def _certified_or_unpaired(tx: Tx) -> ColumnElement[bool]:
+    certified = tx.select_cols(ontology_predicates, ontology_predicates.c.id).where(
+        ontology_predicates.c.status == "certified"
+    )
+    linked = playbook_rules.c.ontology_predicate_id
+    return linked.is_(None) | linked.in_(certified)
+
+
 async def active_rules_for(
     tx: Tx,
     playbook_id: str,
@@ -97,6 +106,7 @@ async def active_rules_for(
     where = [
         playbook_rules.c.playbook_id == playbook_id,
         playbook_rules.c.status == "active",
+        _certified_or_unpaired(tx),
     ]
     if step is not None:
         where.append(playbook_rules.c.step == step)
@@ -121,6 +131,7 @@ async def shadow_rules_for(tx: Tx, playbook_id: str, step: str) -> list[dict[str
             playbook_rules.c.playbook_id == playbook_id,
             playbook_rules.c.step == step,
             playbook_rules.c.status == "shadow",
+            _certified_or_unpaired(tx),
         ).order_by(playbook_rules.c.priority.desc(), playbook_rules.c.id)
     )
     return [dict(r) for r in rows]
@@ -132,6 +143,7 @@ async def active_rank_rules(tx: Tx) -> list[dict[str, Any]]:
             playbook_rules,
             playbook_rules.c.kind == "rank",
             playbook_rules.c.status == "active",
+            _certified_or_unpaired(tx),
         ).order_by(playbook_rules.c.priority.desc(), playbook_rules.c.id)
     )
     return [dict(r) for r in rows]
@@ -244,29 +256,31 @@ async def set_status(
     if (cur, new_status) not in ALLOWED_MOVES:
         raise RuleError([f"cannot move rule {cur} -> {new_status}"], status=409)
 
-    if cur == "draft" and new_status == "shadow":
-        ont_pred_id = row["ontology_predicate_id"]
-        if ont_pred_id is not None:
-            pred = await tx.get(ontology_predicates, ont_pred_id)
-            if pred is None or pred["status"] != "certified":
-                pred_label = pred["slug"] if pred else f"id={ont_pred_id}"
-                raise RuleError(
-                    [
-                        f"rule cannot move draft -> shadow until ontology predicate "
-                        f"{pred_label!r} is certified"
-                    ],
-                    status=409,
-                )
-        if not endorsed_by_admin:
-            cases_n = await _evidence_case_count(tx, list(row["evidence"] or []))
-            if cases_n < MIN_CASES_FOR_SHADOW:
-                raise RuleError(
-                    [
-                        f"rule needs at least {MIN_CASES_FOR_SHADOW} separate cases behind it "
-                        f"(has {cases_n}) or an admin's endorsement before leaving draft"
-                    ],
-                    status=409,
-                )
+    pred_id = row["ontology_predicate_id"]
+    if new_status in ("shadow", "active") and pred_id is not None:
+        pred = await tx.first(
+            tx.select(ontology_predicates, ontology_predicates.c.id == pred_id).with_for_update()
+        )
+        if pred is None or pred["status"] != "certified":
+            pred_label = pred["slug"] if pred else f"id={pred_id}"
+            raise RuleError(
+                [
+                    f"rule cannot move {cur} -> {new_status} until ontology predicate "
+                    f"{pred_label!r} is certified"
+                ],
+                status=409,
+            )
+
+    if new_status == "shadow" and not endorsed_by_admin:
+        cases_n = await _evidence_case_count(tx, list(row["evidence"] or []))
+        if cases_n < MIN_CASES_FOR_SHADOW:
+            raise RuleError(
+                [
+                    f"rule needs at least {MIN_CASES_FOR_SHADOW} separate cases behind it "
+                    f"(has {cases_n}) or an admin's endorsement before leaving draft"
+                ],
+                status=409,
+            )
 
     if new_status == "active":
         # Re-check against currently active rules before activating.

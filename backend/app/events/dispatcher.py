@@ -8,11 +8,22 @@ import logging
 from typing import Any
 
 from app.db.models import messages, outbound_calls
+from app.db.session import Row, Tx
 from app.ingest.redact import HANDLE_RE
+from app.messages.store import publish_delivery_update
 from app.ports.notification import NotificationUnavailable
 
 log = logging.getLogger(__name__)
 MAX_ATTEMPTS = 5
+
+
+async def _record_message_delivery(
+    tx: Tx, services: Any, call: Row, status: str, **fields: Any
+) -> None:
+    message_id = call["message_id"]
+    if message_id and call["operation"] == "send":
+        await tx.set(messages, message_id, delivery_status=status, **fields)
+        publish_delivery_update(tx, services, message_id)
 
 
 async def release_scheduled(services: Any) -> int:
@@ -119,6 +130,8 @@ async def dispatch_pending(services: Any, limit: int = 100) -> int:
                     if attempts < MAX_ATTEMPTS
                     else row["deliver_after"],
                 )
+                if attempts >= MAX_ATTEMPTS:
+                    await _record_message_delivery(tx, services, row, "failed")
             continue
         except Exception:
             log.exception("Outbound call %s failed unexpectedly", row["id"])
@@ -129,6 +142,7 @@ async def dispatch_pending(services: Any, limit: int = 100) -> int:
                     attempts=row["attempts"] + 1,
                     status="failed",
                 )
+                await _record_message_delivery(tx, services, row, "delivery_unknown")
             continue
         async with services.db.tx() as tx:
             await tx.set(
@@ -139,12 +153,8 @@ async def dispatch_pending(services: Any, limit: int = 100) -> int:
                 response=result.model_dump(),
                 sent_at=services.now(),
             )
-            if row["message_id"] and row["operation"] == "send":
-                await tx.set(
-                    messages,
-                    row["message_id"],
-                    notification_id=result.id,
-                    delivery_status=result.status,
-                )
+            await _record_message_delivery(
+                tx, services, row, result.status, notification_id=result.id
+            )
         sent += 1
     return sent

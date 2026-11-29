@@ -82,6 +82,7 @@ export interface ScheduleEvent {
   status: "upcoming" | "in_progress" | "blocked" | "done"
   caseId?: string
   jobId?: number
+  plannerManaged?: boolean
   notes?: string
 }
 
@@ -200,6 +201,20 @@ function parseTimeToMinutes(timeStr: string | null | undefined, fallback = 11 * 
   return h * 60 + m
 }
 
+const calendarDateTime = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "Europe/Berlin",
+  dateStyle: "short",
+  timeStyle: "short",
+})
+
+function calendarParts(timestamp: string | null | undefined) {
+  if (!timestamp) return null
+  const parsed = new Date(timestamp)
+  if (!Number.isFinite(parsed.getTime())) return null
+  const [date, time] = calendarDateTime.format(parsed).split(" ")
+  return { date: date!, minutes: parseTimeToMinutes(time) }
+}
+
 function suggestAlternativeAssignee(
   event: ScheduleEvent,
   allSameDayEvents: ScheduleEvent[],
@@ -245,21 +260,28 @@ export function buildScheduleEvents(input: {
   reservations: Reservation[]
   overrides: Record<string, ScheduleOverride>
   customEvents: ScheduleEvent[]
+  showSampleAppointments?: boolean
 }): ScheduleEvent[] {
-  const { jobs, cases, units, reservations, overrides, customEvents } = input
+  const { jobs, cases, units, reservations, overrides, customEvents, showSampleAppointments = true } = input
   const unitById = new Map(units.map((u) => [u.resourceId, u]))
   const events: ScheduleEvent[] = []
 
-  // 1. Live housekeeping & maintenance jobs (Nov 23 – Dec 10)
   for (const job of jobs) {
-    if (!job.scheduledDate) continue
-    if (job.scheduledDate < "2026-11-23" || job.scheduledDate > "2026-12-10") continue
+    const plannedStart = calendarParts(job.plannedStart)
+    const plannedEnd = calendarParts(job.plannedEnd)
+    if (job.plannerManaged && (!plannedStart || !plannedEnd)) continue
+    const date = plannedStart?.date ?? job.scheduledDate
+    if (!date) continue
+    if (showSampleAppointments && !plannedStart && (date < "2026-11-23" || date > "2026-12-10")) continue
 
     const unit = unitById.get(job.unitResourceId)
     const city = unit?.city ?? "Berlin"
-    const isHousekeeping = job.department === "housekeeping"
-    const startMinutes = parseTimeToMinutes(job.scheduledTime, 11 * 60)
+    const isHousekeeping = job.department === "housekeeping" || job.department === "cleaning"
+    const startMinutes = plannedStart?.minutes ?? parseTimeToMinutes(job.scheduledTime)
     const duration = isHousekeeping ? 120 : 90
+    const endMinutes = plannedEnd
+      ? plannedEnd.minutes + (plannedEnd.date === date ? 0 : 24 * 60)
+      : startMinutes + duration
 
     const linkedCase = cases.find(
       (cs) => cs.status !== "resolved" && cs.unitResourceIds.includes(job.unitResourceId)
@@ -267,7 +289,7 @@ export function buildScheduleEvents(input: {
     const nextArrival = reservations.find(
       (r) =>
         r.unitResourceId === job.unitResourceId &&
-        r.arrivalDate === job.scheduledDate &&
+        r.arrivalDate === date &&
         r.lifecycleState !== "cancelled"
     )
 
@@ -283,9 +305,9 @@ export function buildScheduleEvents(input: {
       subtitle: nextArrival
         ? `Next arrival ${nextArrival.checkInTime} (${nextArrival.guest.fullName})`
         : job.alreadyChecked?.[0],
-      date: job.scheduledDate,
+      date,
       startMinutes,
-      endMinutes: startMinutes + duration,
+      endMinutes,
       calendarGroup,
       team: isHousekeeping ? "Cleaning Partner" : "Maintenance",
       assignee: job.assignees[0] ?? (isHousekeeping ? "Cleaning Partner" : "Maintenance"),
@@ -303,6 +325,7 @@ export function buildScheduleEvents(input: {
               : "upcoming",
       caseId: linkedCase?.id,
       jobId: job.jobId,
+      plannerManaged: job.plannerManaged,
       notes: job.blocker ?? job.notes ?? job.alreadyChecked?.join(" · "),
     })
   }
@@ -501,7 +524,7 @@ export function buildScheduleEvents(input: {
     },
   ]
 
-  for (const appt of scheduledAppointments) {
+  for (const appt of showSampleAppointments ? scheduledAppointments : []) {
     const linkedCase = appt.caseId ? cases.find((c) => c.id === appt.caseId) : undefined
     events.push({
       ...appt,
@@ -513,7 +536,7 @@ export function buildScheduleEvents(input: {
   return [...events, ...customEvents]
     .map((ev) => {
       const ov = overrides[ev.id]
-      if (!ov) return ev
+      if (!ov || ev.plannerManaged) return ev
       const duration = ev.endMinutes - ev.startMinutes
       const nextStart = ov.startMinutes ?? ev.startMinutes
       return {

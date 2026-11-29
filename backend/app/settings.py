@@ -28,6 +28,9 @@ class Settings(BaseSettings):
     clickhouse_url: HttpUrl | None = Field(default=None, repr=False)
     organisation_id: UUID = UUID("7f3c2a10-5b8e-4c61-9d2f-0a1b2c3d4e5f")
     sim_mode: bool = False
+    assignment_lesson_demo: bool = False
+    assignment_lesson_min_stays: int = Field(default=3, ge=3)
+    assignment_lesson_evidence_days: int = Field(default=180, ge=1)
     langfuse_public_key: SecretStr | None = None
     langfuse_secret_key: SecretStr | None = None
     langfuse_base_url: HttpUrl = HttpUrl("https://cloud.langfuse.com")

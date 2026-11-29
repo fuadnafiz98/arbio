@@ -7,9 +7,10 @@ work", a property manager's refusal) are stored with the same table.
 
 from typing import Any
 
-from app.db.models import decisions, feedback
+from app.db.models import cases, decisions, feedback
 from app.db.session import Row, Tx
 from app.feedback import effects as fx
+from app.ingest.redact import HANDLE_RE, Scope
 
 REASONS = (
     "wrong_playbook",
@@ -41,12 +42,37 @@ async def record_admin(
     note: str | None,
     sub: str,
     team: str | None,
+    notify_case: bool = True,
 ) -> dict[str, Any]:
     if reason not in REASONS:
         raise FeedbackError("bad_reason", f"reason is one of {', '.join(REASONS)}")
-    decision = await tx.get(decisions, decision_id)
+    deduplicate = reason in {"wrong_rule", "wrong_message"}
+    decision_query = tx.select(decisions, decisions.c.id == decision_id)
+    decision = await tx.first(decision_query.with_for_update() if deduplicate else decision_query)
     if decision is None:
         raise FeedbackError("not_found", "No such decision", 404)
+    if deduplicate:
+        case = await tx.get(cases, decision["case_id"]) if decision["case_id"] else None
+        if note is not None:
+            scope = Scope(
+                reservation_id=case["reservation_id"] if case else None,
+                unit_id=case["unit_id"] if case else None,
+                fallback_id="feedback",
+            )
+            scrubbed, _ = services.redactor.scrub(note, scope)
+            note = HANDLE_RE.sub("[access detail removed]", scrubbed or "").strip() or None
+        existing = await tx.first(
+            tx.select(
+                feedback,
+                feedback.c.decision_id == decision_id,
+                feedback.c.from_type == "admin",
+                feedback.c.from_sub == sub,
+                feedback.c.reason == reason,
+                feedback.c.note.is_not_distinct_from(note),
+            ).order_by(feedback.c.id)
+        )
+        if existing is not None:
+            return dict(existing)
     row = await tx.insert(
         feedback,
         {
@@ -60,7 +86,7 @@ async def record_admin(
             "at": services.now(),
         },
     )
-    effects = await fx.apply(tx, services, row, decision, team=team)
+    effects = await fx.apply(tx, services, row, decision, team=team, notify_case=notify_case)
     row = await tx.set(feedback, row["id"], effects=effects)
     assert row is not None
     return {**dict(row), "effects": effects}

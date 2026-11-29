@@ -1236,7 +1236,7 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
             </div>
           )}
 
-          {/* STATE 1: ACCEPTED SPOTLIGHT (Uber "En Route" confirmation card) */}
+          {/* Accepted dispatch */}
           {acceptedSpotlight ? (
             <section
               aria-label="Accepted dispatch"
@@ -1246,7 +1246,7 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
                 <div className="flex items-center justify-between gap-2">
                   <Badge variant="success" className="gap-1 rounded-md py-0.5 pr-2 pl-1.5 text-xs font-semibold">
                     <CircleCheckIcon className="size-3.5 shrink-0" />
-                    <span>Accepted · En Route</span>
+                    <span>Dispatch accepted</span>
                   </Badge>
                   <span className="font-mono text-xs text-faint tabular-nums">
                     {acceptedSpotlight.refCode}
@@ -1269,7 +1269,11 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
                 <div className="grid grid-cols-2 divide-x divide-border/60 rounded-lg bg-background ring-1 ring-border/60">
                   <div className="px-3.5 py-2.5">
                     <p className="font-mono text-[10px] tracking-wide text-faint uppercase">
-                      {spotlightLiveJob?.ticketId != null ? "Estimate" : "Confirmed Rate"}
+                      {spotlightLiveJob?.ticketId == null
+                        ? "Confirmed Rate"
+                        : spotlightLiveJob.quoteRequired
+                          ? "Estimate"
+                          : "Assignment"}
                     </p>
                     <p className="mt-0.5 font-mono text-base font-semibold text-title tabular-nums">
                       {spotlightLiveJob?.costEstimateEur != null
@@ -1281,15 +1285,14 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
                         ? "Waiting for approval"
                         : spotlightLiveJob?.entryRequired
                           ? "Guest entry required"
-                          : spotlightLiveJob?.costEstimateEur == null &&
-                              spotlightLiveJob?.ticketId != null
+                          : spotlightLiveJob?.costEstimateEur == null && spotlightLiveJob?.quoteRequired
                             ? "Estimate requested"
                             : acceptedSpotlight.payoutSublabel}
                     </p>
                   </div>
                   <div className="px-3.5 py-2.5">
                     <p className="font-mono text-[10px] tracking-wide text-faint uppercase">
-                      Access PIN
+                      {acceptedSpotlight.doorCode ? "Access PIN" : "Access"}
                     </p>
                     {acceptedSpotlight.doorCode ? (
                       <button
@@ -1301,7 +1304,9 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
                         <CopyIcon className="size-3.5 text-muted-foreground" />
                       </button>
                     ) : (
-                      <p className="mt-0.5 text-sm font-semibold text-title">Key box / Partner key</p>
+                      <p className="mt-0.5 text-sm font-semibold text-title">
+                        {spotlightLiveJob?.ticketId != null ? "See ticket details" : "Key box / Partner key"}
+                      </p>
                     )}
                     <p className="text-[11px] text-muted-foreground">
                       {acceptedSpotlight.distanceLabel}
@@ -1468,10 +1473,15 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
                 {/* Minimal First-View Offer Body (zero wall of text!) */}
                 <div className="space-y-3.5 p-4">
                   {/* Uber-style 3-Metric Glanceable Strip */}
-                  <div className="grid grid-cols-3 divide-x divide-border/60 rounded-lg bg-background ring-1 ring-border/60">
+                  <div className={cn(
+                    "grid divide-x divide-border/60 rounded-lg bg-background ring-1 ring-border/60",
+                    currentOffer.job?.ticketId != null ? "grid-cols-2" : "grid-cols-3"
+                  )}>
                     <div className="min-w-0 px-3 py-2">
                       <p className="truncate font-mono text-[10px] tracking-wide text-faint uppercase">
-                        Payout
+                        {currentOffer.job?.ticketId != null && currentOffer.job.costEstimateEur == null
+                          ? "Assignment"
+                          : "Payout"}
                       </p>
                       <p className="mt-0.5 truncate font-mono text-base font-semibold text-title tabular-nums">
                         {currentOffer.payoutLabel}
@@ -1489,17 +1499,19 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
                       </p>
                       <p className="truncate text-[10px] text-muted-foreground">Priority SLA</p>
                     </div>
-                    <div className="min-w-0 px-3 py-2">
-                      <p className="truncate font-mono text-[10px] tracking-wide text-faint uppercase">
-                        Travel
-                      </p>
-                      <p className="mt-0.5 truncate font-mono text-xs font-semibold text-title tabular-nums">
-                        {currentOffer.distanceLabel.split(" · ")[1] ?? "8 min"}
-                      </p>
-                      <p className="truncate text-[10px] text-muted-foreground">
-                        {currentOffer.distanceLabel.split(" · ")[0] ?? "1.5 km"}
-                      </p>
-                    </div>
+                    {currentOffer.job?.ticketId == null && (
+                      <div className="min-w-0 px-3 py-2">
+                        <p className="truncate font-mono text-[10px] tracking-wide text-faint uppercase">
+                          Travel
+                        </p>
+                        <p className="mt-0.5 truncate font-mono text-xs font-semibold text-title tabular-nums">
+                          {currentOffer.distanceLabel.split(" · ")[1] ?? "—"}
+                        </p>
+                        <p className="truncate text-[10px] text-muted-foreground">
+                          {currentOffer.distanceLabel.split(" · ")[0]}
+                        </p>
+                      </div>
+                    )}
                   </div>
 
                   {/* Badge + Headline + Location */}
@@ -1554,9 +1566,10 @@ export function VendorDispatchPager({ role }: { role: PagerRole }) {
                     </span>
                     <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px] text-muted-foreground tabular-nums">
                       <span>
-                        {(currentOffer.caseRecord?.tasks.length ?? currentOffer.job?.checklist?.length ?? 0) > 0
-                          ? `${currentOffer.caseRecord?.tasks.length ?? currentOffer.job?.checklist?.length} steps`
-                          : "Details"}
+                        {currentOffer.job?.ticketId != null ? "Details" :
+                          (currentOffer.caseRecord?.tasks.length ?? currentOffer.job?.checklist?.length ?? 0) > 0
+                            ? `${currentOffer.caseRecord?.tasks.length ?? currentOffer.job?.checklist?.length} steps`
+                            : "Details"}
                       </span>
                       <ChevronRightIcon className="size-3.5 shrink-0 text-faint" />
                     </span>

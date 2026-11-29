@@ -322,6 +322,7 @@ needs = sa.Table(
     sa.Column("step_turns", sa.Integer, nullable=False, server_default="0"),
     sa.Column("lane", sa.Text, nullable=False, server_default="constrained"),
     sa.Column("hypothesis", sa.Text),
+    sa.Column("assignment_identity", JSONB),
     sa.Column("changes_if", sa.Text),
     sa.Column("proof", JSONB),
     sa.Column("proof_seen", JSONB, nullable=False, server_default="[]"),
@@ -1526,6 +1527,13 @@ sa.Index(
     "ix_assignment_correction_ticket",
     assignment_corrections.c.organisation_id,
     assignment_corrections.c.ticket_id,
+    assignment_corrections.c.id,
+)
+sa.Index(
+    "ix_assignment_correction_scope",
+    assignment_corrections.c.organisation_id,
+    assignment_corrections.c.property_id,
+    assignment_corrections.c.work_type,
     assignment_corrections.c.id,
 )
 

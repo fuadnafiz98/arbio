@@ -44,15 +44,18 @@ async def project(services: Services, item: Item) -> list[tuple[str, dict]]:
     if item.type == "planning.updated":
         return [(item.type, {"runId": ref, "unitIds": body.get("unit_ids", [])})]
     async with services.db.tx() as tx:
-        if item.type == "message.created":
+        if item.type in ("message.created", "message.updated"):
             row = await tx.get(db.messages, ref)
             if not row or not _visible(row, services.now()):
                 return []
             conv = await tx.get(db.conversations, row["conversation_id"])
             if conv["counterpart_type"] != "guest":
                 return []
+            message_frame = (item.type, read.public_payload(services, mappers.message(row, conv)))
+            if item.type == "message.updated":
+                return [message_frame]
             return [
-                ("message.created", read.public_payload(services, mappers.message(row, conv))),
+                message_frame,
                 (
                     "conversation.updated",
                     read.public_payload(services, await read.thread(tx, services, conv)),

@@ -201,7 +201,9 @@ async def test_draft_uses_latest_guest_message_and_never_sends(app_client, tmp_p
             },
         )
         initial_thread = await guest_thread(tx, LOFT_CHECKOUT)
-    result, _ = await _turn(client, chat["id"], "draft-reply", "What should I say?")
+    result, _ = await _turn(
+        client, chat["id"], "draft-reply", "Draft a calm private reply to the latest guest message."
+    )
     message = result["messages"][-1]
     assert message["text"].startswith("Suggested reply")
     assert incoming["text"] in message["text"] and promise["text"] in message["text"]

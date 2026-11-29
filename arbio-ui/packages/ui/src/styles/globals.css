@@ -602,6 +602,42 @@
       font-size: 16px;
     }
   }
+
+  /* Thin, subtle scrollbars — hidden at rest, visible only while actively scrolling or hovered */
+  @supports selector(::-webkit-scrollbar) {
+    *::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    *::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    *::-webkit-scrollbar-thumb {
+      background-color: transparent;
+      border-radius: 9999px;
+      border: 1px solid transparent;
+      background-clip: content-box;
+    }
+    *[data-scrolling="true"]::-webkit-scrollbar-thumb {
+      background-color: color-mix(in oklch, var(--foreground) 22%, transparent);
+    }
+    *::-webkit-scrollbar-thumb:hover,
+    *[data-scrolling="true"]::-webkit-scrollbar-thumb:hover {
+      background-color: color-mix(in oklch, var(--foreground) 38%, transparent);
+    }
+    *::-webkit-scrollbar-corner {
+      background: transparent;
+    }
+  }
+  @supports not selector(::-webkit-scrollbar) {
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: transparent transparent;
+    }
+    *[data-scrolling="true"] {
+      scrollbar-color: color-mix(in oklch, var(--foreground) 22%, transparent) transparent;
+    }
+  }
 }
 
 /* Guarantee mobile toasts stay pinned below the top header and never cover the bottom tab bar */

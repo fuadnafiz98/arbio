@@ -9,9 +9,11 @@ import type { DevActorClaims, FieldJob } from "@/data/types"
 export function VendorRepairEstimate({
   job,
   actor,
+  onSubmitted,
 }: {
   job: FieldJob
   actor?: DevActorClaims
+  onSubmitted: () => void
 }) {
   const { submitVendorEstimate } = useArbioStore()
   const [amount, setAmount] = React.useState("")
@@ -45,6 +47,8 @@ export function VendorRepairEstimate({
       })
       if (!res.ok) {
         setError(res.error ?? "Could not send the estimate.")
+      } else {
+        onSubmitted()
       }
     } catch (cause) {
       setError(

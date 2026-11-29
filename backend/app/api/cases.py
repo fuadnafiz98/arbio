@@ -23,9 +23,11 @@ from app.cases.service import note_reply
 from app.db.models import (
     OPEN_TICKET_STATUSES,
     agent_sessions,
+    assignment_corrections,
     assist_items,
     cases,
     decisions,
+    events,
     faults,
     feedback,
     impacts,
@@ -48,6 +50,7 @@ from app.events.stream import Audience
 from app.identity.claims import ADMIN, Claims
 from app.ingest.credentials import known_values
 from app.messages.store import conversation_for, guest_thread, send_outbound
+from app.operating_lessons.corrections import can_reclassify_handover, eligible_assignment_source
 from app.replies.checks import code_checks, credential_in_text, failed, promised_times
 from app.replies.pipeline import log_reply, previous_texts
 from app.services import Services
@@ -295,6 +298,45 @@ async def get_case(case_id: int, services: Svc, _: AdminClaims) -> dict[str, Any
             .limit(10)
         )
         card = tips.card(ctx)
+        held = {
+            ticket["id"]: ticket["need_id"]
+            for ticket in ctx.tickets
+            if can_reclassify_handover(ticket)
+        }
+        corrected = (
+            set(
+                await tx.scalars(
+                    tx.select_cols(assignment_corrections, assignment_corrections.c.ticket_id)
+                    .where(assignment_corrections.c.ticket_id.in_(held))
+                    .distinct()
+                )
+            )
+            if held
+            else set()
+        )
+        reclassifiable = {
+            need_id for ticket_id, need_id in held.items() if ticket_id not in corrected
+        }
+        unclassified = [
+            need
+            for need in ctx.needs
+            if need["source_event_id"]
+            and (not need["assignment_identity"] or need["id"] in reclassifiable)
+        ]
+        source_ids = {n["source_event_id"] for n in unclassified}
+        sources = (
+            {
+                event["id"]: event
+                for event in await tx.all(tx.select(events, events.c.id.in_(source_ids)))
+            }
+            if source_ids
+            else {}
+        )
+        assignment_sources = {}
+        for need in unclassified:
+            source = sources.get(need["source_event_id"])
+            if eligible_assignment_source(case, ctx.unit, need, source):
+                assignment_sources[need["id"]] = source["text"]
     rsv, unit = ctx.rsv, ctx.unit
     return jsonable(
         {
@@ -333,6 +375,7 @@ async def get_case(case_id: int, services: Svc, _: AdminClaims) -> dict[str, Any
                     "proof": n["proof"],
                     "proof_seen": n["proof_seen"],
                     "hypothesis": n["hypothesis"],
+                    "assignment_source_text": assignment_sources.get(n["id"]),
                     "fault_id": n["fault_id"],
                     "flags": list(n["flags"] or []),
                 }

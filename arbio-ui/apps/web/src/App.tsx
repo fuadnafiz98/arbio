@@ -11,7 +11,9 @@ import { SidebarInset, SidebarProvider } from "@workspace/ui/components/sidebar"
 
 import { AppSidebar } from "@/components/app-sidebar"
 import { PageSkeleton } from "@/components/page-skeleton"
+import { SiteHeader } from "@/components/site-header"
 import { useTheme } from "@/components/theme-provider"
+import { ArbioStoreProvider, useArbioStore } from "@/data/store"
 import {
   loadAdminApprovals,
   loadAdminDashboard,
@@ -79,6 +81,8 @@ function pageLabelFor(pathname: string) {
   if (pathname.startsWith("/teams/cleaner")) return "Cleaner"
   if (pathname.startsWith("/teams/approvals")) return "Approvals"
   if (pathname.startsWith("/teams")) return "Team Dashboard"
+  if (pathname.startsWith("/technician") || pathname.startsWith("/technicial")) return "Technician"
+  if (pathname.startsWith("/cleaner")) return "Cleaner"
   if (pathname.startsWith("/vendor/technician/pager")) return "Technician Pager"
   if (pathname.startsWith("/vendor/technician")) return "Technician"
   if (pathname.startsWith("/vendor/cleaner/pager")) return "Cleaner Pager"
@@ -118,12 +122,33 @@ function RootErrorBoundary() {
   )
 }
 
+function isEmbeddedFrame(): boolean {
+  if (typeof window === "undefined") return false
+  try {
+    return window.self !== window.top
+  } catch {
+    return true
+  }
+}
+
 function RootLayout() {
+  return (
+    <ArbioStoreProvider>
+      <WorkspaceLayout />
+    </ArbioStoreProvider>
+  )
+}
+
+function WorkspaceLayout() {
   const { theme } = useTheme()
   const { pathname } = useLocation()
+  const { bootstrapLoaded, bootstrapFailed } = useArbioStore()
+  const [defaultSidebarOpen] = React.useState(() => !isEmbeddedFrame())
+  const page = pageLabelFor(pathname)
+  const waitingForData = !bootstrapLoaded && !/^\/docs(?:\/|$)/.test(pathname)
 
   return (
-    <SidebarProvider className="isolate h-dvh">
+    <SidebarProvider defaultOpen={defaultSidebarOpen} className="isolate h-dvh">
       <div
         key={theme}
         aria-hidden
@@ -132,9 +157,18 @@ function RootLayout() {
       <AppSidebar />
       <SidebarInset className="md:peer-data-[variant=inset]:rounded-lg md:peer-data-[variant=inset]:shadow-none md:peer-data-[variant=inset]:ring-1 md:peer-data-[variant=inset]:ring-border/70">
         <div className="corner-round flex min-h-0 flex-1 flex-col overflow-hidden rounded-[inherit]">
-          <React.Suspense fallback={<PageSkeleton page={pageLabelFor(pathname)} />}>
-            <Outlet />
-          </React.Suspense>
+          {waitingForData && bootstrapFailed ? (
+            <>
+              <SiteHeader page={page} />
+              <p role="status" className="p-6 text-sm text-muted-foreground">
+                Live data is temporarily unavailable. Reconnecting…
+              </p>
+            </>
+          ) : (
+            <React.Suspense fallback={<PageSkeleton page={page} />}>
+              {waitingForData ? <PageSkeleton page={page} /> : <Outlet />}
+            </React.Suspense>
+          )}
         </div>
       </SidebarInset>
     </SidebarProvider>
@@ -174,13 +208,39 @@ const router = createBrowserRouter([
         ],
       },
       {
+        path: "technician",
+        children: [
+          { index: true, Component: VendorTechnicianPage },
+          { path: ":workerId", Component: VendorTechnicianPage },
+          { path: "*", Component: VendorTechnicianPage },
+        ],
+      },
+      {
+        path: "technicial",
+        children: [
+          { index: true, Component: VendorTechnicianPage },
+          { path: ":workerId", Component: VendorTechnicianPage },
+          { path: "*", Component: VendorTechnicianPage },
+        ],
+      },
+      {
+        path: "cleaner",
+        children: [
+          { index: true, Component: VendorCleanerPage },
+          { path: ":workerId", Component: VendorCleanerPage },
+          { path: "*", Component: VendorCleanerPage },
+        ],
+      },
+      {
         path: "vendor",
         children: [
           { index: true, Component: VendorTechnicianPage },
           { path: "technician", Component: VendorTechnicianPage },
           { path: "technician/pager", Component: VendorTechnicianPagerPage },
+          { path: "technician/:workerId", Component: VendorTechnicianPage },
           { path: "cleaner", Component: VendorCleanerPage },
           { path: "cleaner/pager", Component: VendorCleanerPagerPage },
+          { path: "cleaner/:workerId", Component: VendorCleanerPage },
           { path: "*", Component: VendorTechnicianPage },
         ],
       },

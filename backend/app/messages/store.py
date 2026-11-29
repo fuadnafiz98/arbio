@@ -199,6 +199,14 @@ def _publish(services: Any, row: Row, conversation: Row) -> None:
     )
 
 
+def publish_delivery_update(tx: Tx, services: Any, message_id: int) -> None:
+    tx.after_commit(
+        lambda: services.bus.publish(
+            "message.updated", message_id, "Message delivery updated", services.now()
+        )
+    )
+
+
 async def thread(tx: Tx, conversation_id: int, *, include_scheduled: bool = False) -> list[Row]:
     stmt = tx.select(messages, messages.c.conversation_id == conversation_id)
     if not include_scheduled:

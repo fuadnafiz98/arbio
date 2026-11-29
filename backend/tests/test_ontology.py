@@ -403,6 +403,34 @@ async def test_discover_and_effective_unit_graph_endpoints(app_client):
     assert any(p["slug"] == "unit.backup_key_code" for p in graph["disputed_predicates"])
 
 
+async def test_rediscovery_keeps_retired_items_out_of_runtime(app_client):
+    client, _ = app_client
+    base = "/api/v1/ontology"
+    response = await client.post(f"{base}/discover", headers=ADMIN_PM, json={"sources": ["all"]})
+    assert response.status_code == 200, response.text
+    retired = []
+    for kind, key, value in (
+        ("predicate", "slug", "property.pets_allowed"),
+        ("system", "scope_id", "bld-c4dd6b9eba2c"),
+        ("edge", "from_key", "symptom:boiler_F28"),
+    ):
+        items = (await client.get(f"{base}/{kind}s", headers=ADMIN_PM)).json()["items"]
+        row = next(item for item in items if item[key] == value)
+        url = f"{base}/{kind}/{row['id']}/certify"
+        response = await client.post(url, headers=ADMIN_PM, json={"action": "retire"})
+        assert response.status_code == 200, response.text
+        retired.append((kind, row["id"], url))
+
+    response = await client.post(f"{base}/discover", headers=ADMIN_PM, json={"sources": ["all"]})
+    assert response.status_code == 200, response.text
+    for kind, item_id, url in retired:
+        items = (
+            await client.get(f"{base}/{kind}s", headers=ADMIN_PM, params={"status": "retired"})
+        ).json()["items"]
+        assert item_id in {item["id"] for item in items}
+        assert (await client.post(url, headers=ADMIN_PM, json={})).status_code == 409
+
+
 async def test_open_lane_paired_learning_blocks_rule_until_predicate_certified(app_client):
     client, services = app_client
     r = await client.post(
@@ -448,6 +476,21 @@ async def test_open_lane_paired_learning_blocks_rule_until_predicate_certified(a
         assert promoted["status"] == "shadow"
         row = await tx.get(playbook_rules, rule["id"])
         assert row is not None and row["ontology_predicate_id"] == pred["id"]
+
+        active = await rule_store.set_status(tx, services, rule["id"], "active", by="admin")
+        assert active["id"] in {
+            item["id"] for item in await rule_store.active_rules_for(tx, "guest_question")
+        }
+
+    retired = await client.post(
+        f"/api/v1/ontology/predicate/{pred['id']}/certify",
+        json={"action": "retire"},
+        headers=ADMIN_PM,
+    )
+    assert retired.status_code == 200, retired.text
+    async with services.db.tx() as tx:
+        rules = await rule_store.active_rules_for(tx, "guest_question")
+        assert active["id"] not in {item["id"] for item in rules}
 
 
 @pytest.mark.parametrize("when_names_slug", [False, True])

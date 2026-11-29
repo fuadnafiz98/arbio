@@ -163,7 +163,7 @@ export function VendorCalendarView({
   vendorActor,
   onOpenTicket,
 }: VendorCalendarViewProps) {
-  const { jobs, cases, units, reservations, people, completeJob, recordCaseDecision } =
+  const { jobs, cases, units, reservations, people, backendConnected, bootstrapFailed, completeJob, recordCaseDecision } =
     useArbioStore()
 
   const [view, setView] = React.useState<CalendarView>(() =>
@@ -244,8 +244,9 @@ export function VendorCalendarView({
         reservations,
         overrides,
         customEvents,
+        showSampleAppointments: bootstrapFailed && !backendConnected,
       }),
-    [jobs, cases, units, reservations, overrides, customEvents]
+    [jobs, cases, units, reservations, overrides, customEvents, backendConnected, bootstrapFailed]
   )
 
   const visibleEvents = React.useMemo(() => {
@@ -557,7 +558,7 @@ export function VendorCalendarView({
       if (e.button !== 0) return
       e.stopPropagation()
       // On touch devices, tapping an event opens its sheet cleanly without hijacking vertical scroll
-      if (e.pointerType === "touch") {
+      if (e.pointerType === "touch" || ev.plannerManaged) {
         setActiveEventId(ev.id)
         return
       }
@@ -585,7 +586,7 @@ export function VendorCalendarView({
 
   const startResizeDrag = React.useCallback(
     (ev: ScheduleEvent, e: React.PointerEvent<HTMLDivElement>) => {
-      if (e.button !== 0 || e.pointerType === "touch") return
+      if (e.button !== 0 || e.pointerType === "touch" || ev.plannerManaged) return
       e.stopPropagation()
       const next: TimegridDrag = {
         mode: "resize",
@@ -666,7 +667,7 @@ export function VendorCalendarView({
 
   const handleShiftEvent = (eventId: string, deltaMinutes: number) => {
     const target = allEvents.find((e) => e.id === eventId)
-    if (!target) return
+    if (!target || target.plannerManaged) return
     const duration = target.endMinutes - target.startMinutes
     const nextStart = Math.max(
       MIN_MINUTES,
@@ -677,7 +678,7 @@ export function VendorCalendarView({
 
   const handleReassignEvent = (eventId: string, assignee: string) => {
     const target = allEvents.find((e) => e.id === eventId)
-    if (!target || !assignee) return
+    if (!target || target.plannerManaged || !assignee) return
     setOverrides((prev) => ({
       ...prev,
       [eventId]: {
@@ -1280,7 +1281,7 @@ export function VendorCalendarView({
                             </div>
                           ))}
 
-                          {isToday && (
+                          {isToday && !backendConnected && (
                             <div
                               aria-hidden="true"
                               className="pointer-events-none absolute inset-x-0 z-20 flex items-center"
@@ -1341,7 +1342,8 @@ export function VendorCalendarView({
                                     : `calc(${widthPct}% - 6px)`,
                                 }}
                                 className={cn(
-                                  "group absolute z-10 flex cursor-grab flex-col justify-start overflow-hidden rounded-md text-left outline-none active:cursor-grabbing focus-visible:ring-2 focus-visible:ring-ring/40",
+                                  "group absolute z-10 flex flex-col justify-start overflow-hidden rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                                  ev.plannerManaged ? "cursor-pointer" : "cursor-grab active:cursor-grabbing",
                                   isNarrowWeekLane
                                     ? "px-1 py-0.5"
                                     : isWeekView
@@ -1397,7 +1399,7 @@ export function VendorCalendarView({
                                   </p>
                                 )}
 
-                                <div
+                                {!ev.plannerManaged && <div
                                   role="separator"
                                   aria-orientation="horizontal"
                                   aria-label={`Resize ${ev.title}`}
@@ -1405,7 +1407,7 @@ export function VendorCalendarView({
                                   className="absolute inset-x-0 bottom-0 h-2.5 cursor-ns-resize touch-none"
                                 >
                                   <div className="mx-auto mt-1 h-0.5 w-6 rounded-full bg-current opacity-0 group-hover:opacity-35" />
-                                </div>
+                                </div>}
                               </button>
                             )
                           })}
@@ -1538,7 +1540,7 @@ export function VendorCalendarView({
                             <button
                               key={ev.id}
                               type="button"
-                              draggable
+                              draggable={!ev.plannerManaged}
                               onDragStart={(e) => {
                                 monthDragEventIdRef.current = ev.id
                                 e.dataTransfer.setData("text/plain", ev.id)
@@ -1553,7 +1555,8 @@ export function VendorCalendarView({
                                 setActiveEventId(ev.id)
                               }}
                               className={cn(
-                                "flex w-full cursor-grab items-center gap-1 truncate rounded px-1 py-0.5 text-left text-[10px] font-medium active:cursor-grabbing sm:px-1.5 sm:text-[11px]",
+                                "flex w-full items-center gap-1 truncate rounded px-1 py-0.5 text-left text-[10px] font-medium sm:px-1.5 sm:text-[11px]",
+                                ev.plannerManaged ? "cursor-pointer" : "cursor-grab active:cursor-grabbing",
                                 hasCol
                                   ? "bg-destructive-muted text-destructive"
                                   : cn(group?.pillClass, group?.pillHoverClass),
@@ -1669,7 +1672,7 @@ export function VendorCalendarView({
                                     <Badge variant="destructive" className="rounded-md text-[11px]">
                                       Clash
                                     </Badge>
-                                    {primaryCol.suggestedShiftMinutes && (
+                                    {!ev.plannerManaged && primaryCol.suggestedShiftMinutes && (
                                       <Button
                                         type="button"
                                         variant="tactile-soft"
@@ -1757,7 +1760,7 @@ export function VendorCalendarView({
                       <div key={col.id} className="space-y-2.5">
                         <p className="text-sm text-foreground">{col.detail}</p>
                         <div className="flex flex-wrap gap-2">
-                          {col.suggestedShiftMinutes && (
+                          {!activeEvent.plannerManaged && col.suggestedShiftMinutes && (
                             <Button
                               type="button"
                               variant="tactile-soft"
@@ -1773,7 +1776,7 @@ export function VendorCalendarView({
                               Shift +{col.suggestedShiftMinutes}m
                             </Button>
                           )}
-                          {col.suggestedAssignee && (
+                          {!activeEvent.plannerManaged && col.suggestedAssignee && (
                             <Button
                               type="button"
                               variant="tactile-soft"
@@ -1814,7 +1817,7 @@ export function VendorCalendarView({
                   )}
                 </dl>
 
-                {!activeEvent.allDay && (
+                {!activeEvent.allDay && !activeEvent.plannerManaged && (
                   <div className="space-y-2 border-t border-border/60 pt-4">
                     <Label className="text-xs text-muted-foreground">Reschedule</Label>
                     <div className="grid grid-cols-3 gap-2">
@@ -1849,6 +1852,7 @@ export function VendorCalendarView({
                     id="vendor-ev-sheet-assignee"
                     name="vendor-ev-sheet-assignee"
                     value={activeEvent.assignee}
+                    disabled={activeEvent.plannerManaged}
                     onChange={(e) => handleReassignEvent(activeEvent.id, e.target.value)}
                     className="w-full bg-background max-sm:text-base"
                   >

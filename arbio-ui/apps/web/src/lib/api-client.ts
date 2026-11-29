@@ -174,7 +174,9 @@ export async function postVoiceNote(
     options?.filename ??
     (audioBlob.type.includes("wav") ? "voice-note.wav" : "voice-note.webm")
   form.append("audio", audioBlob, filename)
-  form.append("wantAudioReply", options?.wantAudioReply === false ? "false" : "true")
+  if (options?.wantAudioReply) {
+    form.append("wantAudioReply", "true")
+  }
   if (options?.transcriptHint) {
     form.append("transcriptHint", options.transcriptHint)
   }

@@ -276,6 +276,36 @@ async def rule_effects(
             found_pb = await pb_store.active(tx, situation_type)
             pb_id = found_pb[1].id if found_pb else situation_type
         step = need["step_id"] if need and "step_id" in need else None
+        if (
+            reason == "wrong_rule"
+            and decision["rule_ids"]
+            and decision["tool"]
+            and decision["case_id"]
+            and fb["note"]
+            and need
+            and need["case_id"] == decision["case_id"]
+        ):
+            from app.ontology.learn import propose_feedback_rule
+
+            try:
+                async with tx.conn.begin_nested():
+                    paired = await propose_feedback_rule(
+                        tx, services, fb=fb, decision=decision, playbook_id=pb_id
+                    )
+            except rule_store.RuleError:
+                paired = None
+            if paired is not None:
+                predicate, rule = paired
+                out.append(
+                    {
+                        "kind": "rule_draft",
+                        "rule_id": rule["id"],
+                        "playbook_id": rule["playbook_id"],
+                        "backtest": rule["backtest"],
+                        "ontology_predicate_id": predicate["id"],
+                    }
+                )
+                return out
         draft = await learn.propose_rule(
             tx,
             services,
@@ -300,12 +330,11 @@ async def rule_effects(
 
 
 async def apply(
-    tx: Tx, services: Any, fb: Row, decision: Row, *, team: str | None
+    tx: Tx, services: Any, fb: Row, decision: Row, *, team: str | None, notify_case: bool
 ) -> list[dict[str, Any]]:
     situation_type, need = await situation_of(tx, decision)
     out: list[dict[str, Any]] = []
-    case = await case_effect(tx, services, fb, decision)
-    if case:
+    if notify_case and (case := await case_effect(tx, services, fb, decision)):
         out.append(case)
     out += await playbook_effects(tx, services, fb, decision, need, situation_type, team)
     out += await rule_effects(tx, services, fb, decision, need, situation_type)

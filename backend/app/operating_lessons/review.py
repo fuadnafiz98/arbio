@@ -16,7 +16,13 @@ from app.db.models import (
 )
 from app.db.session import Row, Tx
 from app.operating_lessons.corrections import latest, routing_record
-from app.operating_lessons.routing import LOCK_REVIEW, evaluate, matches
+from app.operating_lessons.routing import (
+    LOCK_REVIEW,
+    REVIEW_KINDS,
+    evaluate,
+    is_learnable_work,
+    matches,
+)
 from app.tickets.proof import satisfies
 from app.timeutil import format_utc
 
@@ -24,6 +30,9 @@ from app.timeutil import format_utc
 def completion_evidence(correction: Row, ticket: Row | None) -> dict | None:
     if (
         ticket is None
+        or ticket["kind"] not in REVIEW_KINDS
+        or correction["scope"] != "property"
+        or not is_learnable_work(correction["work_type"])
         or ticket["status"] != "proven"
         or ticket["owner_type"] != "team"
         or ticket["owner_ref"] != correction["owner_ref"]
@@ -58,7 +67,7 @@ async def _proof_reopened(tx: Tx, correction: Row) -> bool:
             tx.select(
                 ticket_updates,
                 ticket_updates.c.ticket_id == correction["ticket_id"],
-                ticket_updates.c.kind == "lock_work_reopened",
+                ticket_updates.c.kind.in_(("lock_work_reopened", "assignment_work_reopened")),
                 ticket_updates.c.body["correction_id"].astext == str(correction["id"]),
             )
         )
@@ -80,6 +89,22 @@ async def source_problem(tx: Tx, lesson: Row, *, lock_source: bool = False) -> s
     unit = await tx.get(units, ticket["unit_id"])
     if not unit or unit["property_id"] != lesson["property_id"]:
         return "The source ticket no longer belongs to this property."
+    prior = assignment_corrections.c
+    override = await tx.first(
+        tx.select_cols(assignment_corrections, prior.id)
+        .where(
+            prior.property_id == lesson["property_id"],
+            prior.work_type == lesson["work_type"],
+            prior.scope == "property",
+            prior.before["lesson_id"].astext == str(lesson["id"]),
+            prior.before["status"].astext != "on_hold",
+            prior.before["team"].astext == lesson["owner_ref"],
+            prior.owner_ref != lesson["owner_ref"],
+        )
+        .limit(1)
+    )
+    if override:
+        return "A lead corrected this automatic assignment to a different team for this property."
     newer = await tx.all(
         tx.select(
             assignment_corrections,
@@ -108,7 +133,7 @@ async def reopen_source(tx: Tx, services: Any, need: Row, event: Row) -> bool:
         tx.select(
             tickets,
             tickets.c.need_id == need["id"],
-            tickets.c.kind == LOCK_REVIEW,
+            tickets.c.kind.in_(REVIEW_KINDS),
             tickets.c.status == "proven",
         )
         .order_by(tickets.c.id.desc())
@@ -122,7 +147,7 @@ async def reopen_source(tx: Tx, services: Any, need: Row, event: Row) -> bool:
         tx,
         ticket["id"],
         by="guest feedback",
-        kind="lock_work_reopened",
+        kind="lock_work_reopened" if ticket["kind"] == LOCK_REVIEW else "assignment_work_reopened",
         at=services.now(),
         body={"correction_id": correction["id"] if correction else None, "event_id": event["id"]},
     )
@@ -204,6 +229,9 @@ async def run_review(
             )
             evidence = completion_evidence(correction, ticket)
             if evidence is None:
+                continue
+            unit = await tx.get(units, ticket["unit_id"])
+            if not unit or unit["property_id"] != correction["property_id"]:
                 continue
             current = await latest(tx, ticket["id"])
             if (

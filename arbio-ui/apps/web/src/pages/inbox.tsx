@@ -1,5 +1,5 @@
 import * as React from "react"
-import { Avatar, AvatarFallback } from "@workspace/ui/components/avatar"
+import { Avatar, AvatarFallback, AvatarImage } from "@workspace/ui/components/avatar"
 import { Badge } from "@workspace/ui/components/badge"
 import { VoiceMessagePlayer } from "@workspace/ui/components/voice-message-player"
 import { Bubble, BubbleContent } from "@workspace/ui/components/bubble"
@@ -10,9 +10,9 @@ import {
   BoltIcon,
   BotIcon,
   CheckIcon,
-  LayersIcon,
   MicIcon,
   MicOffIcon,
+  PanelLeftIcon,
   PhoneIcon,
   SearchIcon,
   SendIcon,
@@ -24,20 +24,24 @@ import {
   Message,
   MessageAvatar,
   MessageContent,
+  MessageFooter,
   MessageGroup,
   MessageHeader,
 } from "@workspace/ui/components/message"
-import { NativeSelect, NativeSelectOption } from "@workspace/ui/components/native-select"
 import { Textarea } from "@workspace/ui/components/textarea"
 import { cn } from "@workspace/ui/lib/utils"
 
+import { FormattedMessageBody } from "@/components/formatted-message-body"
+import { MessageDeliveryIcon } from "@/components/message-delivery-icon"
+import { FlagAiReply } from "@/components/admin/flag-ai-reply"
 import { OperatorChatPanel } from "@/components/admin/operator-chat"
+import { getGuestAvatar, getInitials, PRIMARY_GUEST_RESERVATION_ID } from "@/components/guest/guest-helpers"
 import { SegmentedFilter } from "@/components/segmented-filter"
 import { SiteHeader } from "@/components/site-header"
 import { useArbioStore } from "@/data/store"
 import { useLiveCall } from "@/hooks/use-live-call"
 import { resolveMediaUrl } from "@/lib/api-client"
-import { Link } from "@/lib/router"
+import { Link, useSearchParams } from "@/lib/router"
 
 type InboxFilter = "active_case" | "all" | "unread" | "Berlin" | "Vienna"
 
@@ -58,9 +62,36 @@ function formatMsgTime(iso: string) {
   return `${day}.${month} ${time}`
 }
 
+const ticketActivityLabels: Record<string, string> = {
+  accepted: "Assignment accepted",
+  quote_approval_requested: "Quote sent for approval",
+  quote_approved: "Quote approved",
+  entry_requested: "Guest entry requested",
+  entry_granted: "Guest entry granted",
+  proven: "Work completed · proof verified",
+}
+
+function formatCaseActivity(text: string) {
+  const ticket = text.match(/^\[ticket_update\]\s+Ticket (\d+) \((.+)\): (\w+) by /)
+  if (ticket) {
+    return {
+      title: ticketActivityLabels[ticket[3]] ?? ticket[3].replace(/_/g, " "),
+      detail: `#${ticket[1]} · ${ticket[2]}`,
+    }
+  }
+  const event = text.match(/^\[(\w+)\]\s*(.*)$/s)
+  return {
+    title: event?.[1] === "guest_message" ? "Guest message received" : event?.[1].replace(/_/g, " ") ?? "Case update",
+    detail: event?.[2] ?? text,
+  }
+}
+
 export function InboxPage() {
+  const [searchParams] = useSearchParams()
+  const openingStayId = searchParams.get("rsv") || PRIMARY_GUEST_RESERVATION_ID
   const {
     personas,
+    backendConnected,
     conversations,
     reservations,
     units,
@@ -68,6 +99,7 @@ export function InboxPage() {
     smartLocks,
     activeCalls,
     copilotCardsByConv,
+    agentRunsByReservation,
     claimWarningsByConv,
     callTranscriptsBySession,
     sendAgentMessage,
@@ -81,22 +113,56 @@ export function InboxPage() {
     refreshBootstrap,
   } = useArbioStore()
 
-  const [operatorSub, setOperatorSub] = React.useState("")
+  const panesRef = React.useRef<HTMLDivElement>(null)
+  const [guestComposer, setGuestComposer] = React.useState<HTMLDivElement | null>(null)
+  const [copilotComposer, setCopilotComposer] = React.useState<HTMLDivElement | null>(null)
+
+  React.useLayoutEffect(() => {
+    const panes = panesRef.current
+    if (!panes || !guestComposer || !copilotComposer) return
+    // Measure the natural content so the shared minimum can grow and shrink.
+    const align = () => {
+      const height = Math.max(guestComposer.offsetHeight, copilotComposer.offsetHeight) + 1
+      panes.style.setProperty("--inbox-composer-height", `${height}px`)
+    }
+    align()
+    const observer = new ResizeObserver(align)
+    observer.observe(guestComposer)
+    observer.observe(copilotComposer)
+    return () => {
+      observer.disconnect()
+      panes.style.removeProperty("--inbox-composer-height")
+    }
+  }, [guestComposer, copilotComposer])
+
+  const [queueExpanded, setQueueExpanded] = React.useState(false)
+  const [showContext, setShowContext] = React.useState(false)
+  const [detailsConversationId, setDetailsConversationId] = React.useState<string | null>(null)
   const operators = React.useMemo(
     () => personas.filter((persona) => persona.claims.role === "admin"),
     [personas]
   )
-  const defaultOperator = React.useMemo(
-    () => operators.find((persona) => persona.claims.team === "central_ops") ?? operators[0],
-    [operators]
-  )
+  const vendorNames = React.useMemo(() => {
+    const map = new Map<string, string>()
+    for (const persona of personas) {
+      const vid = persona.claims.vendor_id
+      if (vid !== undefined && vid !== null) {
+        const key = String(vid)
+        if (!map.has(key)) {
+          const cleanLabel = (persona.claims.name || persona.label || "").replace(/^Vendor\s+/i, "").trim()
+          if (cleanLabel) map.set(key, cleanLabel)
+        }
+      }
+    }
+    return map
+  }, [personas])
   const adminActor = (
-    operators.find((persona) => persona.claims.sub === operatorSub) ?? defaultOperator
+    operators.find((persona) => persona.claims.team === "central_ops") ?? operators[0]
   )?.claims
   const handlePlanUpdated = React.useCallback(() => {
     void refreshBootstrap()
   }, [refreshBootstrap])
-  const [filter, setFilter] = React.useState<InboxFilter>("active_case")
+  const [filter, setFilter] = React.useState<InboxFilter>("all")
   const [query, setQuery] = React.useState("")
   const [replyDraft, setReplyDraft] = React.useState("")
   const [checkedSafety, setCheckedSafety] = React.useState<Record<string, boolean>>({})
@@ -139,8 +205,11 @@ export function InboxPage() {
         c.reservationResourceIds.includes(conv.reservationResourceId)
       )
       return { conv, rsv, unit, linkedCase }
-    })
-  }, [conversations, reservations, units, cases])
+    }).sort((a, b) =>
+      Number(b.conv.reservationResourceId === openingStayId) -
+      Number(a.conv.reservationResourceId === openingStayId)
+    )
+  }, [conversations, reservations, units, cases, openingStayId])
 
   const filtered = React.useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -159,26 +228,34 @@ export function InboxPage() {
     })
   }, [enriched, filter, query])
 
-  const [selectedId, setSelectedId] = React.useState<string>(() => filtered[0]?.conv.id ?? "")
+  const [selection, setSelection] = React.useState<{ openingStayId: string; stayId: string }>()
+  const selectedStayId = selection?.openingStayId === openingStayId ? selection.stayId : openingStayId
 
   const activeEntry =
-    filtered.find((e) => e.conv.id === selectedId) ??
-    enriched.find((e) => e.conv.id === selectedId) ??
+    enriched.find((entry) => entry.conv.reservationResourceId === selectedStayId) ??
     filtered[0] ??
     enriched[0]
+  const linkedCaseId = activeEntry?.linkedCase?.id
+  const privateCaseId = linkedCaseId && /^\d+$/.test(linkedCaseId) ? Number(linkedCaseId) : null
+
+  const compactEntries = filtered.slice(0, 6)
+  if (activeEntry && !compactEntries.includes(activeEntry)) {
+    compactEntries.splice(5, 1, activeEntry)
+  }
+  const visibleEntries = queueExpanded ? filtered : compactEntries
 
   const activeMsgCount = activeEntry?.conv.messages.length ?? 0
   React.useEffect(() => {
     const el = threadScrollRef.current
-    if (el) el.scrollTop = el.scrollHeight
-  }, [activeEntry?.conv.id, activeMsgCount])
+    if (el && !showContext) el.scrollTop = el.scrollHeight
+  }, [activeEntry?.conv.id, activeMsgCount, showContext])
 
   const unitDoorLock = smartLocks.find(
     (l) => activeEntry?.unit?.lockIds.includes(l.resourceId) && l.provider === "vendor_b"
   )
 
-  const handleSelect = (id: string) => {
-    setSelectedId(id)
+  const handleSelect = (id: string, stayId: string) => {
+    setSelection({ openingStayId, stayId })
     markConversationRead(id)
     setReplyDraft("")
     setGuardrailBlock(null)
@@ -229,14 +306,19 @@ export function InboxPage() {
       setJoinedCall({ sessionId, wsUrl: accepted.wsUrl, reservationId })
       const matchingConv = conversations.find((c) => c.reservationResourceId === reservationId)
       if (matchingConv) {
-        setSelectedId(matchingConv.id)
+        setSelection({ openingStayId, stayId: matchingConv.reservationResourceId })
       }
     }
   }
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden">
-      <SiteHeader page="Support Inbox" />
+      <SiteHeader page="Support Inbox" alignConversationRail />
+      {!backendConnected && (
+        <p role="status" className="border-b border-border/70 px-4 py-2 text-sm text-muted-foreground">
+          Connection lost. Showing the last synced inbox.
+        </p>
+      )}
 
       {/* Live Incoming Call Ring Banner (SSE call.incoming) */}
       {ringingCalls.map((call) => {
@@ -350,29 +432,46 @@ export function InboxPage() {
         </div>
       )}
 
-      <div className="grid min-h-0 min-w-0 flex-1 overflow-x-hidden lg:grid-cols-12">
-        {/* Left Rail: Conversation Queue */}
+      <div ref={panesRef} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden lg:[--inbox-header-height:--spacing(15)] lg:flex-row">
         <aside
           aria-label="Conversation queue"
-          className="flex min-h-0 min-w-0 flex-col border-b border-border/70 lg:col-span-3 lg:border-r lg:border-b-0"
+          className={cn(
+            "flex min-w-0 shrink-0 border-b border-border/70 lg:min-h-0 lg:flex-col lg:border-r lg:border-b-0",
+            queueExpanded ? "max-h-[38dvh] flex-col lg:max-h-none lg:w-60 xl:w-68" : "items-center lg:w-16"
+          )}
         >
-          <div className="space-y-2.5 border-b border-border/60 p-3">
+          <div className={cn(
+            "flex h-12 shrink-0 items-center lg:h-(--inbox-header-height)",
+            queueExpanded && "border-b border-border/60"
+          )}>
+            <div className="flex w-16 shrink-0 items-center justify-center">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="relative max-sm:size-12"
+                aria-label={queueExpanded ? "Collapse conversation list" : "Expand conversation list"}
+                aria-expanded={queueExpanded}
+                aria-controls="inbox-conversation-filters"
+                title={queueExpanded ? "Collapse conversation list" : "Expand conversation list"}
+                onClick={() => setQueueExpanded((expanded) => !expanded)}
+              >
+                <PanelLeftIcon aria-hidden="true" className="size-4 shrink-0" />
+              </Button>
+            </div>
+            {queueExpanded && <h2 className="text-sm font-semibold text-title">Conversations</h2>}
+          </div>
+
+          <div id="inbox-conversation-filters" hidden={!queueExpanded} className="shrink-0 space-y-2 border-b border-border/60 p-3">
             <div className="relative">
-              <label htmlFor="inbox-search-input" className="sr-only">
-                Search guests or units
-              </label>
-              <SearchIcon
-                aria-hidden="true"
-                className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-faint"
-              />
+              <SearchIcon aria-hidden="true" className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-faint" />
               <Input
-                id="inbox-search-input"
                 type="search"
                 aria-label="Search guests or units"
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(event) => setQuery(event.target.value)}
                 placeholder="Search guests or units…"
-                className="h-8 pl-8 text-xs"
+                className="h-9 pl-8 max-sm:text-base"
               />
             </div>
             <SegmentedFilter
@@ -384,74 +483,62 @@ export function InboxPage() {
             />
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto p-2">
-            {filtered.length > 0 ? (
-              <ul aria-label="Conversations" className="space-y-1">
-                {filtered.map(({ conv, unit, linkedCase }) => {
-                  const isSelected = activeEntry?.conv.id === conv.id
-                  const lastMsg = conv.messages[conv.messages.length - 1]
-                  return (
-                    <li key={conv.id} className="min-w-0">
-                      <button
-                        type="button"
-                        aria-current={isSelected ? "true" : undefined}
-                        aria-pressed={isSelected}
-                        onClick={() => handleSelect(conv.id)}
-                        className={cn(
-                          "flex w-full min-w-0 flex-col gap-1.5 rounded-xl p-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/25",
-                          isSelected
-                            ? "bg-panel ring-1 ring-border/80 dark:ring-white/10"
-                            : "hover:bg-panel/70"
-                        )}
-                      >
-                        <div className="flex w-full min-w-0 items-center justify-between gap-2">
-                          <div className="flex min-w-0 items-center gap-1.5">
-                            {conv.hasUnreadMessages && (
-                              <>
-                                <span
-                                  aria-hidden="true"
-                                  className="size-2 shrink-0 rounded-full bg-brand ring-1 ring-foreground/20"
-                                />
-                                <span className="sr-only">Unread</span>
-                              </>
-                            )}
-                            <span className="truncate text-sm font-medium text-title">
-                              {conv.recipientName}
-                            </span>
+          <div className={cn(
+            "min-h-0 min-w-0 px-2 py-1.5",
+            queueExpanded ? "flex-1 overflow-y-auto" : "overflow-x-auto lg:w-full lg:flex-1 lg:overflow-x-hidden lg:overflow-y-auto"
+          )}>
+            <ul role="list" aria-label="Conversations" className={cn(
+              "flex gap-1",
+              queueExpanded ? "flex-col" : "w-max lg:w-full lg:flex-col"
+            )}>
+              {visibleEntries.map(({ conv, unit }) => {
+                const selected = activeEntry?.conv.id === conv.id
+                const lastMessage = conv.messages.at(-1)
+                const count = conv.unreadMessageCount ?? 0
+                const label = count > 0
+                  ? `${conv.recipientName}, ${count} unread ${count === 1 ? "message" : "messages"}`
+                  : conv.recipientName
+                return (
+                  <li key={conv.id} className="min-w-0 shrink-0">
+                    <button
+                      type="button"
+                      aria-current={selected ? "true" : undefined}
+                      aria-label={label}
+                      title={queueExpanded ? undefined : label}
+                      onClick={() => handleSelect(conv.id, conv.reservationResourceId)}
+                      className={cn(
+                        "flex min-w-0 items-center rounded-lg outline-none active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                        queueExpanded ? "w-full gap-3 px-2 py-2 text-left" : "size-12 justify-center",
+                        selected ? "bg-muted ring-1 ring-inset ring-border/80" : "hover:bg-muted/65"
+                      )}
+                    >
+                      <div className="relative shrink-0">
+                        <Avatar className="size-9">
+                          <AvatarImage src={getGuestAvatar(conv.reservationResourceId)} alt="" className="object-cover" />
+                          <AvatarFallback className="bg-chip text-xs font-semibold text-foreground">
+                            {getInitials(conv.recipientName)}
+                          </AvatarFallback>
+                        </Avatar>
+                        {count > 0 && (
+                          <div aria-hidden="true" className="absolute -top-1 -right-1 grid h-4 min-w-4 place-items-center rounded-full bg-red-700 px-1 text-[0.625rem] font-medium text-white tabular-nums ring-2 ring-background">
+                            {count > 99 ? "99+" : count}
                           </div>
-                          {linkedCase && (
-                            <Badge
-                              variant={
-                                linkedCase.priority === "urgent"
-                                  ? "destructive"
-                                  : linkedCase.priority === "high"
-                                    ? "warning"
-                                    : "secondary"
-                              }
-                              className="shrink-0 rounded-md font-mono text-[10px]"
-                            >
-                              {linkedCase.id}
-                            </Badge>
-                          )}
-                        </div>
-                        <div className="flex w-full min-w-0 items-center justify-between gap-2 text-[11px] text-faint">
-                          <span className="truncate">{unit?.name ?? "Apartment"}</span>
-                          <span className="shrink-0 font-mono uppercase">{conv.channel}</span>
-                        </div>
-                        {lastMsg && (
-                          <p className="line-clamp-2 break-words text-xs text-muted-foreground">
-                            {lastMsg.body}
-                          </p>
                         )}
-                      </button>
-                    </li>
-                  )
-                })}
-              </ul>
-            ) : (
-              <div className="p-6 text-center text-xs text-muted-foreground">
-                No conversations match this filter.
-              </div>
+                      </div>
+                      {queueExpanded && (
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-base font-medium text-title sm:text-sm">{conv.recipientName}</p>
+                          <p className="truncate text-sm text-muted-foreground">{unit?.name ?? "Apartment"}</p>
+                          {lastMessage && <p className="truncate text-sm text-muted-foreground">{lastMessage.body}</p>}
+                        </div>
+                      )}
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+            {filtered.length === 0 && queueExpanded && (
+              <p className="p-3 text-sm text-muted-foreground">No conversations match these filters.</p>
             )}
           </div>
         </aside>
@@ -463,12 +550,15 @@ export function InboxPage() {
               ? `Conversation with ${activeEntry.conv.recipientName}`
               : "Conversation thread"
           }
-          className="flex min-h-0 min-w-0 flex-col border-b border-border/70 lg:col-span-5 lg:border-r lg:border-b-0"
+          className={cn(
+            "flex min-h-0 min-w-0 flex-1 flex-col lg:border-r lg:border-border/70",
+            showContext && "max-lg:hidden"
+          )}
         >
           {activeEntry ? (
             <>
               {/* Single-row thread header (no wrapping button to a 3rd line) */}
-              <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border/60 px-4 py-3">
+              <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border/60 px-4 py-3 lg:h-(--inbox-header-height) lg:py-0">
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     <h1 className="truncate text-sm font-semibold text-title">
@@ -484,7 +574,9 @@ export function InboxPage() {
                       variant="outline"
                       className="hidden shrink-0 rounded-md font-mono text-[10px] sm:inline-flex"
                     >
-                      {activeEntry.conv.channel}
+                      {activeEntry.conv.reservationResourceId === PRIMARY_GUEST_RESERVATION_ID
+                        ? "Arbio"
+                        : activeEntry.conv.channel}
                     </Badge>
                   </div>
                   <p className="truncate text-xs text-muted-foreground">
@@ -493,19 +585,35 @@ export function InboxPage() {
                     {activeEntry.rsv?.guest.composition.numberOfGuests ?? 2} guests
                   </p>
                 </div>
-                {activeEntry.linkedCase ? (
+                {adminActor && privateCaseId !== null && (
                   <Button
-                    variant="tactile-soft"
+                    type="button"
+                    variant="ghost"
                     size="sm"
-                    className="shrink-0"
-                    aria-label={`Open case ${activeEntry.linkedCase.id}`}
-                    nativeButton={false}
-                    render={<Link href={`/cases#${activeEntry.linkedCase.id}`} />}
+                    className="shrink-0 max-sm:h-12 lg:hidden"
+                    aria-controls="inbox-case-context"
+                    onClick={() => {
+                      setDetailsConversationId(null)
+                      setShowContext(true)
+                    }}
                   >
-                    <LayersIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                    {activeEntry.linkedCase.id}
+                    Copilot
                   </Button>
-                ) : (
+                )}
+                <Button
+                  type="button"
+                  variant="tactile-soft"
+                  size="sm"
+                  className={cn("shrink-0 max-sm:h-12", !linkedCaseId && "lg:hidden")}
+                  aria-controls="inbox-case-context"
+                  onClick={() => {
+                    setDetailsConversationId(activeEntry.conv.id)
+                    setShowContext(true)
+                  }}
+                >
+                  Details
+                </Button>
+                {!activeEntry.linkedCase && (
                   <Button
                     type="button"
                     variant="tactile-soft"
@@ -542,7 +650,9 @@ export function InboxPage() {
                 <MessageGroup className="gap-4">
                   {activeEntry.conv.messages.map((msg) => {
                     const isGuest = msg.isIncoming
+                    const isAi = msg.authorKind === "agent"
                     const isAuto =
+                      isAi || msg.authorKind === "auto_reply" ||
                       msg.sentBy === "Auto-reply" ||
                       msg.sentBy === "Arbio (automatic message)" ||
                       msg.sentBy === "Arbio AI Concierge"
@@ -551,13 +661,14 @@ export function InboxPage() {
                         {isGuest && (
                           <MessageAvatar>
                             <Avatar className="size-7">
+                              <AvatarImage src={getGuestAvatar(activeEntry.conv.reservationResourceId)} alt="" className="object-cover" />
                               <AvatarFallback className="bg-chip font-mono text-[10px] text-foreground">
-                                {activeEntry.conv.recipientName.slice(0, 2).toUpperCase()}
+                                {getInitials(activeEntry.conv.recipientName)}
                               </AvatarFallback>
                             </Avatar>
                           </MessageAvatar>
                         )}
-                        <MessageContent>
+                        <MessageContent className={isGuest ? undefined : "gap-1.5"}>
                           <MessageHeader className={!isGuest ? "justify-end" : undefined}>
                             <span>
                               {isGuest ? activeEntry.conv.recipientName : (msg.sentBy ?? "Arbio")}
@@ -567,19 +678,21 @@ export function InboxPage() {
                                 variant="secondary"
                                 className="ml-1.5 h-4 rounded-sm px-1 font-mono text-[9px]"
                               >
-                                AUTO
+                                {isAi ? "AI" : "AUTO"}
                               </Badge>
                             )}
-                            <span className="ml-1.5 font-mono text-[10px] text-faint">
-                              {formatMsgTime(msg.sentAt)}
-                            </span>
+                            {isGuest && (
+                              <span className="ml-1.5 font-mono text-[10px] text-faint tabular-nums">
+                                {formatMsgTime(msg.sentAt)}
+                              </span>
+                            )}
                           </MessageHeader>
                           <Bubble
                             align={isGuest ? "start" : "end"}
                             variant={isGuest ? "secondary" : isAuto ? "muted" : "default"}
                           >
-                            <BubbleContent>
-                              {msg.body}
+                            <BubbleContent className="max-sm:text-base">
+                              <FormattedMessageBody text={msg.body} />
                               {(msg.attachments ?? []).length > 0 && (
                                 <div className="mt-2 space-y-1.5">
                                   {(msg.attachments ?? []).map((att, idx) =>
@@ -608,6 +721,15 @@ export function InboxPage() {
                               )}
                             </BubbleContent>
                           </Bubble>
+                          {!isGuest && (
+                            <MessageFooter className="gap-1 px-1 font-mono text-[0.6875rem] text-faint tabular-nums">
+                              <span>{formatMsgTime(msg.sentAt)}</span>
+                              <MessageDeliveryIcon status={msg.deliveryStatus} />
+                            </MessageFooter>
+                          )}
+                          {adminActor && msg.replyFeedbackId && !isGuest && (
+                            <FlagAiReply actor={adminActor} messageId={msg.replyFeedbackId} text={msg.body} />
+                          )}
                         </MessageContent>
                       </Message>
                     )
@@ -616,81 +738,83 @@ export function InboxPage() {
               </div>
 
               {/* Reply Composer — single primary Send CTA + HR3 Guardrail / Claim Check banners */}
-              <div className="shrink-0 space-y-2.5 border-t border-border/60 bg-panel/60 p-3.5">
-                {guardrailBlock && guardrailBlock.length > 0 && (
-                  <div
-                    role="alert"
-                    className="flex items-start gap-2 rounded-xl bg-destructive-muted px-3 py-2 text-xs text-destructive"
-                  >
-                    <TriangleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <p className="font-semibold">Blocked by Hard Rule 3 Guardrail</p>
-                      <p className="text-pretty">{guardrailBlock.join(" · ")}</p>
+              <div className="flex shrink-0 items-end border-t border-border/60 bg-panel/60 lg:min-h-[var(--inbox-composer-height,0px)]">
+                <div ref={setGuestComposer} className="@container flex w-full flex-col gap-2 p-3">
+                  {guardrailBlock && guardrailBlock.length > 0 && (
+                    <div
+                      role="alert"
+                      className="flex items-start gap-2 rounded-xl bg-destructive-muted px-3 py-2 text-xs text-destructive"
+                    >
+                      <TriangleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <p className="font-semibold">Blocked by Hard Rule 3 Guardrail</p>
+                        <p className="text-pretty">{guardrailBlock.join(" · ")}</p>
+                      </div>
+                    </div>
+                  )}
+                  {!guardrailBlock && activeClaimWarnings.length > 0 && (
+                    <div
+                      role="status"
+                      className="flex items-start gap-2 rounded-xl bg-warning-muted px-3 py-2 text-xs text-warning"
+                    >
+                      <TriangleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+                      <p className="text-pretty">{activeClaimWarnings.join(" · ")}</p>
+                    </div>
+                  )}
+                  <label htmlFor="inbox-reply-composer" className="sr-only">
+                    Reply to {activeEntry.conv.recipientName}
+                  </label>
+                  <Textarea
+                    id="inbox-reply-composer"
+                    name="reply"
+                    value={replyDraft}
+                    onChange={(e) => {
+                      setReplyDraft(e.target.value)
+                      if (guardrailBlock) setGuardrailBlock(null)
+                    }}
+                    onKeyDown={(e) => {
+                      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                        e.preventDefault()
+                        void handleSend()
+                      }
+                    }}
+                    rows={2}
+                    placeholder="Write a reply…"
+                    className="max-h-36 min-h-14 bg-background"
+                  />
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="min-w-0 truncate font-mono text-[0.6875rem] text-faint">
+                      <span className="hidden @min-[27rem]:inline">Replying as </span>
+                      Lena Hartmann · {activeEntry.rsv?.guest.preferredLanguage.toUpperCase() ?? "EN"}
+                    </p>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <Button
+                        type="button"
+                        variant="tactile-soft"
+                        size="sm"
+                        className="pointer-coarse:min-h-12"
+                        disabled={draftLoading}
+                        onClick={() => void handleInsertDraft()}
+                      >
+                        <SparklesIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                        {draftLoading ? "Drafting…" : "Draft with AI"}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="tactile"
+                        size="sm"
+                        className="pointer-coarse:min-h-12"
+                        aria-label="Send to Guest"
+                        disabled={!replyDraft.trim()}
+                        onClick={() => void handleSend()}
+                      >
+                        <SendIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                        <span>
+                          Send<span className="hidden @min-[22rem]:inline"> to Guest</span>
+                        </span>
+                      </Button>
                     </div>
                   </div>
-                )}
-                {!guardrailBlock && activeClaimWarnings.length > 0 && (
-                  <div
-                    role="status"
-                    className="flex items-start gap-2 rounded-xl bg-warning-muted px-3 py-2 text-xs text-warning"
-                  >
-                    <TriangleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-                    <p className="text-pretty">{activeClaimWarnings.join(" · ")}</p>
-                  </div>
-                )}
-                <div className="flex items-center justify-between gap-2">
-                  <span className="min-w-0 truncate font-mono text-[11px] text-faint">
-                    Replying as Lena Hartmann ·{" "}
-                    {activeEntry.rsv?.guest.preferredLanguage.toUpperCase() ?? "EN"}
-                  </span>
-                  <Button
-                    type="button"
-                    variant="tactile-soft"
-                    size="xs"
-                    className="shrink-0"
-                    disabled={draftLoading}
-                    onClick={() => void handleInsertDraft()}
-                  >
-                    <SparklesIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                    {draftLoading ? "Drafting…" : "Draft with AI"}
-                  </Button>
-                </div>
-                <label htmlFor="inbox-reply-composer" className="sr-only">
-                  Reply to {activeEntry.conv.recipientName}
-                </label>
-                <Textarea
-                  id="inbox-reply-composer"
-                  aria-label={`Reply to ${activeEntry.conv.recipientName}`}
-                  value={replyDraft}
-                  onChange={(e) => {
-                    setReplyDraft(e.target.value)
-                    if (guardrailBlock) setGuardrailBlock(null)
-                  }}
-                  onKeyDown={(e) => {
-                    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                      e.preventDefault()
-                      void handleSend()
-                    }
-                  }}
-                  rows={3}
-                  placeholder="Write a clear, calm reply or click Draft with AI…"
-                  className="bg-background text-sm"
-                />
-                <div className="flex items-center justify-between gap-2">
-                  <span className="hidden font-mono text-[11px] text-faint sm:inline">
-                    ⌘↵ to send
-                  </span>
-                  <Button
-                    type="button"
-                    variant="tactile"
-                    size="sm"
-                    className="ml-auto"
-                    disabled={!replyDraft.trim()}
-                    onClick={() => void handleSend()}
-                  >
-                    <SendIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                    Send to Guest
-                  </Button>
                 </div>
               </div>
             </>
@@ -701,337 +825,382 @@ export function InboxPage() {
           )}
         </section>
 
-        {/* Right Pane: Live AI Copilot Widget */}
         <aside
-          aria-label="Case copilot and context"
-          className="flex min-h-0 min-w-0 flex-col space-y-4 overflow-x-hidden overflow-y-auto bg-panel/40 p-4 lg:col-span-4"
+          id="inbox-case-context"
+          aria-label="Conversation assistance"
+          className={cn(
+            "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background lg:w-[33%] lg:min-w-64 lg:max-w-112 lg:flex-none",
+            !showContext && "max-lg:hidden"
+          )}
         >
+          <div className="border-b border-border/60 px-2 lg:hidden">
+            <Button type="button" variant="ghost" size="sm" className="h-12" onClick={() => setShowContext(false)}>
+              Back to conversation
+            </Button>
+          </div>
           {activeEntry ? (
-            <>
-              {adminActor && activeEntry.linkedCase && /^\d+$/.test(activeEntry.linkedCase.id) && (
-                <div className="min-w-0 space-y-2.5">
-                  <div className="space-y-1.5 rounded-xl bg-panel p-3 dark:ring-1 dark:ring-white/5">
-                    <label
-                      htmlFor="inbox-operator-select"
-                      className="block text-xs font-medium text-muted-foreground"
-                    >
-                      Acting operator (private chat)
-                    </label>
-                    <NativeSelect
-                      id="inbox-operator-select"
-                      size="sm"
-                      aria-label="Acting operator (private chat)"
-                      value={adminActor.sub}
-                      onChange={(event) => setOperatorSub(event.target.value)}
-                      className="w-full min-w-0 rounded-lg bg-background [&_select]:min-h-9 [&_select]:sm:min-h-8 [&_select]:max-sm:text-base"
-                    >
-                      {operators.map((persona) => (
-                        <NativeSelectOption key={persona.claims.sub} value={persona.claims.sub}>
-                          {persona.label || persona.claims.name || persona.claims.sub}
-                        </NativeSelectOption>
-                      ))}
-                    </NativeSelect>
+            (() => {
+              const showDetails =
+                !adminActor || privateCaseId === null || detailsConversationId === activeEntry.conv.id
+              const agentRun = agentRunsByReservation[activeEntry.conv.reservationResourceId]
+              const liveStep = agentRun?.active
+                ? agentRun.steps.filter((step) => step.status === "running").at(-1)
+                : undefined
+
+              return (
+                <>
+                  <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-4 py-2 lg:h-(--inbox-header-height) lg:py-0">
+                    {adminActor && privateCaseId !== null ? (
+                      <SegmentedFilter
+                        ariaLabel="Conversation assistance view"
+                        value={showDetails ? "details" : "copilot"}
+                        options={[
+                          { value: "copilot", label: "Copilot" },
+                          { value: "details", label: "Details" },
+                        ]}
+                        onChange={(view) => setDetailsConversationId(view === "details" ? activeEntry.conv.id : null)}
+                      />
+                    ) : (
+                      <h2 className="text-sm font-semibold text-title">Conversation details</h2>
+                    )}
                   </div>
-                  <div className="min-w-0">
+
+                  {!showDetails && adminActor && privateCaseId !== null ? (
                     <OperatorChatPanel
-                      key={`${adminActor.sub}:${activeEntry.linkedCase.id}`}
                       actor={adminActor}
-                      caseId={Number(activeEntry.linkedCase.id)}
+                      caseId={privateCaseId}
+                      vendorNames={vendorNames}
                       onPlanUpdated={handlePlanUpdated}
+                      composerContentRef={setCopilotComposer}
                     />
-                  </div>
-                </div>
-              )}
-
-              {/* Linked Server Tickets — surfaced right alongside private copilot */}
-              {activeEntry.linkedCase && linkedServerTickets.length > 0 && (
-                <section
-                  aria-label="Linked case tickets"
-                  className="min-w-0 space-y-2.5 rounded-xl bg-panel p-4 dark:ring-1 dark:ring-white/5"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <h2 className="truncate text-xs font-semibold text-title">
-                      Linked Case Tickets ({activeEntry.linkedCase.id})
-                    </h2>
-                    <span className="shrink-0 font-mono text-[11px] text-faint tabular-nums">
-                      {linkedServerTickets.filter((t) => t.done).length}/
-                      {linkedServerTickets.length} done
-                    </span>
-                  </div>
-                  <ul className="space-y-2">
-                    {linkedServerTickets.map((ticket) => {
-                      const statusLabel = (
-                        ticket.rawStatus ?? (ticket.done ? "done" : "open")
-                      ).replace(/_/g, " ")
-                      const isDone =
-                        ticket.done ||
-                        ticket.rawStatus === "proven" ||
-                        ticket.rawStatus === "closed"
-                      const isBlocked =
-                        ticket.rawStatus === "blocked" || ticket.rawStatus === "escalated"
-                      const typeLabel = ticket.ticketType
-                        ? ticket.ticketType.replace(/_/g, " ")
-                        : null
-                      return (
-                        <li
-                          key={ticket.id}
-                          className="min-w-0 space-y-1.5 rounded-lg bg-background p-2.5 text-xs ring-1 ring-border/50"
+                  ) : (
+                    <div className="min-h-0 flex-1 divide-y divide-border/60 overflow-x-hidden overflow-y-auto">
+                      {/* Contradiction Alert */}
+                      {activeEntry.linkedCase?.contradiction && (
+                        <div
+                          role="note"
+                          aria-label="System contradiction detected"
+                          className="space-y-1.5 bg-warning-muted/45 px-4 py-3.5 text-warning"
                         >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0 flex-1">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="font-mono text-[11px] font-semibold text-title">
-                                  #{ticket.id}
-                                </span>
-                                {typeLabel && (
-                                  <Badge
-                                    variant="outline"
-                                    className="h-4 rounded px-1 font-mono text-[9px] uppercase"
-                                  >
-                                    {typeLabel}
-                                  </Badge>
-                                )}
-                              </div>
-                              <p
-                                className={cn(
-                                  "mt-0.5 break-words text-foreground",
-                                  isDone && "text-faint line-through"
-                                )}
-                              >
-                                {ticket.title}
-                              </p>
-                            </div>
-                            <Badge
-                              variant={isDone ? "success" : isBlocked ? "destructive" : "warning"}
-                              className="shrink-0 rounded-md font-mono text-[10px] capitalize"
-                            >
-                              {statusLabel}
-                            </Badge>
+                          <div className="flex items-center gap-1.5 text-xs font-semibold">
+                            <TriangleAlertIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                            System Contradiction Detected
                           </div>
-                          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10px] text-faint">
-                            <span className="min-w-0 truncate">
-                              {ticket.team}
-                              {ticket.assignee ? ` · ${ticket.assignee}` : ""}
-                            </span>
-                            <span className="shrink-0 font-mono">{ticket.dueLabel}</span>
-                          </div>
-                        </li>
-                      )
-                    })}
-                  </ul>
-                </section>
-              )}
-
-              {/* Recommended Next Move */}
-              <div className="min-w-0 space-y-3 rounded-xl bg-panel p-4 dark:ring-1 dark:ring-white/5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <BotIcon aria-hidden="true" className="size-4 shrink-0 text-title" />
-                    <span className="truncate font-mono text-[11px] font-medium uppercase tracking-wide text-title">
-                      AI Copilot · Next Move
-                    </span>
-                  </div>
-                  <Badge variant="brand" className="shrink-0 rounded-md font-mono text-[10px]">
-                    LIVE
-                  </Badge>
-                </div>
-
-                <p className="text-sm leading-relaxed text-pretty text-foreground sm:text-xs">
-                  {activeCopilotCard?.doNext?.[0] ??
-                    activeEntry.linkedCase?.aiNextMove ??
-                    "No open escalations detected. Answer using live unit profile and verify cleaning/access records before promising changes."}
-                </p>
-
-                {activeCopilotCard && (
-                  <div className="space-y-1.5 rounded-lg bg-background p-2.5 text-xs">
-                    {activeCopilotCard.owed.length > 0 && (
-                      <p className="break-words text-muted-foreground">
-                        <strong className="text-title">Owed:</strong>{" "}
-                        {activeCopilotCard.owed.join("; ")}
-                      </p>
-                    )}
-                    {activeCopilotCard.dont.length > 0 && (
-                      <p className="break-words text-destructive">
-                        <strong>Don&apos;t:</strong> {activeCopilotCard.dont.join("; ")}
-                      </p>
-                    )}
-                  </div>
-                )}
-
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  <Button
-                    type="button"
-                    variant="brand"
-                    size="xs"
-                    disabled={draftLoading}
-                    onClick={() => void handleInsertDraft()}
-                  >
-                    <SparklesIcon aria-hidden="true" className="size-3 shrink-0" />
-                    Use AI Draft
-                  </Button>
-                  {unitDoorLock && (
-                    <Button
-                      type="button"
-                      variant="tactile-soft"
-                      size="xs"
-                      onClick={() => triggerRemoteUnlock(unitDoorLock.resourceId)}
-                    >
-                      <BoltIcon aria-hidden="true" className="size-3 shrink-0" />
-                      Unlock Door
-                    </Button>
-                  )}
-                  {activeEntry.linkedCase && (
-                    <Button
-                      variant="tactile-soft"
-                      size="xs"
-                      nativeButton={false}
-                      render={<Link href={`/cases#${activeEntry.linkedCase.id}`} />}
-                    >
-                      Open Case
-                      <ArrowRightIcon aria-hidden="true" className="size-3 shrink-0" />
-                    </Button>
-                  )}
-                </div>
-              </div>
-
-              {/* Contradiction Alert */}
-              {activeEntry.linkedCase?.contradiction && (
-                <div
-                  role="note"
-                  aria-label="System contradiction detected"
-                  className="min-w-0 space-y-1.5 rounded-xl bg-warning-muted p-4 text-warning"
-                >
-                  <div className="flex items-center gap-1.5 text-xs font-semibold">
-                    <TriangleAlertIcon aria-hidden="true" className="size-4 shrink-0" />
-                    System Contradiction Detected
-                  </div>
-                  <p className="text-xs leading-relaxed text-pretty">
-                    {activeEntry.linkedCase.contradiction}
-                  </p>
-                </div>
-              )}
-
-              {/* Pre-Send Safety Checks */}
-              {activeEntry.linkedCase && activeEntry.linkedCase.safetyChecks.length > 0 && (
-                <div className="min-w-0 space-y-2.5 rounded-xl bg-panel p-4 dark:ring-1 dark:ring-white/5">
-                  <div className="text-xs font-semibold text-title">Pre-Send Safety Checks</div>
-                  <div className="space-y-2">
-                    {activeEntry.linkedCase.safetyChecks.map((rule, idx) => {
-                      const key = `${activeEntry.linkedCase!.id}-${idx}`
-                      const isChecked = Boolean(checkedSafety[key])
-                      return (
-                        <label
-                          key={key}
-                          className="flex cursor-pointer items-start gap-2.5 text-xs leading-relaxed text-muted-foreground"
-                        >
-                          <Checkbox
-                            checked={isChecked}
-                            onCheckedChange={(val) =>
-                              setCheckedSafety((prev) => ({ ...prev, [key]: Boolean(val) }))
-                            }
-                            className="mt-0.5 shrink-0"
-                          />
-                          <span className={cn("min-w-0 break-words", isChecked && "text-faint line-through")}>
-                            {rule}
-                          </span>
-                        </label>
-                      )
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {/* Live Unit & Reservation Facts */}
-              <div className="min-w-0 space-y-2.5 rounded-xl bg-panel p-4 dark:ring-1 dark:ring-white/5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="shrink-0 text-xs font-semibold text-title">Live System Context</span>
-                  <span className="min-w-0 truncate font-mono text-[10px] text-faint">
-                    {activeEntry.unit?.resourceId}
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  <div className="min-w-0 rounded-lg bg-background p-2.5">
-                    <div className="text-[11px] text-faint">Payment</div>
-                    <div className="mt-0.5 truncate font-medium capitalize text-title">
-                      {activeEntry.rsv?.paymentState.replace("_", " ") ?? "—"}
-                    </div>
-                  </div>
-                  <div className="min-w-0 rounded-lg bg-background p-2.5">
-                    <div className="text-[11px] text-faint">Smart Lock</div>
-                    <div className="mt-0.5 truncate font-mono font-medium text-title tabular-nums">
-                      {unitDoorLock ? `${unitDoorLock.batteryLevel ?? "Wired"}%` : "Pinpad"}
-                    </div>
-                  </div>
-                  <div className="min-w-0 rounded-lg bg-background p-2.5">
-                    <div className="text-[11px] text-faint">Stay Total</div>
-                    <div className="mt-0.5 truncate font-mono font-medium text-title tabular-nums">
-                      €{activeEntry.rsv?.totalPrice.toFixed(0) ?? "—"}
-                    </div>
-                  </div>
-                  <div className="min-w-0 rounded-lg bg-background p-2.5">
-                    <div className="text-[11px] text-faint">City</div>
-                    <div className="mt-0.5 truncate font-medium text-title">
-                      {activeEntry.unit?.city ?? "—"}
-                    </div>
-                  </div>
-                </div>
-                {activeEntry.unit?.amenities.some((a) => a.status !== "operational") && (
-                  <div className="break-words rounded-lg bg-destructive-muted px-2.5 py-2 text-xs text-destructive">
-                    Out of order:{" "}
-                    {activeEntry.unit.amenities
-                      .filter((a) => a.status !== "operational")
-                      .map((a) => a.name)
-                      .join(", ")}
-                  </div>
-                )}
-              </div>
-
-              {/* Linked Local Case Checklist Tasks (non-server tasks) */}
-              {activeEntry.linkedCase && localChecklistTasks.length > 0 && (
-                <div className="min-w-0 space-y-2.5 rounded-xl bg-panel p-4 dark:ring-1 dark:ring-white/5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-xs font-semibold text-title">
-                      Linked Tasks ({activeEntry.linkedCase.id})
-                    </span>
-                    <span className="shrink-0 font-mono text-[11px] text-faint tabular-nums">
-                      {localChecklistTasks.filter((t) => t.done).length}/
-                      {localChecklistTasks.length}
-                    </span>
-                  </div>
-                  <div className="space-y-2">
-                    {localChecklistTasks.map((task) => (
-                      <label
-                        key={task.id}
-                        className="flex cursor-pointer items-start gap-2.5 rounded-lg bg-background p-2.5 text-xs"
-                      >
-                        <Checkbox
-                          checked={task.done}
-                          onCheckedChange={() => toggleCaseTask(activeEntry.linkedCase!.id, task.id)}
-                          className="mt-0.5 shrink-0"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div
-                            className={cn(
-                              "break-words text-foreground",
-                              task.done && "text-faint line-through"
-                            )}
-                          >
-                            {task.title}
-                          </div>
-                          <div className="mt-1 flex items-center justify-between gap-2 text-[10px] text-faint">
-                            <span className="truncate">{task.team}</span>
-                            <span className="shrink-0 font-mono">{task.dueLabel}</span>
-                          </div>
+                          <p className="text-xs leading-relaxed text-pretty">
+                            {activeEntry.linkedCase.contradiction}
+                          </p>
                         </div>
-                        {task.done && (
-                          <CheckIcon aria-hidden="true" className="size-3.5 shrink-0 text-success" />
+                      )}
+
+                      {/* Recommended Next Move */}
+                      <section className="space-y-2.5 px-4 py-4">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <BotIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+                            <h2 className="truncate font-mono text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                              Next Move
+                            </h2>
+                          </div>
+                          <Badge variant="brand" className="shrink-0 rounded-md font-mono text-[10px]">
+                            LIVE
+                          </Badge>
+                        </div>
+
+                        <p className="text-sm leading-relaxed text-pretty text-foreground">
+                          {activeCopilotCard?.doNext?.[0] ??
+                            activeEntry.linkedCase?.aiNextMove ??
+                            "No open escalations detected. Answer using live unit profile and verify cleaning/access records before promising changes."}
+                        </p>
+
+                        {activeCopilotCard && (activeCopilotCard.owed.length > 0 || activeCopilotCard.dont.length > 0) && (
+                          <div className="space-y-1 border-l-2 border-border/80 pl-3 text-xs">
+                            {activeCopilotCard.owed.length > 0 && (
+                              <p className="break-words text-muted-foreground">
+                                <strong className="font-medium text-title">Owed:</strong>{" "}
+                                {activeCopilotCard.owed.join("; ")}
+                              </p>
+                            )}
+                            {activeCopilotCard.dont.length > 0 && (
+                              <p className="break-words text-destructive">
+                                <strong className="font-medium">Don&apos;t:</strong>{" "}
+                                {activeCopilotCard.dont.join("; ")}
+                              </p>
+                            )}
+                          </div>
                         )}
-                      </label>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </>
+
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="xs"
+                            disabled={draftLoading}
+                            onClick={() => void handleInsertDraft()}
+                          >
+                            <SparklesIcon aria-hidden="true" className="size-3 shrink-0" />
+                            Use AI Draft
+                          </Button>
+                          {unitDoorLock && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              onClick={() => triggerRemoteUnlock(unitDoorLock.resourceId)}
+                            >
+                              <BoltIcon aria-hidden="true" className="size-3 shrink-0" />
+                              Unlock Door
+                            </Button>
+                          )}
+                          {activeEntry.linkedCase && (
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              nativeButton={false}
+                              render={<Link href={`/cases#${activeEntry.linkedCase.id}`} />}
+                            >
+                              Open Case
+                              <ArrowRightIcon aria-hidden="true" className="size-3 shrink-0" />
+                            </Button>
+                          )}
+                        </div>
+                      </section>
+
+                      {/* Linked Server Tickets */}
+                      {activeEntry.linkedCase && linkedServerTickets.length > 0 && (
+                        <section aria-label="Linked case tickets" className="space-y-2.5 px-4 py-4">
+                          <div className="flex items-center justify-between gap-2">
+                            <h2 className="truncate text-xs font-semibold text-title">
+                              Linked Tickets · Case #{activeEntry.linkedCase.id}
+                            </h2>
+                            <span className="shrink-0 font-mono text-[11px] tabular-nums text-faint">
+                              {linkedServerTickets.filter((t) => t.done).length}/
+                              {linkedServerTickets.length} done
+                            </span>
+                          </div>
+                          <ul className="divide-y divide-border/50">
+                            {linkedServerTickets.map((ticket) => {
+                              const statusLabel = (
+                                ticket.rawStatus ?? (ticket.done ? "done" : "open")
+                              ).replace(/_/g, " ")
+                              const isDone =
+                                ticket.done ||
+                                ticket.rawStatus === "proven" ||
+                                ticket.rawStatus === "closed"
+                              const isBlocked =
+                                ticket.rawStatus === "blocked" || ticket.rawStatus === "escalated"
+                              const typeLabel = ticket.ticketType
+                                ? ticket.ticketType.replace(/_/g, " ")
+                                : null
+                              return (
+                                <li key={ticket.id} className="min-w-0 space-y-1 py-2.5 first:pt-0 last:pb-0 text-xs">
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className="font-mono text-[11px] font-medium text-muted-foreground">
+                                          #{ticket.id}
+                                        </span>
+                                        {typeLabel && (
+                                          <span className="font-mono text-[10px] uppercase tracking-wide text-faint">
+                                            {typeLabel}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <p
+                                        className={cn(
+                                          "mt-0.5 break-words font-medium text-title",
+                                          isDone && "text-faint line-through"
+                                        )}
+                                      >
+                                        {ticket.title}
+                                      </p>
+                                    </div>
+                                    <Badge
+                                      variant={isDone ? "success" : isBlocked ? "destructive" : "warning"}
+                                      className="shrink-0 rounded-md font-mono text-[10px] capitalize"
+                                    >
+                                      {statusLabel}
+                                    </Badge>
+                                  </div>
+                                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] text-faint">
+                                    <span className="min-w-0 truncate">
+                                      {ticket.team}
+                                      {ticket.assignee ? ` · ${ticket.assignee}` : ""}
+                                    </span>
+                                    <span className="shrink-0 font-mono">{ticket.dueLabel}</span>
+                                  </div>
+                                </li>
+                              )
+                            })}
+                          </ul>
+                        </section>
+                      )}
+
+                      {activeEntry.linkedCase && (
+                        <section aria-label="Case activity" className="space-y-2 px-4 py-4">
+                          <h2 className="text-xs font-semibold text-title">Case activity</h2>
+                          {liveStep && (
+                            <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
+                              <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden="true" />
+                              {liveStep.label}
+                            </p>
+                          )}
+                          <div role="log" aria-label="Case activity" className="max-h-64 overflow-y-auto">
+                            {activeEntry.linkedCase?.timeline.length ? (
+                              <ol className="divide-y divide-border/60">
+                                {activeEntry.linkedCase.timeline.slice().reverse().map((item) => {
+                                  const { title, detail } = formatCaseActivity(item.text)
+                                  return (
+                                    <li key={item.id} className="space-y-1 py-2.5 text-xs">
+                                      <div className="flex items-start justify-between gap-2">
+                                        <p className="font-medium capitalize text-title">{title}</p>
+                                        <time dateTime={item.at} className="shrink-0 font-mono text-[11px] text-faint">
+                                          {formatMsgTime(item.at)}
+                                        </time>
+                                      </div>
+                                      <p className="break-words text-muted-foreground">{detail}</p>
+                                    </li>
+                                  )
+                                })}
+                              </ol>
+                            ) : (
+                              <p className="py-2 text-sm text-muted-foreground">No case activity yet.</p>
+                            )}
+                          </div>
+                        </section>
+                      )}
+
+                      {/* Pre-Send Safety Checks */}
+                      {activeEntry.linkedCase && activeEntry.linkedCase.safetyChecks.length > 0 && (
+                        <section className="space-y-2.5 px-4 py-4">
+                          <h2 className="text-xs font-semibold text-title">Pre-Send Safety Checks</h2>
+                          <div className="space-y-2">
+                            {activeEntry.linkedCase.safetyChecks.map((rule, idx) => {
+                              const key = `${activeEntry.linkedCase!.id}-${idx}`
+                              const isChecked = Boolean(checkedSafety[key])
+                              return (
+                                <label
+                                  key={key}
+                                  className="flex cursor-pointer items-start gap-2.5 text-xs leading-relaxed text-muted-foreground"
+                                >
+                                  <Checkbox
+                                    checked={isChecked}
+                                    onCheckedChange={(val) =>
+                                      setCheckedSafety((prev) => ({ ...prev, [key]: Boolean(val) }))
+                                    }
+                                    className="mt-0.5 shrink-0"
+                                  />
+                                  <span
+                                    className={cn(
+                                      "min-w-0 break-words",
+                                      isChecked && "text-faint line-through"
+                                    )}
+                                  >
+                                    {rule}
+                                  </span>
+                                </label>
+                              )
+                            })}
+                          </div>
+                        </section>
+                      )}
+
+                      {/* Live Unit & Reservation Facts */}
+                      <section className="space-y-2.5 px-4 py-4">
+                        <div className="flex items-center justify-between gap-2">
+                          <h2 className="shrink-0 text-xs font-semibold text-title">Stay &amp; Unit</h2>
+                          <span className="min-w-0 truncate font-mono text-[10px] text-faint">
+                            {activeEntry.unit?.resourceId}
+                          </span>
+                        </div>
+                        <dl className="grid grid-cols-2 gap-x-4 gap-y-2.5 text-xs">
+                          <div className="min-w-0">
+                            <dt className="text-[11px] text-faint">Payment</dt>
+                            <dd className="mt-0.5 truncate font-medium capitalize text-title">
+                              {activeEntry.rsv?.paymentState.replace("_", " ") ?? "—"}
+                            </dd>
+                          </div>
+                          <div className="min-w-0">
+                            <dt className="text-[11px] text-faint">Smart Lock</dt>
+                            <dd className="mt-0.5 truncate font-mono font-medium text-title tabular-nums">
+                              {unitDoorLock ? `${unitDoorLock.batteryLevel ?? "Wired"}%` : "Pinpad"}
+                            </dd>
+                          </div>
+                          <div className="min-w-0">
+                            <dt className="text-[11px] text-faint">Stay Total</dt>
+                            <dd className="mt-0.5 truncate font-mono font-medium text-title tabular-nums">
+                              €{activeEntry.rsv?.totalPrice.toFixed(0) ?? "—"}
+                            </dd>
+                          </div>
+                          <div className="min-w-0">
+                            <dt className="text-[11px] text-faint">City</dt>
+                            <dd className="mt-0.5 truncate font-medium text-title">
+                              {activeEntry.unit?.city ?? "—"}
+                            </dd>
+                          </div>
+                        </dl>
+                        {activeEntry.unit?.amenities.some((a) => a.status !== "operational") && (
+                          <div className="break-words rounded-lg bg-destructive-muted/60 px-2.5 py-2 text-xs text-destructive">
+                            Out of order:{" "}
+                            {activeEntry.unit.amenities
+                              .filter((a) => a.status !== "operational")
+                              .map((a) => a.name)
+                              .join(", ")}
+                          </div>
+                        )}
+                      </section>
+
+                      {/* Linked Local Case Checklist Tasks */}
+                      {activeEntry.linkedCase && localChecklistTasks.length > 0 && (
+                        <section className="space-y-2.5 px-4 py-4">
+                          <div className="flex items-center justify-between gap-2">
+                            <h2 className="truncate text-xs font-semibold text-title">
+                              Checklist Tasks
+                            </h2>
+                            <span className="shrink-0 font-mono text-[11px] tabular-nums text-faint">
+                              {localChecklistTasks.filter((t) => t.done).length}/
+                              {localChecklistTasks.length}
+                            </span>
+                          </div>
+                          <div className="space-y-2">
+                            {localChecklistTasks.map((task) => (
+                              <label
+                                key={task.id}
+                                className="flex cursor-pointer items-start gap-2.5 text-xs"
+                              >
+                                <Checkbox
+                                  checked={task.done}
+                                  onCheckedChange={() =>
+                                    toggleCaseTask(activeEntry.linkedCase!.id, task.id)
+                                  }
+                                  className="mt-0.5 shrink-0"
+                                />
+                                <div className="min-w-0 flex-1">
+                                  <div
+                                    className={cn(
+                                      "break-words text-foreground",
+                                      task.done && "text-faint line-through"
+                                    )}
+                                  >
+                                    {task.title}
+                                  </div>
+                                  <div className="mt-0.5 flex items-center justify-between gap-2 text-[10px] text-faint">
+                                    <span className="truncate">{task.team}</span>
+                                    <span className="shrink-0 font-mono">{task.dueLabel}</span>
+                                  </div>
+                                </div>
+                                {task.done && (
+                                  <CheckIcon aria-hidden="true" className="size-3.5 shrink-0 text-success" />
+                                )}
+                              </label>
+                            ))}
+                          </div>
+                        </section>
+                      )}
+                    </div>
+                  )}
+                </>
+              )
+            })()
           ) : null}
         </aside>
       </div>

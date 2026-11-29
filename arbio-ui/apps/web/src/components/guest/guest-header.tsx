@@ -20,6 +20,7 @@ import {
 import {
   BadgeCheckIcon,
   BellIcon,
+  CheckIcon,
   CircleAlertIcon,
   InfoIcon,
 } from "@workspace/ui/components/icons"
@@ -35,14 +36,21 @@ import {
   formatBadgeCount,
   formatNumber,
   getInitials,
-  GUEST_AVATAR_URL,
   type GuestNotification,
 } from "./guest-helpers"
 
+export interface GuestSwitchOption {
+  reservationId: string
+  guestName: string
+  unitName: string
+}
+
 interface GuestHeaderProps {
   activeTab: "trips" | "messages"
-  onTabChange: (tab: "trips" | "messages") => void
+  tabLinks: Record<"trips" | "messages", string>
   guestReservation: Reservation
+  guestOptions?: GuestSwitchOption[]
+  onSwitchGuest?: (reservationId: string) => void
   avatarUrl?: string
   unreadMessagesCount: number
   notifications: GuestNotification[]
@@ -54,9 +62,11 @@ interface GuestHeaderProps {
 
 export function GuestHeader({
   activeTab,
-  onTabChange,
+  tabLinks,
   guestReservation,
-  avatarUrl = GUEST_AVATAR_URL,
+  guestOptions,
+  onSwitchGuest,
+  avatarUrl,
   unreadMessagesCount,
   notifications,
   readNotificationIds,
@@ -179,29 +189,33 @@ export function GuestHeader({
   return (
     <header className="shrink-0 border-b border-border/70 bg-background pt-[env(safe-area-inset-top,0px)]">
       <div className="flex h-14 items-center gap-2 px-4 sm:gap-3 md:px-6">
-        {/* Left: Sidebar toggle (+ Arbio wordmark only when sidebar is collapsed) */}
-        <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5">
+        {/* Left: Sidebar toggle + Arbio / Guest */}
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           <SidebarTrigger className="-ml-1.5 shrink-0" />
           {showWordmark && (
             <Link
-              href="/guest"
-              aria-label="Homepage"
-              onClick={() => onTabChange("trips")}
+              href={tabLinks.trips}
+              aria-label="Arbio Guest Home"
               className="inline-flex shrink-0 items-center rounded-md py-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
             >
               <ArbioWordmark className="h-[18px] w-auto text-title" />
             </Link>
           )}
+          {showWordmark && (
+            <span className="text-border" aria-hidden="true">
+              /
+            </span>
+          )}
+          <span className="truncate text-sm font-medium text-title">Guest</span>
         </div>
 
         {/* Center: Clean text-only navigation links (true page center) */}
         <nav
           aria-label="Guest navigation"
-          className="flex items-center gap-1 text-sm max-md:hidden"
+          className="flex items-center gap-1 text-sm max-lg:hidden"
         >
           <Link
-            href="/guest"
-            onClick={() => onTabChange("trips")}
+            href={tabLinks.trips}
             aria-current={activeTab === "trips" ? "page" : undefined}
             className={cn(
               "rounded-full px-4 py-1.5 font-medium transition-colors duration-100 ease-out outline-none focus-visible:ring-2 focus-visible:ring-ring/30 active:scale-[0.98]",
@@ -213,8 +227,7 @@ export function GuestHeader({
             Trips
           </Link>
           <Link
-            href="/guest/messages"
-            onClick={() => onTabChange("messages")}
+            href={tabLinks.messages}
             aria-current={activeTab === "messages" ? "page" : undefined}
             className={cn(
               "inline-flex items-center gap-2 rounded-full px-4 py-1.5 font-medium transition-colors duration-100 ease-out outline-none focus-visible:ring-2 focus-visible:ring-ring/30 active:scale-[0.98]",
@@ -368,8 +381,40 @@ export function GuestHeader({
                 </DropdownMenuLabel>
               </DropdownMenuGroup>
               <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={() => onTabChange("trips")}>My trips</DropdownMenuItem>
-              <DropdownMenuItem onClick={() => onTabChange("messages")}>Messages</DropdownMenuItem>
+              <DropdownMenuItem render={<Link href={tabLinks.trips} />}>My trips</DropdownMenuItem>
+              <DropdownMenuItem render={<Link href={tabLinks.messages} />}>Messages</DropdownMenuItem>
+              {guestOptions && guestOptions.length > 1 && onSwitchGuest && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuGroup>
+                    <DropdownMenuLabel className="text-[11px] font-medium text-muted-foreground">
+                      Switch guest
+                    </DropdownMenuLabel>
+                    {guestOptions.map((option) => {
+                      const isCurrent = option.reservationId === guestReservation.resourceId
+                      return (
+                        <DropdownMenuItem
+                          key={option.reservationId}
+                          onClick={() => onSwitchGuest(option.reservationId)}
+                          className="flex items-center justify-between gap-2"
+                        >
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-xs font-medium text-title">
+                              {option.guestName}
+                            </span>
+                            <span className="block truncate text-[11px] text-muted-foreground">
+                              {option.unitName}
+                            </span>
+                          </span>
+                          {isCurrent && (
+                            <CheckIcon className="size-3.5 shrink-0 text-title" aria-hidden="true" />
+                          )}
+                        </DropdownMenuItem>
+                      )
+                    })}
+                  </DropdownMenuGroup>
+                </>
+              )}
               <DropdownMenuSeparator />
               <DropdownMenuItem render={<Link href="/inbox" />}>
                 Open Operations Inbox
@@ -380,44 +425,6 @@ export function GuestHeader({
           <ThemeToggle className="-mr-2" />
         </div>
       </div>
-
-      {/* Mobile navigation strip (below md:) */}
-      <nav
-        aria-label="Guest mobile navigation"
-        className="flex items-center gap-1.5 border-t border-border/60 px-4 py-2 text-base sm:text-sm md:hidden"
-      >
-        <Link
-          href="/guest"
-          onClick={() => onTabChange("trips")}
-          aria-current={activeTab === "trips" ? "page" : undefined}
-          className={cn(
-            "flex min-h-10 flex-1 items-center justify-center rounded-full px-3 py-1.5 text-center font-medium transition-[transform,background-color] duration-100 ease-out active:scale-[0.98]",
-            activeTab === "trips"
-              ? "bg-panel text-title"
-              : "text-muted-foreground hover:text-title"
-          )}
-        >
-          Trips
-        </Link>
-        <Link
-          href="/guest/messages"
-          onClick={() => onTabChange("messages")}
-          aria-current={activeTab === "messages" ? "page" : undefined}
-          className={cn(
-            "inline-flex min-h-10 flex-1 items-center justify-center gap-2 rounded-full px-3 py-1.5 text-center font-medium transition-[transform,background-color] duration-100 ease-out active:scale-[0.98]",
-            activeTab === "messages"
-              ? "bg-panel text-title"
-              : "text-muted-foreground hover:text-title"
-          )}
-        >
-          Messages
-          {unreadMsgBadge && (
-            <div className="flex h-5 min-w-5 items-center justify-center rounded-full bg-brand px-1.5 font-mono text-[0.6875rem] text-brand-foreground tabular-nums">
-              {unreadMsgBadge}
-            </div>
-          )}
-        </Link>
-      </nav>
     </header>
   )
 }

@@ -181,7 +181,7 @@ async def _repair_proof_checks(tx: Tx, case_id: int | None, brief: Brief) -> lis
                 "passed": bool(
                     job
                     and job["case_id"] == case_id
-                    and job["status"] in ("accepted", "blocked")
+                    and job["status"] in ("offered", "accepted", "blocked")
                     and vendor
                     and vendor["name"] == point.params.get("who")
                     and repair_authorized(job)

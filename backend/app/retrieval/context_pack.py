@@ -47,6 +47,7 @@ async def case_state(tx: Tx, case: Row | None, fault: Row | None = None) -> dict
                 "summary": n["summary"],
                 "situation_type": n["situation_type"],
                 "hypothesis": n["hypothesis"],
+                "assignment_identity": (n["assignment_identity"] or {}).get("work_type"),
                 "status": n["status"],
                 "step": n["step"],
                 "waiting_on": n["waiting_on"],

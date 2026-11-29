@@ -23,8 +23,10 @@ from app.api.ui.schema import CallSession, GuestMessageResponse
 from app.api.uploads import store_upload
 from app.db import models as db
 from app.events.envelope import Attachment
+from app.events.stream import Item
 from app.ingest.redact import HANDLE_RE
 from app.routing.split import flags_of
+from app.tickets.decisions import repair_authorized
 from app.voice import store
 from app.voice.calls import Calls
 from app.voice.live_bridge import LIVE_FINISH_TIMEOUT, LiveTranscriber
@@ -103,6 +105,12 @@ NO_ANSWER = {
     "fr": "Je n’ai pas encore pu le confirmer. Vous pouvez consulter le chat pour la suite.",
     "es": "Aún no he podido confirmarlo. Puede consultar el chat para ver si hay novedades.",
 }
+WORK_ACCEPTED = {
+    "en": "A technician has accepted the job. Thank you for your patience.",
+    "de": "Ein Techniker hat den Auftrag angenommen. Danke für Ihre Geduld.",
+    "fr": "Un technicien a accepté l’intervention. Merci pour votre patience.",
+    "es": "Un técnico ha aceptado el trabajo. Gracias por su paciencia.",
+}
 
 
 def localized[T](phrases: dict[str, T], language: str) -> T:
@@ -166,6 +174,8 @@ class Connection:
             return
         await self.socket.accept()
         greeting_task = None
+        work_updates = None
+        work_update_task = None
         try:
             if role == "guest":
                 session = await calls.update(sid, allowed={"connecting"}, status="active_ai")
@@ -181,6 +191,15 @@ class Connection:
                     await self.socket.close(code=4403)
                     return
             calls.room_sessions[sid] = session
+            if (
+                role == "guest"
+                and session.status in ("active_ai", "handoff_ringing")
+                and session.case_id
+            ):
+                work_updates = self.services.bus.subscribe()
+                work_update_task = asyncio.create_task(
+                    self.report_work_acceptance(work_updates, int(session.case_id))
+                )
             await self.socket.send_json(
                 {
                     "type": "session_ready",
@@ -222,6 +241,10 @@ class Connection:
                 pending.append(capture)
             if self.handoff_task is not None:
                 pending.append(self.handoff_task)
+            if work_updates is not None:
+                self.services.bus.unsubscribe(work_updates)
+            if work_update_task is not None:
+                pending.append(work_update_task)
             for task in pending:
                 task.cancel()
             await asyncio.gather(*pending, return_exceptions=True)
@@ -233,6 +256,34 @@ class Connection:
                 if not peers:
                     calls.peers.pop(sid, None)
                     calls.room_sessions.pop(sid, None)
+
+    async def report_work_acceptance(self, updates: asyncio.Queue[Item], case_id: int) -> None:
+        while True:
+            update = await updates.get()
+            if update.type != "ticket.vendor_accepted" or case_id not in update.body["case_ids"]:
+                continue
+            async with self.turn_lock:
+                session = await self.calls.get(self.sid)
+                if session.status not in ("active_ai", "handoff_ringing") or self.urgent_turn:
+                    continue
+                async with self.services.db.tx() as tx:
+                    ticket = await tx.get(db.tickets, update.body["id"])
+                    case = await tx.get(db.cases, case_id)
+                if (
+                    ticket
+                    and case
+                    and not {"danger", "health"}.intersection(case["flags"] or [])
+                    and ticket["type"] == "job"
+                    and ticket["owner_type"] == "vendor"
+                    and ticket["status"] == "accepted"
+                    and ticket["trade"] != "cleaning"
+                    and repair_authorized(ticket)
+                ):
+                    await self.say(
+                        localized(WORK_ACCEPTED, session.language),
+                        fallback_language=session.language,
+                        during_handoff=True,
+                    )
 
     async def receive(self) -> None:
         while True:
@@ -418,11 +469,14 @@ class Connection:
         fallback_language: str | None = None,
         emergency: bool = False,
         progress: bool = False,
+        during_handoff: bool = False,
     ) -> None:
         safe = speakable(self.services, text)
         revision = self.playback_revision
         async with self.output_lock:
-            if revision != self.playback_revision or not await self.can_speak(emergency):
+            if revision != self.playback_revision or not await self.can_speak(
+                emergency, during_handoff=during_handoff
+            ):
                 return
             if progress:
                 await self.calls.broadcast(
@@ -435,7 +489,13 @@ class Connection:
             if revision != self.playback_revision:
                 return
             self.output_task = asyncio.create_task(
-                self.speak_audio(safe, fallback_language, progress=progress, emergency=emergency)
+                self.speak_audio(
+                    safe,
+                    fallback_language,
+                    progress=progress,
+                    emergency=emergency,
+                    during_handoff=during_handoff,
+                )
             )
             try:
                 await self.output_task
@@ -445,9 +505,13 @@ class Connection:
             finally:
                 self.output_task = None
 
-    async def can_speak(self, emergency: bool) -> bool:
+    async def can_speak(self, emergency: bool, *, during_handoff: bool = False) -> bool:
         status = (await self.calls.get(self.sid)).status
-        return status == "active_ai" or (emergency and status not in store.TERMINAL)
+        return (
+            status == "active_ai"
+            or (emergency and status not in store.TERMINAL)
+            or (during_handoff and status == "handoff_ringing")
+        )
 
     async def interrupt(self) -> None:
         self.playback_revision += 1
@@ -457,13 +521,19 @@ class Connection:
         await self.calls.broadcast(self.sid, {"type": "interrupt"}, role="guest")
 
     async def speak_audio(
-        self, text: str, fallback_language: str | None, *, progress: bool, emergency: bool
+        self,
+        text: str,
+        fallback_language: str | None,
+        *,
+        progress: bool,
+        emergency: bool,
+        during_handoff: bool,
     ) -> None:
         if not emergency:
             await self.speech_finished.wait()
         cached = self.calls.prompt_audio.get(text) if progress else None
         if cached:
-            if await self.can_speak(emergency):
+            if await self.can_speak(emergency, during_handoff=during_handoff):
                 await self.play_pcm(cached)
             return
         played = False
@@ -472,11 +542,18 @@ class Connection:
                 if not played:
                     if not emergency:
                         await self.speech_finished.wait()
-                    if not await self.can_speak(emergency):
+                    if not await self.can_speak(emergency, during_handoff=during_handoff):
                         return
+                room = self.calls.room_sessions.get(self.sid)
+                if during_handoff and room and room.status == "active_human":
+                    return
                 await self.play_pcm(pcm)
                 played = True
-        if played or not fallback_language or not await self.can_speak(emergency):
+        if (
+            played
+            or not fallback_language
+            or not await self.can_speak(emergency, during_handoff=during_handoff)
+        ):
             return
         if not self.gemini_speech:
             self.playback_until = asyncio.get_running_loop().time() + min(

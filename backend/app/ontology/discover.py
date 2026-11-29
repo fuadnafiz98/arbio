@@ -428,20 +428,14 @@ async def run_discover(
             llm_b = out.data
             pred_by_slug = {p.slug: p for p in baseline.predicates}
             for p in llm_b.predicates:
-                if p.status == "certified":
-                    p.status = "draft"
                 pred_by_slug.setdefault(p.slug, p)
             sys_by_key = {(s.scope_type, s.scope_id, s.system_kind): s for s in baseline.systems}
             for s in llm_b.systems:
-                if s.status == "certified":
-                    s.status = "draft"
                 sys_by_key.setdefault((s.scope_type, s.scope_id, s.system_kind), s)
             edge_by_key = {
                 (e.from_key, e.relation, e.to_key, e.scope_id): e for e in baseline.edges
             }
             for e in llm_b.edges:
-                if e.status == "certified":
-                    e.status = "draft"
                 edge_by_key.setdefault((e.from_key, e.relation, e.to_key, e.scope_id), e)
             bundle = DiscoveryBundle(
                 predicates=list(pred_by_slug.values()),
@@ -451,7 +445,7 @@ async def run_discover(
 
     stored = {"predicates": 0, "systems": 0, "edges": 0, "disputed": 0}
     for p in bundle.predicates:
-        if p.status == "certified":
+        if p.status != "disputed":
             p.status = "draft"
         row = await ontology_store.upsert_predicate(
             tx, p, services=services, preserve_certified=True
@@ -460,14 +454,14 @@ async def run_discover(
         if row["status"] == "disputed":
             stored["disputed"] += 1
     for s in bundle.systems:
-        if s.status == "certified":
+        if s.status != "disputed":
             s.status = "draft"
         row = await ontology_store.upsert_system(tx, s, services=services, preserve_certified=True)
         stored["systems"] += 1
         if row["status"] == "disputed":
             stored["disputed"] += 1
     for e in bundle.edges:
-        if e.status == "certified":
+        if e.status != "disputed":
             e.status = "draft"
         row = await ontology_store.upsert_edge(tx, e, services=services, preserve_certified=True)
         stored["edges"] += 1

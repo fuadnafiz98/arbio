@@ -166,6 +166,7 @@ async def test_guest_repair_through_consent_and_vendor_proof(
     [approved_job] = [j for j in snapshot["jobs"] if j["caseId"] == case_id]
     assert approved_job["ticketId"] == job["ticketId"]
     assert approved_job["rawStatus"] == "accepted"
+    assert approved_job["approvedQuoteDecisionId"] == int(approval["id"])
     async with services.db.tx() as tx:
         [notice] = await tx.all(
             tx.select(reply_drafts, reply_drafts.c.idem_key.like("repair-authorized:%"))

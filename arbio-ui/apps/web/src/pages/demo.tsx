@@ -5,6 +5,7 @@ import {
   type DemoStageMode,
   type DeviceViewOption,
 } from "@/components/device-stage"
+import { PRIMARY_GUEST_RESERVATION_ID } from "@/components/guest/guest-helpers"
 import { useSearchParams } from "@/lib/router"
 
 const PEAK_SEASON_SAFARI_TABS: SafariTabItem[] = [
@@ -80,7 +81,7 @@ const DEMO_MODE_CONFIG: Record<DemoStageMode, DemoModeConfig> = {
     title: "Arbio six-milestone operations",
     subtitle: "Guest report · Private copilot, calendar & operating lessons · Field worker",
     leftLabel: "Guest",
-    leftSrc: "/guest/messages",
+    leftSrc: `/guest/messages?rsv=${PRIMARY_GUEST_RESERVATION_ID}`,
     centerLabel: "Operations",
     centerSrc: "/inbox",
     safariTabs: SIX_MILESTONES_SAFARI_TABS,
@@ -130,7 +131,15 @@ export function DemoStagePage() {
   const leftSrc = safeInternalPath(searchParams.get("left"), config.leftSrc)
 
   const centerLabel = safeText(searchParams.get("centerLabel"), config.centerLabel)
-  const centerSrc = safeInternalPath(searchParams.get("center"), config.centerSrc)
+  const demoGuest = new URL(leftSrc, "https://demo.invalid")
+  const stayId = mode === "six-milestones" && /^\/guest(?:\/|$)/.test(demoGuest.pathname)
+    ? demoGuest.searchParams.get("rsv") || PRIMARY_GUEST_RESERVATION_ID
+    : null
+  const inboxSrc = stayId ? `/inbox?rsv=${encodeURIComponent(stayId)}` : "/inbox"
+  const centerSrc = safeInternalPath(searchParams.get("center"), stayId ? inboxSrc : config.centerSrc)
+  const safariTabs = stayId
+    ? config.safariTabs?.map((tab) => tab.id === "inbox" ? { ...tab, url: inboxSrc } : tab)
+    : config.safariTabs
 
   const rightLabel = safeText(searchParams.get("rightLabel"), config.rightLabel)
   const rightSrc = safeInternalPath(searchParams.get("right"), config.rightSrc)
@@ -145,7 +154,7 @@ export function DemoStagePage() {
       leftViews={config.leftViews}
       centerLabel={centerLabel}
       centerSrc={centerSrc}
-      safariTabs={config.safariTabs}
+      safariTabs={safariTabs}
       rightLabel={rightLabel}
       rightSrc={rightSrc}
       rightViews={config.rightViews}

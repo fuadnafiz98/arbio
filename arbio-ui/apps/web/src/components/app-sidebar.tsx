@@ -72,6 +72,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   const { pathname } = useLocation()
   const onDocs = pathname.startsWith("/docs")
   const {
+    bootstrapLoaded,
     conversations,
     cases,
     jobs,
@@ -173,7 +174,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
                 view.href === "/admin"
                   ? pathname === "/admin" || pathname === "/admin/"
                   : pathname.startsWith(view.href)
-              const count = view.badgeKey ? counts[view.badgeKey] : 0
+              const count = bootstrapLoaded && view.badgeKey ? counts[view.badgeKey] : 0
               return (
                 <SidebarMenuItem key={view.id}>
                   <SidebarMenuButton isActive={active} render={<Link href={view.href} />}>
@@ -203,9 +204,15 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
             {vendorViews.map((view) => {
               const Icon = VIEW_ICONS[view.id]
               const active =
-                pathname === view.href ||
-                (view.href.endsWith("/pager") && pathname.startsWith(view.href))
-              const count = view.badgeKey ? counts[view.badgeKey] : 0
+                view.id === "vendor-technician"
+                  ? pathname.startsWith("/technician") ||
+                    pathname.startsWith("/technicial") ||
+                    pathname.startsWith("/vendor/technician")
+                  : view.id === "vendor-cleaner"
+                    ? pathname.startsWith("/cleaner") ||
+                      pathname.startsWith("/vendor/cleaner")
+                    : pathname === view.href
+              const count = bootstrapLoaded && view.badgeKey ? counts[view.badgeKey] : 0
               return (
                 <SidebarMenuItem key={view.id}>
                   <SidebarMenuButton isActive={active} render={<Link href={view.href} />}>
@@ -238,7 +245,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
                 view.id === "teams-dashboard"
                   ? pathname === "/teams" || pathname.startsWith("/teams/dashboard")
                   : pathname.startsWith(view.href)
-              const count = view.badgeKey ? counts[view.badgeKey] : 0
+              const count = bootstrapLoaded && view.badgeKey ? counts[view.badgeKey] : 0
               const isHighSignal = view.badgeKey === "urgent" || view.badgeKey === "alerts"
               return (
                 <SidebarMenuItem key={view.id}>
@@ -269,7 +276,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
             {userViews.map((view) => {
               const Icon = VIEW_ICONS[view.id]
               const active = pathname.startsWith(view.href)
-              const count = view.badgeKey ? counts[view.badgeKey] : 0
+              const count = bootstrapLoaded && view.badgeKey ? counts[view.badgeKey] : 0
               return (
                 <SidebarMenuItem key={view.id}>
                   <SidebarMenuButton isActive={active} render={<Link href={view.href} />}>

@@ -131,7 +131,6 @@ const READINESS_ORDER: Record<ReadinessLevel, number> = {
 
 type UnitWithOptionalBuildingRefs = ArbioUnit & {
   parentPmsId?: string | null
-  buildingId?: string | null
   building_id?: string | null
 }
 
@@ -526,6 +525,15 @@ function compareSlotsBase(a: PlannerWorkSlot, b: PlannerWorkSlot): number {
 function sortSlotsInDependencyOrder(slots: PlannerWorkSlot[]): PlannerWorkSlot[] {
   if (slots.length <= 1) return [...slots]
 
+  const hasPlan = slots.some((slot) => slot.sourcePlanItem)
+  const priority = (slot: PlannerWorkSlot) => {
+    if (slot.stage === "blocked") return 3
+    if (slot.stage === "completed") return 2
+    return slot.isArrivalCritical ? 0 : 1
+  }
+  const compareSlots = (a: PlannerWorkSlot, b: PlannerWorkSlot) =>
+    (hasPlan ? priority(a) - priority(b) : 0) || compareSlotsBase(a, b)
+
   const byTicketId = new Map<number, PlannerWorkSlot>()
   for (const slot of slots) {
     if (slot.ticketId != null) {
@@ -562,7 +570,7 @@ function sortSlotsInDependencyOrder(slots: PlannerWorkSlot[]): PlannerWorkSlot[]
       ready.push(slot)
     }
   }
-  ready.sort(compareSlotsBase)
+  ready.sort(compareSlots)
 
   const ordered: PlannerWorkSlot[] = []
   const visited = new Set<string>()
@@ -584,14 +592,14 @@ function sortSlotsInDependencyOrder(slots: PlannerWorkSlot[]): PlannerWorkSlot[]
         }
       }
     }
-    ready.sort(compareSlotsBase)
+    ready.sort(compareSlots)
   }
 
   // Defensive fallback if any cyclic dependency exists on server data.
   if (ordered.length < slots.length) {
     const remaining = slots
       .filter((s) => !visited.has(s.id))
-      .sort(compareSlotsBase)
+      .sort(compareSlots)
     ordered.push(...remaining)
   }
 
@@ -760,6 +768,7 @@ export function buildDayPlannerModel(input: DayPlannerModelInput): DayPlannerMod
   const personas = Array.isArray(input?.personas) ? input.personas : []
   const serverTickets = Array.isArray(input?.serverTickets) ? input.serverTickets : []
   const planItems = Array.isArray(input?.plan?.items) ? input.plan.items : []
+  const hasAuthoritativePlan = planItems.length > 0 || (input?.plan?.runs?.length ?? 0) > 0
 
   const targetDate =
     (input?.targetDate && input.targetDate.trim().slice(0, 10)) ||
@@ -1043,7 +1052,6 @@ export function buildDayPlannerModel(input: DayPlannerModelInput): DayPlannerMod
       })
     }
 
-    const hasAuthoritativePlan = input?.plan != null
     const unitJobs = jobsByUnit.get(unit.resourceId) ?? []
     if (!hasAuthoritativePlan) {
       for (const job of unitJobs) {
@@ -1399,9 +1407,9 @@ export function buildDayPlannerModel(input: DayPlannerModelInput): DayPlannerMod
         .map((item) => readNonEmptyString(item.building_id))
         .find((value): value is string => value !== null) ?? null
     const unitBuildingId =
-      readNonEmptyString(unitWithRefs.parentPmsId) ??
       readNonEmptyString(unitWithRefs.buildingId) ??
-      readNonEmptyString(unitWithRefs.building_id)
+      readNonEmptyString(unitWithRefs.building_id) ??
+      readNonEmptyString(unitWithRefs.parentPmsId)
     const buildingId = planBuildingId ?? unitBuildingId ?? null
 
     const planCity =

@@ -251,11 +251,11 @@ async def _keep_answered_promises(tx: Tx, brief: Brief, case: Row, now: datetime
 async def send_brief(
     ctx: ToolCtx, tx: Tx, brief: Brief, *, idem_key: str, yield_to_guest: bool = False
 ) -> dict[str, Any]:
-    from app.operating_lessons.guest_reply import ground_lock_update
+    from app.operating_lessons.guest_reply import ground_assignment_update
     from app.replies.pipeline import run_pipeline
 
     case = await _case_for(ctx, tx, brief.reservation_id)
-    brief = await ground_lock_update(tx, case, await _fill(tx, brief, case))
+    brief = await ground_assignment_update(tx, case, await _fill(tx, brief, case))
     if brief.audience == "guest":
         brief = await _guard_brief(ctx, tx, brief, case)
         brief = _align_next_update(brief, ctx.now())

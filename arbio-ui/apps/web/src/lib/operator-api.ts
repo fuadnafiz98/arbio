@@ -113,6 +113,7 @@ export interface AssignmentCorrectionRecord {
 }
 
 export interface AssignmentCorrectionView {
+  can_teach_property?: boolean
   ticket_id: number
   property_id: string
   work_type: string

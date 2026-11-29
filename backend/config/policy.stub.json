@@ -349,6 +349,20 @@
             "in": {"work_type": ["interior_lock", "exterior_lock", "unknown_lock"]}
           },
           "decision": "allow"
+        },
+        {
+          "when": {
+            "eq": {"local_property_team": true, "work_family": "coordination"},
+            "present": ["property_id"]
+          },
+          "decision": "allow"
+        },
+        {
+          "when": {
+            "eq": {"team": "guest_comm_de_at", "work_family": "coordination"},
+            "present": ["property_id"]
+          },
+          "decision": "allow"
         }
       ]
     },

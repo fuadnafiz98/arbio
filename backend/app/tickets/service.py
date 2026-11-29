@@ -307,6 +307,17 @@ async def notify_sessions(
         dedupe=f"ticket:{ticket['id']}:{what}:{now.isoformat()}:{by}",
     )
     await enqueue(tx, services, ev)
+    if what == "accepted" and case_ids and (extra or {}).get("vendor_id"):
+        tx.after_commit(
+            lambda: services.bus.publish(
+                "ticket.vendor_accepted",
+                ticket["id"],
+                "Vendor accepted work",
+                now,
+                Audience(admin=False),
+                case_ids=case_ids,
+            )
+        )
     plan_settings = (ticket["brief"] or {}).get("planning") or {}
     if (
         ticket["unit_id"]

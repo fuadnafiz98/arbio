@@ -784,7 +784,7 @@ async def _tell_guest_repair_approved(ctx: ToolCtx, tx: Tx, event: Row, job: Row
         job["case_id"] != ctx.case_id
         or not ctx.reservation_id
         or job["reservation_id"] != ctx.reservation_id
-        or job["status"] not in ("accepted", "blocked")
+        or job["status"] not in ("offered", "accepted", "blocked")
         or quote.get("update_id") != (event["refs"] or {}).get("quote_update_id")
         or not repair_authorized(job)
     ):

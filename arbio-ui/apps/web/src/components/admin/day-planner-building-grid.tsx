@@ -1,20 +1,19 @@
+import * as React from "react"
+import { isAssignmentReview } from "@/lib/assignment-review"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import {
   ArrowRightIcon,
-  CameraIcon,
   CheckIcon,
+  ChevronDownIcon,
   CircleCheckIcon,
-  ClipboardIcon,
   ClockIcon,
-  HistoryIcon,
   HouseIcon,
   LinkIcon,
   Loader2Icon,
   LogOutIcon,
   RefreshIcon,
   TriangleAlertIcon,
-  UserIcon,
 } from "@workspace/ui/components/icons"
 import { cn } from "@workspace/ui/lib/utils"
 
@@ -30,7 +29,6 @@ import type {
 
 export interface DayPlannerBuildingGridProps {
   buildings: PlannerBuildingGroup[]
-  asOfLabel?: string | null
   confirmingReservationId: string | null
   confirmErrorByReservation: Record<string, string | null>
   queuedCheckoutReservationIds: Record<string, boolean>
@@ -80,71 +78,22 @@ const READINESS_META: Record<
   },
 }
 
-const SLOT_STAGE_META: Record<
-  SlotDispatchStage,
-  {
-    label: string
-    variant: BadgeVariant
-    cardClass: string
-    dotClass: string
-    note?: string
-  }
-> = {
-  planned_slot: {
-    label: "Planned slot",
-    variant: "outline",
-    cardClass: "border-2 border-dashed border-border bg-panel/45",
-    dotClass: "bg-faint",
-    note: "Preplanned window · awaiting release/vacancy",
-  },
-  released: {
-    label: "Released · Offered",
-    variant: "warning",
-    cardClass: "border border-solid border-warning/55 bg-warning/8 shadow-xs",
-    dotClass: "bg-warning",
-  },
-  assigned: {
-    label: "Assigned",
-    variant: "secondary",
-    cardClass: "border border-solid border-border bg-background shadow-xs",
-    dotClass: "bg-foreground/70",
-  },
-  pinned: {
-    label: "In Progress · Pinned",
-    variant: "brand",
-    cardClass:
-      "border-2 border-solid border-primary/50 bg-background shadow-sm ring-1 ring-primary/20",
-    dotClass: "bg-brand",
-  },
-  awaiting_proof: {
-    label: "Awaiting proof",
-    variant: "warning",
-    cardClass: "border border-solid border-warning/60 bg-warning/10 shadow-xs",
-    dotClass: "bg-warning",
-  },
-  blocked: {
-    label: "Blocked",
-    variant: "destructive",
-    cardClass: "border border-solid border-destructive/50 bg-destructive-muted/45",
-    dotClass: "bg-destructive",
-  },
-  completed: {
-    label: "Complete",
-    variant: "success",
-    cardClass: "border border-solid border-success/45 bg-success/8",
-    dotClass: "bg-success",
-  },
+const SLOT_STAGE_META: Record<SlotDispatchStage, { label: string; variant: BadgeVariant }> = {
+  planned_slot: { label: "Planned", variant: "outline" },
+  released: { label: "Offered", variant: "warning" },
+  assigned: { label: "Assigned", variant: "secondary" },
+  pinned: { label: "In progress", variant: "brand" },
+  awaiting_proof: { label: "Awaiting proof", variant: "warning" },
+  blocked: { label: "Blocked", variant: "destructive" },
+  completed: { label: "Complete", variant: "success" },
 }
 
-const WORK_KIND_META: Record<
-  PlannerWorkSlot["kind"],
-  { label: string; variant: BadgeVariant }
-> = {
-  repair: { label: "Repair", variant: "warning" },
-  turnover: { label: "Turnover Clean", variant: "secondary" },
-  prearrival: { label: "Pre-Arrival", variant: "outline" },
-  neglected_work: { label: "Aged Task", variant: "destructive" },
-  handover: { label: "Handover", variant: "outline" },
+const WORK_KIND_LABELS: Record<PlannerWorkSlot["kind"], string> = {
+  repair: "Repair",
+  turnover: "Turnover clean",
+  prearrival: "Pre-arrival check",
+  neglected_work: "Backlog",
+  handover: "Handover",
 }
 
 const DEPENDENCY_KIND_LABELS: Record<DependencyLink["kind"], string> = {
@@ -200,41 +149,10 @@ function formatTimeRange(
   return null
 }
 
-function formatFloorLabel(floor: number): string {
-  if (floor === 0) return "Ground floor"
-  return `Floor ${floor}`
-}
-
-function formatBedroomsLabel(bedrooms: number): string {
-  return bedrooms === 0 ? "Studio" : `${bedrooms} BR`
-}
-
 function formatProofType(proofType: string): string {
   return proofType
     .replaceAll("_", " ")
     .replace(/\b\w/g, (ch) => ch.toUpperCase())
-}
-
-function formatMinutesDelta(
-  fromIso: string | null | undefined,
-  toIso: string | null | undefined
-): string | null {
-  if (!fromIso || !toIso) return null
-  const fromMs = Date.parse(fromIso)
-  const toMs = Date.parse(toIso)
-  if (Number.isNaN(fromMs) || Number.isNaN(toMs)) return null
-  const diffMinutes = Math.round((toMs - fromMs) / 60000)
-  if (diffMinutes === 0) return null
-  const absMinutes = Math.abs(diffMinutes)
-  const hours = Math.floor(absMinutes / 60)
-  const mins = absMinutes % 60
-  const amount =
-    hours > 0 && mins > 0
-      ? `${hours}h ${mins}m`
-      : hours > 0
-        ? `${hours}h`
-        : `${mins}m`
-  return diffMinutes > 0 ? `+${amount} later` : `-${amount} earlier`
 }
 
 function formatCheckInDeadline(room: PlannerRoomRow): string | null {
@@ -351,357 +269,119 @@ function extractReassignmentBeforeLabel(
   return null
 }
 
-function DependencyPill({
-  dependency,
-  slotStage,
-}: {
-  dependency: DependencyLink
-  slotStage: SlotDispatchStage
-}) {
-  const kindLabel = DEPENDENCY_KIND_LABELS[dependency.kind] ?? "Task"
-  const isWaitingOnProof =
-    !dependency.satisfied &&
-    (dependency.status === "awaiting_proof" || dependency.status === "done_claimed")
-  const isHardBlocked =
-    !dependency.satisfied &&
-    (dependency.status === "blocked" || slotStage === "blocked")
-
-  const variant: BadgeVariant = dependency.satisfied
-    ? "success"
-    : isHardBlocked
-      ? "destructive"
-      : "warning"
-
-  const label = dependency.satisfied
-    ? `Dep #${dependency.ticketId} (${kindLabel}) proven`
-    : isWaitingOnProof
-      ? `Waits for #${dependency.ticketId} (${kindLabel}) · proof`
-      : `Waits for #${dependency.ticketId} (${kindLabel})`
-
-  return (
-    <Badge
-      variant={variant}
-      className="h-auto max-w-full gap-1 whitespace-normal py-0.5 text-left font-medium leading-tight"
-      title={`${dependency.title} (${dependency.status})`}
-    >
-      {dependency.satisfied ? (
-        <CheckIcon className="size-3 shrink-0" aria-hidden="true" />
-      ) : isWaitingOnProof ? (
-        <CameraIcon className="size-3 shrink-0" aria-hidden="true" />
-      ) : (
-        <TriangleAlertIcon className="size-3 shrink-0" aria-hidden="true" />
-      )}
-      <span className="break-words">{label}</span>
-    </Badge>
-  )
-}
-
-function WorkSlotCard({
-  slot,
+function WorkSlotList({
+  slots,
   city,
   onSelectCase,
-  stepIndex,
-  totalSteps,
-  unlocksTicketIds = [],
 }: {
-  slot: PlannerWorkSlot
-  city?: string | null
+  slots: PlannerWorkSlot[]
+  city: string
   onSelectCase?: (caseId: string) => void
-  stepIndex?: number
-  totalSteps?: number
-  unlocksTicketIds?: number[]
 }) {
-  const displayCity = slot.sourcePlanItem?.city ?? city
-  const stageMeta = SLOT_STAGE_META[slot.stage] ?? SLOT_STAGE_META.planned_slot
-  const kindMeta = WORK_KIND_META[slot.kind] ?? WORK_KIND_META.turnover
-  const plannedRange = formatTimeRange(slot.plannedStart, slot.plannedEnd, displayCity)
-  const windowRange = formatTimeRange(slot.windowStart, slot.windowEnd, displayCity)
-  const jobScheduledClock = formatClockTime(slot.sourceJob?.scheduledTime, displayCity)
-  const plannedStartClock = formatClockTime(slot.plannedStart, displayCity)
-  const slotReadyAt = formatClockTime(slot.readyAt, displayCity)
-  const assigneeLabel = formatAssigneeLabel(slot)
-  const isUnassigned = assigneeLabel === "Unassigned"
+  const listRef = React.useRef<HTMLOListElement>(null)
+  const previousOrder = React.useRef(new Map<string, number>())
 
-  const hasWindowToPlannedDiff = Boolean(
-    plannedRange && windowRange && plannedRange !== windowRange
-  )
-  const hasJobStartDiff = Boolean(
-    !hasWindowToPlannedDiff &&
-      jobScheduledClock &&
-      plannedStartClock &&
-      jobScheduledClock !== plannedStartClock
-  )
-  const hasScheduleDiff = hasWindowToPlannedDiff || hasJobStartDiff
-  const startDeltaLabel = hasWindowToPlannedDiff
-    ? formatMinutesDelta(slot.windowStart, slot.plannedStart)
-    : null
-  const reassignmentBefore = extractReassignmentBeforeLabel(slot, assigneeLabel)
+  React.useLayoutEffect(() => {
+    const list = listRef.current
+    if (!list) return
+    const listTop = list.getBoundingClientRect().top
+    const rows = Array.from(list.querySelectorAll<HTMLLIElement>(":scope > [data-slot-key]"))
+    const positions = new Map(rows.map((row) => [row.dataset.slotKey!, row.getBoundingClientRect().top - listTop]))
+    const previous = previousOrder.current
+    previousOrder.current = positions
 
-  const { notes: scopeNotes, uncheckedChecklist } = extractSlotScopeNotes(slot)
-  const planReason = (slot.sourcePlanItem?.reason ?? slot.reason ?? "").trim() || null
-  const planReasonAlreadyInScope = Boolean(
-    planReason &&
-      scopeNotes.some(
-        (note) => normalizeComparableText(note) === normalizeComparableText(planReason)
+    if (
+      previous.size === 0 ||
+      [...previous.keys()].join(",") === [...positions.keys()].join(",") ||
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) return
+
+    for (const row of rows) {
+      const key = row.dataset.slotKey!
+      const oldTop = previous.get(key)
+      const distance = oldTop == null ? 7 : oldTop - positions.get(key)!
+      if (distance === 0) continue
+      row.animate(
+        [{ transform: `translateY(${distance}px)`, opacity: oldTop == null ? 0 : 1 }, { transform: "none", opacity: 1 }],
+        { duration: 340, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
       )
-  )
-  const displayReason = planReasonAlreadyInScope ? null : planReason
-  const showReasonBlock = Boolean(displayReason || slot.reasonCode)
-
-  const isLockWorkReview = slot.sourceTicket?.kind === "lock_work_review"
-  const isOnHoldTicket = slot.ticketStatus.trim().toLowerCase() === "on_hold"
-  const hasReoffer = Boolean(slot.offerGeneration && slot.offerGeneration > 1)
+    }
+  })
 
   return (
-    <div
-      data-slot-stage={slot.stage}
-      data-ticket-id={slot.ticketId ?? ""}
-      className={cn(
-        "flex min-w-0 flex-col gap-2 rounded-lg p-3 transition-colors",
-        stageMeta.cardClass
-      )}
-    >
-      {/* Top row: Step + Kind + Stage + Ticket/Case ref */}
-      <div className="flex flex-wrap items-start justify-between gap-1.5">
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          {stepIndex != null && totalSteps != null && totalSteps > 1 ? (
-            <span className="inline-flex items-center rounded-md bg-panel px-1.5 py-0.5 font-mono text-[10px] font-semibold text-muted-foreground tabular-nums ring-1 ring-border/70">
-              {stepIndex}/{totalSteps}
-            </span>
-          ) : null}
-          <Badge variant={kindMeta.variant}>{kindMeta.label}</Badge>
-          <Badge variant={stageMeta.variant}>{stageMeta.label}</Badge>
-          {isLockWorkReview ? (
-            <Badge variant="outline" className="border-primary/40 text-title">
-              Lock review
-            </Badge>
-          ) : null}
-          {isOnHoldTicket && slot.stage !== "completed" ? (
-            <Badge variant="warning">On hold</Badge>
-          ) : null}
-          {slot.isArrivalCritical && slot.stage !== "completed" ? (
-            <Badge variant="outline" className="border-warning/40 text-warning">
-              Arrival critical
-            </Badge>
-          ) : null}
-        </div>
-        <div className="flex shrink-0 items-center gap-2 text-xs text-faint">
-          {slot.ticketId !== null ? (
-            <span className="font-mono font-medium tabular-nums">#{slot.ticketId}</span>
-          ) : null}
-          {slot.caseId && onSelectCase ? (
-            <button
-              type="button"
-              onClick={() => onSelectCase(slot.caseId as string)}
-              className="inline-flex items-center gap-1 rounded px-1 py-0.5 font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-title focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
-              aria-label={`Open linked case ${slot.caseId}`}
-            >
-              <LinkIcon className="size-3" aria-hidden="true" />
-              <span>{slot.caseId}</span>
-            </button>
-          ) : null}
-        </div>
-      </div>
+    <ol ref={listRef} role="list" aria-label="Work slots" className="relative divide-y divide-border/60">
+      {slots.map((slot) => {
+        const key = slot.ticketId == null ? slot.id : String(slot.ticketId)
+        const displayCity = slot.sourcePlanItem?.city ?? city
+        const time = formatTimeRange(slot.plannedStart, slot.plannedEnd, displayCity)
+        const priorTime = formatTimeRange(slot.windowStart, slot.windowEnd, displayCity)
+        const readyAt = formatClockTime(slot.readyAt, displayCity)
+        const assignee = formatAssigneeLabel(slot)
+        const previousAssignee = extractReassignmentBeforeLabel(slot, assignee)
+        const { notes, uncheckedChecklist } = extractSlotScopeNotes(slot)
+        const reason = slot.reason?.trim()
+        const dependency = slot.dependsOn.find((item) => !item.satisfied)
+        const stage = SLOT_STAGE_META[slot.stage]
 
-      {/* Title & preplanned note */}
-      <div className="min-w-0 space-y-0.5">
-        <p className="break-words text-sm font-medium leading-snug text-title">{slot.title}</p>
-        {stageMeta.note ? (
-          <p className="text-xs text-muted-foreground">{stageMeta.note}</p>
-        ) : null}
-      </div>
-
-      {/* Dependencies & downstream unlocks */}
-      {slot.dependsOn.length > 0 || unlocksTicketIds.length > 0 ? (
-        <div className="flex flex-wrap items-center gap-1.5">
-          {slot.dependsOn.map((dep) => (
-            <DependencyPill
-              key={`${slot.id}-dep-${dep.ticketId}`}
-              dependency={dep}
-              slotStage={slot.stage}
-            />
-          ))}
-          {unlocksTicketIds.map((targetId) => (
-            <Badge
-              key={`${slot.id}-unlocks-${targetId}`}
-              variant="outline"
-              className="gap-1 font-normal text-muted-foreground"
-            >
-              <ArrowRightIcon className="size-3 shrink-0" aria-hidden="true" />
-              <span className="tabular-nums">Unlocks #{targetId}</span>
-            </Badge>
-          ))}
-        </div>
-      ) : null}
-
-      {/* Before -> After schedule diff when planned slot shifted from its window */}
-      {hasScheduleDiff ? (
-        <div
-          data-slot-diff="schedule"
-          className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-primary/25 bg-primary/5 px-2.5 py-1.5 text-xs"
-        >
-          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-title">
-            <HistoryIcon className="size-3 text-primary" aria-hidden="true" />
-            <span>Before → After</span>
-          </span>
-          {hasWindowToPlannedDiff ? (
-            <span className="inline-flex flex-wrap items-center gap-1.5 tabular-nums">
-              <span className="text-muted-foreground line-through">Window {windowRange}</span>
-              <ArrowRightIcon className="size-3 shrink-0 text-faint" aria-hidden="true" />
-              <span className="font-semibold text-title">{plannedRange}</span>
-              {slot.durationMinutes ? (
-                <span className="text-faint">({slot.durationMinutes}m)</span>
-              ) : null}
-            </span>
-          ) : (
-            <span className="inline-flex flex-wrap items-center gap-1.5 tabular-nums">
-              <span className="text-muted-foreground line-through">Scheduled {jobScheduledClock}</span>
-              <ArrowRightIcon className="size-3 shrink-0 text-faint" aria-hidden="true" />
-              <span className="font-semibold text-title">{plannedRange ?? plannedStartClock}</span>
-            </span>
-          )}
-          {startDeltaLabel ? (
-            <Badge variant="outline" className="border-primary/35 font-mono text-[10px] tabular-nums">
-              {startDeltaLabel}
-            </Badge>
-          ) : null}
-        </div>
-      ) : null}
-
-      {/* Before -> After reassignment diff when assignee changed */}
-      {reassignmentBefore ? (
-        <div
-          data-slot-diff="assignment"
-          className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-md border border-warning/35 bg-warning/8 px-2.5 py-1 text-xs"
-        >
-          <span className="text-[11px] font-semibold text-warning">Reassigned</span>
-          <span className="text-muted-foreground line-through">{reassignmentBefore}</span>
-          <ArrowRightIcon className="size-3 shrink-0 text-faint" aria-hidden="true" />
-          <span className="font-medium text-title">{assigneeLabel}</span>
-        </div>
-      ) : null}
-
-      {/* Metadata strip: schedule, assignee, proof */}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground">
-        {!hasScheduleDiff ? (
-          plannedRange ? (
-            <span className="inline-flex items-center gap-1 font-medium text-title tabular-nums">
-              <ClockIcon className="size-3.5 text-faint" aria-hidden="true" />
-              <span>{plannedRange}</span>
-              {slot.durationMinutes ? (
-                <span className="font-normal text-faint">({slot.durationMinutes}m)</span>
-              ) : null}
-            </span>
-          ) : windowRange ? (
-            <span className="inline-flex items-center gap-1 tabular-nums">
-              <ClockIcon className="size-3.5 text-faint" aria-hidden="true" />
-              <span>Window {windowRange}</span>
-              {slot.durationMinutes ? (
-                <span className="text-faint">({slot.durationMinutes}m)</span>
-              ) : null}
-            </span>
-          ) : null
-        ) : null}
-
-        <span
-          className={cn(
-            "inline-flex items-center gap-1",
-            isUnassigned ? "text-faint italic" : "text-muted-foreground"
-          )}
-        >
-          <UserIcon className="size-3.5 shrink-0 text-faint" aria-hidden="true" />
-          <span className="break-words">{assigneeLabel}</span>
-          {hasReoffer ? (
-            <span className="rounded bg-panel px-1 py-0.5 font-mono text-[10px] text-faint ring-1 ring-border/60">
-              Offer #{slot.offerGeneration}
-            </span>
-          ) : null}
-        </span>
-
-        {slotReadyAt ? (
-          <span className="inline-flex items-center gap-1 font-medium text-success tabular-nums">
-            <CircleCheckIcon className="size-3.5 shrink-0" aria-hidden="true" />
-            <span>Ready by {slotReadyAt}</span>
-          </span>
-        ) : null}
-
-        {slot.proofType ? (
-          <span
-            className={cn(
-              "inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[11px] font-medium",
-              slot.stage === "completed" && slot.hasProof
-                ? "bg-success-muted text-success"
-                : "bg-panel text-muted-foreground ring-1 ring-border/60"
-            )}
-          >
-            {slot.stage === "completed" && slot.hasProof ? (
-              <CircleCheckIcon className="size-3 shrink-0" aria-hidden="true" />
-            ) : (
-              <CameraIcon className="size-3 shrink-0" aria-hidden="true" />
-            )}
-            <span>
-              {slot.stage === "completed" && slot.hasProof
-                ? "Proof verified"
-                : `Proof: ${formatProofType(slot.proofType)}`}
-            </span>
-          </span>
-        ) : null}
-      </div>
-
-      {/* Updated scope / job notes / checklist instructions */}
-      {scopeNotes.length > 0 || uncheckedChecklist.length > 0 ? (
-        <div
-          data-slot-scope="notes"
-          className="space-y-1 rounded-md border-l-2 border-primary/55 bg-panel/75 px-2.5 py-1.5 text-xs leading-relaxed text-foreground"
-        >
-          <div className="flex items-center gap-1 text-[11px] font-semibold text-title">
-            <ClipboardIcon className="size-3 shrink-0 text-primary" aria-hidden="true" />
-            <span>Updated scope &amp; notes</span>
-          </div>
-          {scopeNotes.map((note, idx) => (
-            <p key={`${slot.id}-note-${idx}`} className="whitespace-pre-line break-words text-foreground">
-              {note}
-            </p>
-          ))}
-          {uncheckedChecklist.length > 0 ? (
-            <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-muted-foreground">
-              {uncheckedChecklist.slice(0, 3).map((item, idx) => (
-                <li key={`${slot.id}-chk-${idx}`} className="break-words">
-                  {item}
-                </li>
-              ))}
-              {uncheckedChecklist.length > 3 ? (
-                <li className="text-faint">
-                  +{uncheckedChecklist.length - 3} more checklist{" "}
-                  {uncheckedChecklist.length - 3 === 1 ? "item" : "items"}
-                </li>
-              ) : null}
-            </ul>
-          ) : null}
-        </div>
-      ) : null}
-
-      {/* Reason & reasonCode if present */}
-      {showReasonBlock ? (
-        <div
-          className={cn(
-            "flex flex-wrap items-baseline gap-1.5 rounded-md px-2 py-1 text-xs leading-relaxed",
-            slot.stage === "blocked"
-              ? "bg-destructive/10 text-destructive"
-              : slot.stage === "awaiting_proof" || slot.stage === "released"
-                ? "bg-warning-muted/60 text-warning"
-                : "bg-panel/80 text-muted-foreground"
-          )}
-        >
-          {slot.reasonCode ? (
-            <span className="rounded bg-background/75 px-1.5 py-0.5 font-mono text-[10px] font-medium tracking-wide uppercase ring-1 ring-current/20">
-              {slot.reasonCode}
-            </span>
-          ) : null}
-          {displayReason ? <span className="break-words">{displayReason}</span> : null}
-        </div>
-      ) : null}
-    </div>
+        return (
+          <li key={key} data-slot-key={key} data-ticket-id={slot.ticketId ?? ""} data-slot-stage={slot.stage} className="bg-background">
+            <details className="group">
+              <summary className="grid cursor-pointer list-none grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 rounded-md px-2 py-2.5 outline-none hover:bg-panel focus-visible:ring-2 focus-visible:ring-ring/30 [&::-webkit-details-marker]:hidden">
+                <div className="min-w-0">
+                  <p className="truncate text-base font-medium text-title sm:text-sm">{slot.title}</p>
+                  <p className="flex flex-wrap items-center gap-x-1.5 text-sm text-muted-foreground">
+                    <span>{time ?? "Unscheduled"}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{slot.workerLabel ?? slot.vendorName ?? "Unassigned"}</span>
+                    {dependency && (
+                      <span className="text-warning">· After {DEPENDENCY_KIND_LABELS[dependency.kind].toLowerCase()}</span>
+                    )}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Badge variant={stage.variant} className="shrink-0">{stage.label}</Badge>
+                  <ChevronDownIcon className="size-4 shrink-0 text-muted-foreground group-open:rotate-180" aria-hidden="true" />
+                </div>
+              </summary>
+              <div className="space-y-2 px-2 pb-3 text-base text-muted-foreground sm:text-sm">
+                <p className="text-pretty">
+                  {WORK_KIND_LABELS[slot.kind]}
+                  {slot.ticketId != null ? ` · #${slot.ticketId}` : ""}
+                  {slot.isArrivalCritical ? " · Required before arrival" : ""}
+                  {isAssignmentReview(slot.sourceTicket?.kind) ? " · Assignment review" : ""}
+                  {slot.proofType ? ` · ${slot.hasProof ? "Proof verified" : `Proof: ${formatProofType(slot.proofType)}`}` : ""}
+                </p>
+                {time && priorTime && priorTime !== time && (
+                  <p className="tabular-nums" data-slot-diff="schedule">Booking window {priorTime} · Scheduled {time}</p>
+                )}
+                {previousAssignee && (
+                  <p data-slot-diff="assignment">Originally assigned to {previousAssignee}. Current assignee: {assignee}.</p>
+                )}
+                {readyAt && <p className="text-success">Ready at {readyAt}</p>}
+                {slot.dependsOn.length > 0 && (
+                  <ul role="list" className="space-y-1">
+                    {slot.dependsOn.map((item) => (
+                      <li key={item.ticketId}>{item.satisfied ? "Complete" : "Waiting for"} · #{item.ticketId} {item.title}</li>
+                    ))}
+                  </ul>
+                )}
+                {reason && !notes.some((note) => normalizeComparableText(note) === normalizeComparableText(reason)) && <p className="text-pretty">{reason}</p>}
+                {(notes.length > 0 || uncheckedChecklist.length > 0) && (
+                  <ul role="list" className="space-y-1" data-slot-scope="notes">
+                    {[...notes, ...uncheckedChecklist].map((note, index) => <li key={index}>{note}</li>)}
+                  </ul>
+                )}
+                {slot.caseId && onSelectCase && (
+                  <Button type="button" variant="ghost" size="xs" onClick={() => onSelectCase(slot.caseId!)}>
+                    Open case #{slot.caseId}
+                  </Button>
+                )}
+              </div>
+            </details>
+          </li>
+        )
+      })}
+    </ol>
   )
 }
 
@@ -749,21 +429,6 @@ function RoomPlannerRow({
   const arrivalTime = formatClockTime(room.arrival?.checkInTime, room.city)
   const vacancyConfirmedTime = formatClockTime(room.vacancyConfirmedAt, room.city)
 
-  // Map upstream ticket -> downstream ticket IDs within this room so connected sequences are clear
-  const unlocksByTicketId = new Map<number, number[]>()
-  for (const slot of room.slots) {
-    if (slot.ticketId == null) continue
-    for (const dep of slot.dependsOn) {
-      const existing = unlocksByTicketId.get(dep.ticketId) ?? []
-      if (!existing.includes(slot.ticketId)) {
-        existing.push(slot.ticketId)
-        unlocksByTicketId.set(dep.ticketId, existing)
-      }
-    }
-  }
-  const hasConnectedChain =
-    room.slots.length > 1 && room.slots.some((slot) => slot.dependsOn.length > 0)
-
   return (
     <article
       aria-label={`${room.unit.name} turnover plan`}
@@ -776,10 +441,6 @@ function RoomPlannerRow({
             <h4 className="text-sm font-semibold tracking-tight text-title">
               {room.unit.name}
             </h4>
-            <span className="text-xs text-faint">
-              {formatFloorLabel(room.unit.floor)} · {formatBedroomsLabel(room.unit.bedrooms)}
-              {room.unit.locationInBuilding ? ` · ${room.unit.locationInBuilding}` : ""}
-            </span>
             <Badge variant={readinessMeta.variant} className="gap-1.5">
               <span
                 className={cn("size-1.5 rounded-full", readinessMeta.dotClass)}
@@ -787,7 +448,7 @@ function RoomPlannerRow({
               />
               <span>{readinessMeta.label}</span>
             </Badge>
-            {deadlineLabel ? (
+            {deadlineLabel && !room.arrival ? (
               <Badge variant="outline" className="gap-1 font-normal tabular-nums text-muted-foreground">
                 <ClockIcon className="size-3" aria-hidden="true" />
                 <span>{deadlineLabel}</span>
@@ -804,7 +465,7 @@ function RoomPlannerRow({
             ) : null}
           </div>
 
-          {room.readinessSummary ? (
+          {room.readinessSummary && room.readiness !== "ready" && room.readiness !== "no_arrival" ? (
             <p className="text-xs text-muted-foreground">{room.readinessSummary}</p>
           ) : null}
 
@@ -1014,146 +675,19 @@ function RoomPlannerRow({
         ) : null}
       </div>
 
-      {/* Dependency & Work Slots Timeline */}
-      <div className="space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[11px] font-semibold uppercase tracking-wide text-faint">
-              Work slots ({room.slots.length})
-            </span>
-            {room.hasRepairBeforeCleanDependency ? (
-              <Badge
-                variant={room.hasUnmetDependency ? "warning" : "success"}
-                className="gap-1"
-              >
-                {room.hasUnmetDependency ? (
-                  <TriangleAlertIcon className="size-3" aria-hidden="true" />
-                ) : (
-                  <CircleCheckIcon className="size-3" aria-hidden="true" />
-                )}
-                <span>
-                  {room.hasUnmetDependency
-                    ? "Repair before clean · gate active"
-                    : "Repair before clean · gate cleared"}
-                </span>
-              </Badge>
-            ) : null}
-          </div>
-        </div>
-
-        {hasConnectedChain ? (
-          <div
-            aria-label="Connected work sequence"
-            className="flex flex-wrap items-center gap-1.5 rounded-lg bg-panel/65 px-2.5 py-1.5 text-[11px] ring-1 ring-border/55"
-          >
-            <span className="font-semibold uppercase tracking-wide text-faint">Sequence</span>
-            {room.slots.map((slot, idx) => {
-              const stageMeta = SLOT_STAGE_META[slot.stage] ?? SLOT_STAGE_META.planned_slot
-              const kindMeta = WORK_KIND_META[slot.kind] ?? WORK_KIND_META.turnover
-              const range =
-                formatTimeRange(slot.plannedStart, slot.plannedEnd, room.city) ??
-                formatTimeRange(slot.windowStart, slot.windowEnd, room.city)
-              return (
-                <span key={`${slot.id}-chain`} className="inline-flex items-center gap-1.5">
-                  {idx > 0 ? (
-                    <ArrowRightIcon className="size-3 shrink-0 text-faint" aria-hidden="true" />
-                  ) : null}
-                  <span className="inline-flex items-center gap-1 rounded-md bg-background px-1.5 py-0.5 text-title ring-1 ring-border/60">
-                    <span
-                      className={cn("size-1.5 shrink-0 rounded-full", stageMeta.dotClass)}
-                      aria-hidden="true"
-                    />
-                    {slot.ticketId != null ? (
-                      <span className="font-mono text-[10px] text-muted-foreground tabular-nums">
-                        #{slot.ticketId}
-                      </span>
-                    ) : null}
-                    <span className="font-medium">{kindMeta.label}</span>
-                    {range ? (
-                      <span className="font-mono text-[10px] text-faint tabular-nums">
-                        {range}
-                      </span>
-                    ) : null}
-                  </span>
-                </span>
-              )
-            })}
-          </div>
-        ) : null}
-
+      <div className="border-t border-border/60">
         {room.slots.length > 0 ? (
-          <div
-            className={cn(
-              "grid grid-cols-1 gap-2.5",
-              room.slots.length > 1 ? "lg:grid-cols-2" : ""
-            )}
-          >
-            {room.slots.map((slot, idx) => (
-              <WorkSlotCard
-                key={slot.id}
-                slot={slot}
-                city={room.city}
-                onSelectCase={onSelectCase}
-                stepIndex={hasConnectedChain ? idx + 1 : undefined}
-                totalSteps={hasConnectedChain ? room.slots.length : undefined}
-                unlocksTicketIds={
-                  slot.ticketId != null ? (unlocksByTicketId.get(slot.ticketId) ?? []) : []
-                }
-              />
-            ))}
-          </div>
+          <WorkSlotList slots={room.slots} city={room.city} onSelectCase={onSelectCase} />
         ) : (
-          <div className="rounded-lg border border-dashed border-border/70 bg-panel/40 px-3 py-2.5 text-xs text-muted-foreground">
-            No work slots scheduled for this unit today.
-          </div>
+          <p className="px-2 py-2 text-sm text-muted-foreground">No work scheduled today.</p>
         )}
       </div>
     </article>
   )
 }
 
-function DispatchStageLegend() {
-  return (
-    <div
-      aria-label="Work slot stage legend"
-      className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg bg-background/80 px-3 py-2 text-xs text-muted-foreground ring-1 ring-border/50"
-    >
-      <div className="flex items-center gap-2">
-        <span
-          aria-hidden="true"
-          className="inline-block h-3.5 w-6 rounded border-2 border-dashed border-border bg-panel/45"
-        />
-        <span>
-          <strong className="font-medium text-title">Planned Slot</strong> — dashed, preplanned
-          window awaiting release
-        </span>
-      </div>
-      <div className="flex items-center gap-2">
-        <span
-          aria-hidden="true"
-          className="inline-block h-3.5 w-6 rounded border-2 border-solid border-primary/50 bg-background ring-1 ring-primary/20"
-        />
-        <span>
-          <strong className="font-medium text-title">Released / Assigned / Pinned</strong> — solid
-          border, actively dispatched
-        </span>
-      </div>
-      <div className="flex items-center gap-2">
-        <span
-          aria-hidden="true"
-          className="inline-flex items-center rounded border border-primary/30 bg-primary/8 px-1.5 py-0.5 font-mono text-[10px] font-medium text-title"
-        >
-          Before → After
-        </span>
-        <span>Shifted schedule or revised scope shown inline</span>
-      </div>
-    </div>
-  )
-}
-
 export function DayPlannerBuildingGrid({
   buildings,
-  asOfLabel,
   confirmingReservationId,
   confirmErrorByReservation,
   queuedCheckoutReservationIds,
@@ -1178,12 +712,6 @@ export function DayPlannerBuildingGrid({
 
   return (
     <div className="flex flex-col gap-5">
-      {asOfLabel ? (
-        <div className="flex items-center justify-end text-xs text-faint">
-          <span>Plan snapshot as of {asOfLabel}</span>
-        </div>
-      ) : null}
-
       {buildings.map((building) => (
         <section
           key={building.buildingKey}
@@ -1242,9 +770,6 @@ export function DayPlannerBuildingGrid({
               ) : null}
             </div>
           </div>
-
-          {/* Planned vs Released/Assigned Legend */}
-          <DispatchStageLegend />
 
           {/* Room rows */}
           <div className="flex flex-col gap-3">

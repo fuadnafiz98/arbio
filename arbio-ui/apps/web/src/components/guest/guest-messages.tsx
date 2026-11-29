@@ -1,3 +1,4 @@
+import { FormattedMessageBody } from "@/components/formatted-message-body"
 import * as React from "react"
 import { LinearDots } from "loading-dev"
 import {
@@ -23,8 +24,6 @@ import {
   BadgeCheckIcon,
   BoltIcon,
   CheckIcon,
-  CheckSeenIcon,
-  CheckSentIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   CopyIcon,
@@ -33,8 +32,9 @@ import {
   ImageIcon,
   MicIcon,
   PhoneIcon,
+  PlusIcon,
   SearchIcon,
-  Settings2Icon,
+  VideoIcon,
   XIcon,
 } from "@workspace/ui/components/icons"
 import { Logo } from "@workspace/ui/components/logo"
@@ -67,6 +67,7 @@ import {
 import { toast } from "@workspace/ui/components/toast"
 import { cn } from "@workspace/ui/lib/utils"
 
+import { MessageDeliveryIcon } from "@/components/message-delivery-icon"
 import { useArbioStore } from "@/data/store"
 import type {
   AccessCode,
@@ -127,7 +128,7 @@ interface GuestMessagesProps {
   onSendVoiceNote?: (
     reservationId: string,
     audioBlob: Blob,
-    options?: { filename?: string; wantAudioReply?: boolean; transcriptHint?: string }
+    options?: { filename?: string }
   ) => Promise<VoiceNoteResponse | null>
   onMarkRead: (conversationId: string) => void
   onRemoteUnlock: (lockId: string) => { ok: boolean; message: string }
@@ -254,158 +255,6 @@ type GuestTimelineItem =
       card: GuestEntryConsent
     }
 
-/** Pure-React inline Markdown renderer (**bold**, *italic*, `code`, [label](https://...)). */
-function renderInlineMarkdown(text: string, keyPrefix: string): React.ReactNode[] {
-  const nodes: React.ReactNode[] = []
-  const tokenRe =
-    /(\*\*[^*\n]+\*\*|\*[^*\n]+\*|`[^`\n]+`|\[[^\]]+\]\(https?:\/\/[^)\s]+\))/g
-  let lastIndex = 0
-  let match: RegExpExecArray | null
-  let idx = 0
-
-  while ((match = tokenRe.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      nodes.push(text.slice(lastIndex, match.index))
-    }
-    const token = match[0]
-    if (token.startsWith("**") && token.endsWith("**")) {
-      nodes.push(
-        <strong key={`${keyPrefix}-b-${idx++}`} className="font-semibold">
-          {token.slice(2, -2)}
-        </strong>
-      )
-    } else if (token.startsWith("*") && token.endsWith("*")) {
-      nodes.push(
-        <em key={`${keyPrefix}-i-${idx++}`} className="italic">
-          {token.slice(1, -1)}
-        </em>
-      )
-    } else if (token.startsWith("`") && token.endsWith("`")) {
-      nodes.push(
-        <code
-          key={`${keyPrefix}-c-${idx++}`}
-          className="rounded bg-foreground/10 px-1 py-0.5 font-mono text-[0.85em]"
-        >
-          {token.slice(1, -1)}
-        </code>
-      )
-    } else if (token.startsWith("[")) {
-      const linkMatch = /^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/.exec(token)
-      if (linkMatch) {
-        nodes.push(
-          <a
-            key={`${keyPrefix}-a-${idx++}`}
-            href={linkMatch[2]}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="underline underline-offset-2 hover:opacity-80"
-          >
-            {linkMatch[1]}
-          </a>
-        )
-      } else {
-        nodes.push(token)
-      }
-    }
-    lastIndex = match.index + token.length
-  }
-
-  if (lastIndex < text.length) {
-    nodes.push(text.slice(lastIndex))
-  }
-  return nodes
-}
-
-/** Renders AI & guest chat messages cleanly without literal Markdown syntax (** / * bullets). */
-function FormattedMessageBody({ text }: { text: string }) {
-  const lines = text.split("\n")
-  const blocks: React.ReactNode[] = []
-  let i = 0
-
-  while (i < lines.length) {
-    const line = lines[i] ?? ""
-    if (!line.trim()) {
-      i += 1
-      continue
-    }
-
-    // Unordered list block (- item, * item, • item)
-    if (/^\s*[-*•]\s+/.test(line)) {
-      const items: string[] = []
-      while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i] ?? "")) {
-        items.push((lines[i] ?? "").replace(/^\s*[-*•]\s+/, ""))
-        i += 1
-      }
-      blocks.push(
-        <ul key={`ul-${i}`} className="flex list-disc flex-col gap-1 pl-4">
-          {items.map((item, idx) => (
-            <li key={idx} className="leading-relaxed">
-              {renderInlineMarkdown(item, `ul-${i}-${idx}`)}
-            </li>
-          ))}
-        </ul>
-      )
-      continue
-    }
-
-    // Ordered list block (1. item)
-    if (/^\s*\d+\.\s+/.test(line)) {
-      const items: string[] = []
-      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i] ?? "")) {
-        items.push((lines[i] ?? "").replace(/^\s*\d+\.\s+/, ""))
-        i += 1
-      }
-      blocks.push(
-        <ol key={`ol-${i}`} className="flex list-decimal flex-col gap-1 pl-4">
-          {items.map((item, idx) => (
-            <li key={idx} className="leading-relaxed">
-              {renderInlineMarkdown(item, `ol-${i}-${idx}`)}
-            </li>
-          ))}
-        </ol>
-      )
-      continue
-    }
-
-    // Heading line (### Title) -> bold paragraph
-    if (/^\s*#{1,3}\s+/.test(line)) {
-      const heading = line.replace(/^\s*#{1,3}\s+/, "")
-      blocks.push(
-        <p key={`h-${i}`} className="font-semibold">
-          {renderInlineMarkdown(heading, `h-${i}`)}
-        </p>
-      )
-      i += 1
-      continue
-    }
-
-    // Regular paragraph (merge consecutive plain lines)
-    const paraLines: string[] = []
-    while (
-      i < lines.length &&
-      (lines[i] ?? "").trim() !== "" &&
-      !/^\s*[-*•]\s+/.test(lines[i] ?? "") &&
-      !/^\s*\d+\.\s+/.test(lines[i] ?? "") &&
-      !/^\s*#{1,3}\s+/.test(lines[i] ?? "")
-    ) {
-      paraLines.push(lines[i] ?? "")
-      i += 1
-    }
-    blocks.push(
-      <p key={`p-${i}`} className="leading-relaxed">
-        {paraLines.map((pl, idx) => (
-          <React.Fragment key={idx}>
-            {idx > 0 && <br />}
-            {renderInlineMarkdown(pl, `p-${i}-${idx}`)}
-          </React.Fragment>
-        ))}
-      </p>
-    )
-  }
-
-  return <div className="flex flex-col gap-2">{blocks}</div>
-}
-
 export function GuestMessages({
   threads,
   selectedReservationId,
@@ -446,7 +295,8 @@ export function GuestMessages({
   const [sentPhotos, setSentPhotos] = React.useState<Record<string, PendingPhoto[]>>({})
   const [isDraggingFiles, setIsDraggingFiles] = React.useState(false)
   const [lightboxPhoto, setLightboxPhoto] = React.useState<PendingPhoto | null>(null)
-  const [sending, setSending] = React.useState(false)
+  const [sendingReservationId, setSendingReservationId] = React.useState<string | null>(null)
+  const sending = sendingReservationId !== null
   const [sendErrorState, setSendErrorState] = React.useState<{
     rsvId: string
     message: string
@@ -465,8 +315,29 @@ export function GuestMessages({
     Record<number, "yes" | "no">
   >({})
   const [consentErrorById, setConsentErrorById] = React.useState<Record<number, string>>({})
+  const [attachMenuOpen, setAttachMenuOpen] = React.useState(false)
+  const attachMenuRef = React.useRef<HTMLDivElement>(null)
   const fileInputRef = React.useRef<HTMLInputElement>(null)
+  const videoInputRef = React.useRef<HTMLInputElement>(null)
   const audioUploadRef = React.useRef<HTMLInputElement>(null)
+
+  React.useEffect(() => {
+    if (!attachMenuOpen) return
+    const handlePointerDown = (event: MouseEvent) => {
+      if (attachMenuRef.current && !attachMenuRef.current.contains(event.target as Node)) {
+        setAttachMenuOpen(false)
+      }
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setAttachMenuOpen(false)
+    }
+    document.addEventListener("mousedown", handlePointerDown)
+    document.addEventListener("keydown", handleKeyDown)
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown)
+      document.removeEventListener("keydown", handleKeyDown)
+    }
+  }, [attachMenuOpen])
   const scrollerViewportRef = React.useRef<HTMLDivElement>(null)
   const mediaRecorderRef = React.useRef<MediaRecorder | null>(null)
   const activeStreamRef = React.useRef<MediaStream | null>(null)
@@ -509,7 +380,11 @@ export function GuestMessages({
         : undefined)
     : undefined
 
-  const isAgentWorking = backendConnected ? Boolean(agentRun?.active) : sending
+  const isAgentWorking =
+    sending &&
+    sendingReservationId === activeReservation?.resourceId &&
+    activeConversation?.messages.at(-1)?.isIncoming === true &&
+    (!backendConnected || agentRun?.active === true)
 
   const filteredActiveThreads = React.useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
@@ -545,11 +420,13 @@ export function GuestMessages({
   }
 
   const addImageFiles = React.useCallback((files: FileList | File[]) => {
-    const valid = Array.from(files).filter((f) => f.type.startsWith("image/"))
+    const valid = Array.from(files).filter(
+      (f) => f.type.startsWith("image/") || f.type.startsWith("video/")
+    )
     if (valid.length === 0) {
       toast.add({
-        title: "Only image files are supported",
-        description: "Please choose a JPG, PNG, or WebP photo.",
+        title: "Unsupported file type",
+        description: "Please choose a photo (JPG, PNG, WebP) or video file.",
         type: "warning",
       })
       return
@@ -596,7 +473,7 @@ export function GuestMessages({
     const reservationId = activeReservation.resourceId
 
     sendingRef.current = true
-    setSending(true)
+    setSendingReservationId(reservationId)
     setSendErrorState(null)
     setPendingPhotos([])
     onDraftChange("")
@@ -626,7 +503,7 @@ export function GuestMessages({
       })
     } finally {
       sendingRef.current = false
-      setSending(false)
+      setSendingReservationId(null)
     }
   }
 
@@ -635,7 +512,7 @@ export function GuestMessages({
     const reservationId = activeReservation.resourceId
 
     sendingRef.current = true
-    setSending(true)
+    setSendingReservationId(reservationId)
     setSendErrorState(null)
     setSendNonce((n) => n + 1)
     try {
@@ -654,7 +531,7 @@ export function GuestMessages({
       })
     } finally {
       sendingRef.current = false
-      setSending(false)
+      setSendingReservationId(null)
     }
   }
 
@@ -676,23 +553,13 @@ export function GuestMessages({
     async (blob: Blob, filename?: string) => {
       if (!activeReservation || !onSendVoiceNote || sendingRef.current) return
       sendingRef.current = true
-      setSending(true)
+      setSendingReservationId(activeReservation.resourceId)
       setSendNonce((n) => n + 1)
       try {
-        const res = await onSendVoiceNote(activeReservation.resourceId, blob, {
-          filename,
-          wantAudioReply: true,
-        })
-        if (res?.aiAudioUrl) {
-          const url = resolveMediaUrl(res.aiAudioUrl)
-          if (url) {
-            const audio = new Audio(url)
-            void audio.play().catch(() => {})
-          }
-        }
+        await onSendVoiceNote(activeReservation.resourceId, blob, { filename })
       } finally {
         sendingRef.current = false
-        setSending(false)
+        setSendingReservationId(null)
       }
     },
     [activeReservation, onSendVoiceNote]
@@ -965,25 +832,6 @@ export function GuestMessages({
       }
     }
     return map
-  }, [activeConversation?.messages])
-
-  const seenGuestMessageIds = React.useMemo(() => {
-    const msgs = activeConversation?.messages ?? []
-    let lastHostIdx = -1
-    for (let i = msgs.length - 1; i >= 0; i--) {
-      if (!msgs[i]?.isIncoming) {
-        lastHostIdx = i
-        break
-      }
-    }
-    const seen = new Set<string>()
-    for (let i = 0; i < msgs.length; i++) {
-      const m = msgs[i]
-      if (m && m.isIncoming && !m.id.startsWith("msg-opt-") && i < lastHostIdx) {
-        seen.add(m.id)
-      }
-    }
-    return seen
   }, [activeConversation?.messages])
 
   if (!activeReservation || !activeUnit) return null
@@ -1348,17 +1196,6 @@ export function GuestMessages({
                 className="size-10 rounded-full sm:size-8"
               >
                 <SearchIcon className="size-4 shrink-0" />
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                aria-label="Toggle unread filter"
-                aria-pressed={filter === "unread"}
-                onClick={() => setFilter((f) => (f === "all" ? "unread" : "all"))}
-                className="size-10 rounded-full sm:size-8"
-              >
-                <Settings2Icon className="size-4 shrink-0" />
               </Button>
             </div>
           </div>
@@ -1889,12 +1726,6 @@ export function GuestMessages({
                             /^Sent \d+ photos$/.test(msg.body)) &&
                           displayPhotos.length > 0
 
-                        const isOptimistic = isGuest && msg.id.startsWith("msg-opt-")
-                        const isSeen = isGuest && !isOptimistic && seenGuestMessageIds.has(msg.id)
-                        const showFooter =
-                          isGuest ||
-                          (!isGuest && isAutomated && msg.claimCheck?.passed)
-
                         return (
                           <MessageScrollerItem
                             key={msg.clientKey ?? msg.id}
@@ -1929,26 +1760,21 @@ export function GuestMessages({
                               )}
 
                               <MessageContent className="gap-1.5">
-                                <MessageHeader
-                                  className={cn(
-                                    "gap-2 px-0",
-                                    isGuest && "justify-end"
-                                  )}
-                                >
-                                  {!isGuest && (
+                                {!isGuest && (
+                                  <MessageHeader className="gap-2 px-0">
                                     <span className={cn(isSafetyDesk && "font-semibold text-destructive")}>
                                       {senderLabel}
                                     </span>
-                                  )}
-                                  {isSafetyDesk && (
-                                    <Badge variant="destructive" className="rounded-full px-1.5 py-0 text-[0.625rem]">
-                                      Urgent
-                                    </Badge>
-                                  )}
-                                  <span className="font-mono text-[0.6875rem] text-faint tabular-nums">
-                                    {formatMessageTime(msg.sentAt)}
-                                  </span>
-                                </MessageHeader>
+                                    {isSafetyDesk && (
+                                      <Badge variant="destructive" className="rounded-full px-1.5 py-0 text-[0.625rem]">
+                                        Urgent
+                                      </Badge>
+                                    )}
+                                    <span className="font-mono text-[0.6875rem] text-faint tabular-nums">
+                                      {formatMessageTime(msg.sentAt)}
+                                    </span>
+                                  </MessageHeader>
+                                )}
 
                                 {/* Image attachments using shadcn AttachmentGroup + Attachment */}
                                 {displayPhotos.length > 0 && (
@@ -2045,46 +1871,19 @@ export function GuestMessages({
                                   )
                                 )}
 
-                                {showFooter && (
+                                {isGuest && (
+                                  <MessageFooter className="gap-1 px-1 font-mono text-[0.6875rem] text-faint tabular-nums">
+                                    <span>{formatMessageTime(msg.sentAt)}</span>
+                                    <MessageDeliveryIcon status={msg.deliveryStatus} />
+                                  </MessageFooter>
+                                )}
+                                {!isGuest && isAutomated && msg.claimCheck?.passed && (
                                   <MessageFooter className="gap-1.5 px-0 text-[0.6875rem] text-faint">
-                                    {isGuest ? (
-                                      isOptimistic ? (
-                                        <span className="inline-flex items-center gap-1 text-faint">
-                                          Sending…
-                                        </span>
-                                      ) : (
-                                        <span
-                                          className="inline-flex items-center"
-                                          title={isSeen ? "Seen" : "Sent"}
-                                        >
-                                          {isSeen ? (
-                                            <>
-                                              <CheckSeenIcon
-                                                aria-hidden="true"
-                                                className="size-3.5 shrink-0 text-muted-foreground"
-                                              />
-                                              <span className="sr-only">Seen</span>
-                                            </>
-                                          ) : (
-                                            <>
-                                              <CheckSentIcon
-                                                aria-hidden="true"
-                                                className="size-3.5 shrink-0 text-faint"
-                                              />
-                                              <span className="sr-only">Sent</span>
-                                            </>
-                                          )}
-                                        </span>
-                                      )
-                                    ) : (
-                                      <>
-                                        <BadgeCheckIcon
-                                          aria-hidden="true"
-                                          className="size-3 shrink-0"
-                                        />
-                                        <span>Verified against stay records</span>
-                                      </>
-                                    )}
+                                    <BadgeCheckIcon
+                                      aria-hidden="true"
+                                      className="size-3 shrink-0"
+                                    />
+                                    <span>Verified against stay records</span>
                                   </MessageFooter>
                                 )}
                               </MessageContent>
@@ -2138,8 +1937,8 @@ export function GuestMessages({
           </MessageScroller>
         </MessageScrollerProvider>
 
-        {/* Bottom Airbnb-style composer with Voice Wave button + safe-area inset */}
-        <div className="shrink-0 px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-6">
+        {/* The bottom tab bar supplies the safe-area padding on smaller screens. */}
+        <div className="shrink-0 px-4 pt-2 pb-4 sm:px-6 lg:pb-[max(1rem,env(safe-area-inset-bottom))]">
           <div className="mx-auto max-w-2xl space-y-2.5">
             <p className="text-center text-xs text-faint">
               Typical response time: instant with Arbio
@@ -2206,6 +2005,15 @@ export function GuestMessages({
               className="hidden"
             />
             <input
+              ref={videoInputRef}
+              type="file"
+              name="guest-videos"
+              accept="video/*"
+              aria-label="Upload video"
+              onChange={handleFileChange}
+              className="hidden"
+            />
+            <input
               ref={audioUploadRef}
               type="file"
               name="guest-voice-note"
@@ -2250,25 +2058,32 @@ export function GuestMessages({
                 {/* Pending photo attachments using shadcn AttachmentGroup + Attachment */}
                 {pendingPhotos.length > 0 && (
                   <AttachmentGroup className="pb-2">
-                    {pendingPhotos.map((photo) => (
-                      <Attachment key={photo.id} state="done" size="sm">
-                        <AttachmentMedia variant="image">
-                          <img src={photo.url} alt={photo.name} />
-                        </AttachmentMedia>
-                        <AttachmentContent>
-                          <AttachmentTitle>{photo.name}</AttachmentTitle>
-                          <AttachmentDescription>Ready to send</AttachmentDescription>
-                        </AttachmentContent>
-                        <AttachmentActions>
-                          <AttachmentAction
-                            aria-label={`Remove ${photo.name}`}
-                            onClick={() => handleRemovePendingPhoto(photo.id)}
-                          >
-                            <XIcon />
-                          </AttachmentAction>
-                        </AttachmentActions>
-                      </Attachment>
-                    ))}
+                    {pendingPhotos.map((photo) => {
+                      const isVideo = Boolean(photo.file?.type.startsWith("video/"))
+                      return (
+                        <Attachment key={photo.id} state="done" size="sm">
+                          <AttachmentMedia variant={isVideo ? "icon" : "image"}>
+                            {isVideo ? (
+                              <VideoIcon className="size-4 text-muted-foreground" />
+                            ) : (
+                              <img src={photo.url} alt={photo.name} />
+                            )}
+                          </AttachmentMedia>
+                          <AttachmentContent>
+                            <AttachmentTitle>{photo.name}</AttachmentTitle>
+                            <AttachmentDescription>Ready to send</AttachmentDescription>
+                          </AttachmentContent>
+                          <AttachmentActions>
+                            <AttachmentAction
+                              aria-label={`Remove ${photo.name}`}
+                              onClick={() => handleRemovePendingPhoto(photo.id)}
+                            >
+                              <XIcon />
+                            </AttachmentAction>
+                          </AttachmentActions>
+                        </Attachment>
+                      )
+                    })}
                   </AttachmentGroup>
                 )}
 
@@ -2301,17 +2116,68 @@ export function GuestMessages({
                   className="w-full resize-none bg-transparent text-base text-foreground placeholder:text-faint outline-none sm:text-sm"
                 />
                 <div className="flex items-center justify-between gap-2 pt-1.5">
-                  <div className="-ml-1 flex items-center gap-2">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      aria-label="Upload photo"
-                      onClick={handleTriggerUpload}
-                      className="size-10 shrink-0 rounded-lg text-muted-foreground hover:text-title sm:size-8"
-                    >
-                      <ImageIcon className="size-4 shrink-0" />
-                    </Button>
+                  <div className="-ml-1 flex items-center gap-1.5">
+                    <div ref={attachMenuRef} className="relative">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        aria-label="Add attachment"
+                        aria-expanded={attachMenuOpen}
+                        aria-haspopup="menu"
+                        onClick={() => setAttachMenuOpen((prev) => !prev)}
+                        className="size-10 shrink-0 rounded-full text-muted-foreground hover:text-title sm:size-8"
+                      >
+                        <PlusIcon className="size-4 shrink-0" aria-hidden="true" />
+                      </Button>
+
+                      {attachMenuOpen && (
+                        <div
+                          role="menu"
+                          aria-label="Attachment options"
+                          className="absolute bottom-full left-0 z-30 mb-2 w-44 origin-bottom-left overflow-hidden rounded-xl border border-border/80 bg-background p-1 shadow-lg dark:border-white/10 dark:shadow-none"
+                        >
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setAttachMenuOpen(false)
+                              handleTriggerUpload()
+                            }}
+                            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-foreground hover:bg-muted"
+                          >
+                            <ImageIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                            <span>Add photo</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setAttachMenuOpen(false)
+                              videoInputRef.current?.click()
+                            }}
+                            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-foreground hover:bg-muted"
+                          >
+                            <VideoIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                            <span>Add video</span>
+                          </button>
+                          {onSendVoiceNote && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setAttachMenuOpen(false)
+                                audioUploadRef.current?.click()
+                              }}
+                              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-foreground hover:bg-muted"
+                            >
+                              <MicIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                              <span>Upload audio</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
 
                     {onSendVoiceNote && (
                       <Button
@@ -2320,24 +2186,24 @@ export function GuestMessages({
                         size="icon"
                         aria-label="Record voice note"
                         onClick={() => void handleStartVoiceRecord()}
-                        className="size-10 shrink-0 rounded-lg text-muted-foreground hover:text-title sm:size-8"
+                        className="size-10 shrink-0 rounded-full text-muted-foreground hover:text-title sm:size-8"
                       >
                         <MicIcon className="size-4 shrink-0" />
                       </Button>
                     )}
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5">
                     <Button
                       type="button"
                       variant="tactile-soft"
-                      size="sm"
+                      size="icon"
                       aria-label="Start AI voice call"
+                      title="AI voice"
                       onClick={() => onOpenVoice(activeReservation.resourceId, "ai_voice")}
-                      className="h-10 shrink-0 rounded-lg sm:h-8"
+                      className="size-10 shrink-0 rounded-full sm:size-8"
                     >
                       <AudioWaveIcon className="size-4 shrink-0" aria-hidden="true" />
-                      AI voice
                     </Button>
 
                     <Button
@@ -2347,7 +2213,7 @@ export function GuestMessages({
                       disabled={sending || (!draft.trim() && pendingPhotos.length === 0)}
                       aria-label={sending ? "Sending message" : "Send message"}
                       aria-busy={sending || undefined}
-                      className="size-10 shrink-0 rounded-lg sm:size-8"
+                      className="size-10 shrink-0 rounded-full sm:size-8"
                     >
                       {sending ? (
                         <span

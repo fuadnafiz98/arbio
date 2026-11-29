@@ -9,7 +9,7 @@ from app.db.models import planning_work
 from app.db.session import Row, Tx
 from app.identity.claims import Claims
 from app.ingest.redact import Scope
-from app.operating_lessons.routing import LOCK_REVIEW
+from app.operating_lessons.routing import REVIEW_KINDS
 from app.operator_copilot.scope import private_text, upcoming_stay
 from app.planning import demand
 from app.planning.calendar import Assignment, Calendar, Choice, viable_plans
@@ -24,7 +24,7 @@ REASONS = {
     "no_flat": "This job has no confirmed flat.",
     "outside_arrival_window": "The current assignment ends after the safe pre-arrival window.",
     "not_assignable": "This ticket is no longer available for a new assignment.",
-    "requires_team_review": "The owning team must review access and confirm the lock work before a field visit.",
+    "requires_team_review": "The owning team reviews this handover before any field visit.",
 }
 type PermissionCheck = tuple[str, dict, dict]
 
@@ -151,7 +151,7 @@ async def preview(
             key: ticket[key]
             for key in ("updated_at", "offer_count", "status", "owner_ref", "worker_id")
         }
-        if ticket["kind"] == LOCK_REVIEW:
+        if ticket["kind"] in REVIEW_KINDS:
             views[tid] = _view(calendar, ticket, "open", "requires_team_review")
             continue
         if unit_id not in calendar.places:

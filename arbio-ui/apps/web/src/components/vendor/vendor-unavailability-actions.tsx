@@ -388,6 +388,9 @@ function VendorJobStartAndDeclineBarInner({
 export interface VendorTimeOffCardProps {
   workerLabel: string
   defaultDate?: string
+  defaultOpen?: boolean
+  embedded?: boolean
+  onClose?: () => void
   onSubmitTimeOff: (payload: {
     from: string
     to: string
@@ -496,6 +499,9 @@ function computePresetWindow(
 export function VendorTimeOffCard({
   workerLabel,
   defaultDate,
+  defaultOpen = false,
+  embedded = false,
+  onClose,
   onSubmitTimeOff,
 }: VendorTimeOffCardProps) {
   const panelId = React.useId()
@@ -503,7 +509,7 @@ export function VendorTimeOffCard({
   const toInputId = React.useId()
   const reasonInputId = React.useId()
 
-  const [open, setOpen] = React.useState(false)
+  const [open, setOpen] = React.useState(defaultOpen || embedded)
   const [activePreset, setActivePreset] = React.useState<TimeOffPresetId | null>("rest_of_today")
   const [windowRange, setWindowRange] = React.useState(() =>
     computePresetWindow("rest_of_today", defaultDate)
@@ -599,54 +605,71 @@ export function VendorTimeOffCard({
   return (
     <section
       aria-label="Report Sick or Unavailable"
-      className="min-w-0 max-w-full rounded-xl border border-border bg-panel/60"
+      className={cn(
+        "min-w-0 max-w-full",
+        !embedded && "rounded-xl border border-border bg-panel/60"
+      )}
     >
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-controls={panelId}
-        onClick={handleToggleOpen}
-        className="flex w-full min-w-0 items-center justify-between gap-2.5 rounded-xl px-3.5 py-3 text-left transition-colors hover:bg-panel focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-      >
-        <div className="flex min-w-0 items-center gap-2.5">
-          <span
-            aria-hidden="true"
-            className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-warning-muted text-warning"
-          >
-            <ClockIcon className="size-4" />
-          </span>
-          <div className="min-w-0">
-            <span className="block truncate text-sm font-semibold text-title">
-              Report Sick / Unavailable
+      {!embedded && (
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={panelId}
+          onClick={handleToggleOpen}
+          className="flex w-full min-w-0 items-center justify-between gap-2.5 rounded-xl px-3.5 py-3 text-left transition-colors hover:bg-panel focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        >
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span
+              aria-hidden="true"
+              className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-warning-muted text-warning"
+            >
+              <ClockIcon className="size-4" />
             </span>
-            <span className="block truncate text-xs text-muted-foreground">{workerLabel}</span>
+            <div className="min-w-0">
+              <span className="block truncate text-sm font-semibold text-title">
+                Report Sick / Unavailable
+              </span>
+              <span className="block truncate text-xs text-muted-foreground">{workerLabel}</span>
+            </div>
           </div>
-        </div>
-        <ChevronDownIcon
-          className={cn(
-            "size-4 shrink-0 text-muted-foreground transition-transform duration-200 ease-out",
-            open && "rotate-180"
-          )}
-        />
-      </button>
+          <ChevronDownIcon
+            className={cn(
+              "size-4 shrink-0 text-muted-foreground transition-transform duration-200 ease-out",
+              open && "rotate-180"
+            )}
+          />
+        </button>
+      )}
 
       {handedBackCount !== null ? (
         <div
           role="status"
-          className="mx-3.5 mb-3 flex min-w-0 items-start gap-2 rounded-lg border border-success/25 bg-success-muted px-3 py-2 text-xs font-medium text-success"
+          className={cn(
+            "mb-3 flex min-w-0 items-start gap-2 rounded-lg border border-success/25 bg-success-muted px-3 py-2 text-xs font-medium text-success",
+            !embedded && "mx-3.5"
+          )}
         >
           <CircleCheckIcon className="mt-0.5 size-3.5 shrink-0" />
           <p className="min-w-0 break-words leading-snug">
-            Marked unavailable · {handedBackCount} job(s) handed back for replanning
+            {handedBackCount === 0
+              ? "You’re marked unavailable."
+              : `You’re marked unavailable. ${handedBackCount} ${handedBackCount === 1 ? "job" : "jobs"} sent for reassignment.`}
           </p>
         </div>
       ) : null}
 
-      {open ? (
+      {embedded && handedBackCount !== null ? (
+        <Button type="button" size="lg" className="w-full" onClick={onClose}>
+          Done
+        </Button>
+      ) : open || embedded ? (
         <form
           id={panelId}
           onSubmit={(event) => void handleSubmit(event)}
-          className="min-w-0 max-w-full space-y-3 border-t border-border/70 px-3.5 py-3.5"
+          className={cn(
+            "min-w-0 max-w-full space-y-3",
+            !embedded && "border-t border-border/70 px-3.5 py-3.5"
+          )}
         >
           <div
             className="flex min-w-0 flex-wrap gap-1.5"
@@ -781,6 +804,7 @@ export function VendorTimeOffCard({
               onClick={() => {
                 setOpen(false)
                 setError(null)
+                onClose?.()
               }}
               className="min-h-10 shrink-0"
             >

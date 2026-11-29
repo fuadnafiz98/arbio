@@ -270,50 +270,6 @@ async def _open_decision(ctx: ToolCtx, tx: Tx, args: OpenTickets, answer: Any) -
     }
 
 
-async def _open_lock_review(ctx: ToolCtx, tx: Tx, need: Any) -> tuple[Any, bool]:
-    goal_key = f"lock-review:need:{need['id']}"
-    existing = await tx.first(
-        tx.select(tickets, tickets.c.goal_key == goal_key, tickets.c.status != "cancelled")
-        .order_by(tickets.c.id.desc())
-        .limit(1)
-    )
-    if existing is not None:
-        return existing, False
-    unit_id = ctx.case["unit_id"]
-    work_type = need["hypothesis"]
-    route = await assignment_routing.new_route(tx, ctx.services, unit_id, work_type, ctx.case_id)
-    decision = route["initial"]
-    name = {
-        assignment_routing.INTERIOR_LOCK: "interior lock",
-        assignment_routing.EXTERIOR_LOCK: "exterior lock",
-        assignment_routing.UNKNOWN_LOCK: "lock location",
-    }[work_type]
-    return await ticket_service.create(
-        tx,
-        ctx.services,
-        type="handover",
-        kind=assignment_routing.LOCK_REVIEW,
-        title=f"Review {name} work",
-        owner_type="team",
-        owner_ref=decision["team"],
-        case_id=ctx.case_id,
-        need_id=need["id"],
-        unit_id=unit_id,
-        reservation_id=ctx.case["reservation_id"],
-        brief={
-            "body": (
-                "Confirm safe access and the work required. This handover does not authorize "
-                "entry, a vendor visit or a repair."
-            ),
-            "assignment_route": route,
-        },
-        goal_key=goal_key,
-        due_at=ctx.now(),
-        proof_type="staff_note",
-        status=decision["status"],
-    )
-
-
 @registry.register(
     "open_tickets",
     OpenTickets,
@@ -342,11 +298,37 @@ async def open_tickets(ctx: ToolCtx, tx: Tx, args: OpenTickets) -> dict[str, Any
         need = await tx.get(needs, spec.need_id) if spec.need_id else ctx.need
         if (
             need
+            and need["assignment_identity"]
+            and need["situation_type"] == "default_unknown"
+            and spec.type != "handover"
+        ):
+            raise ToolError("This report needs team review before opening specialist work")
+        if (
+            need
             and ctx.case
             and need["case_id"] == ctx.case_id
-            and need["hypothesis"] in assignment_routing.LOCK_WORK
+            and (
+                need["hypothesis"] in assignment_routing.LOCK_WORK
+                or (need["assignment_identity"] and spec.type == "handover")
+            )
         ):
-            row, was_created = await _open_lock_review(ctx, tx, need)
+            lock_work = need["hypothesis"] in assignment_routing.LOCK_WORK
+            if lock_work:
+                row, was_created = await assignment_routing.open_handover(
+                    tx, services, ctx.case, need
+                )
+            else:
+                row = await tx.first(
+                    tx.select(
+                        tickets,
+                        tickets.c.need_id == need["id"],
+                        tickets.c.kind == assignment_routing.WORK_REVIEW,
+                        tickets.c.status != "cancelled",
+                    ).order_by(tickets.c.id.desc())
+                )
+                if row is None:
+                    raise ToolError("Intake has no assignment handover for this need")
+                was_created = False
             ids.append(row["id"])
             created.append(
                 {
@@ -360,7 +342,11 @@ async def open_tickets(ctx: ToolCtx, tx: Tx, args: OpenTickets) -> dict[str, Any
                     "goal_key": row["goal_key"],
                     "assignment": row["brief"]["assignment_route"]["initial"],
                     "type": "handover",
-                    "guest_update": "The team is reviewing the lock report. No vendor estimate was requested.",
+                    "guest_update": (
+                        "The team is reviewing the lock report. No vendor estimate was requested."
+                        if lock_work
+                        else "The team has the report for review."
+                    ),
                 }
             )
             continue

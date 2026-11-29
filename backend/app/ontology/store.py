@@ -100,6 +100,10 @@ def _invalidate(tx: Tx) -> None:
     tx.after_commit(lambda org=tx.org: ground.invalidate(org))
 
 
+def _protected_statuses(preserve_certified: bool) -> tuple[str, ...]:
+    return ("retired", "certified") if preserve_certified else ("retired",)
+
+
 async def summary(tx: Tx) -> dict[str, Any]:
     out: dict[str, dict[str, int]] = {}
     for kind, table in TABLE_MAP.items():
@@ -177,15 +181,10 @@ async def upsert_predicate(
 ) -> Row:
     parsed = data if isinstance(data, PredicateIn) else PredicateIn.model_validate(data)
     now = _now(services)
-    existing = await tx.first(
-        tx.select(ontology_predicates, ontology_predicates.c.slug == parsed.slug)
-    )
-    if existing and preserve_certified and existing["status"] == "certified":
-        return existing
-
+    slug = parsed.slug.strip()
     values = {
         "organisation_id": tx.org,
-        "slug": parsed.slug.strip(),
+        "slug": slug,
         "value_type": parsed.value_type,
         "allowed_values": _scrub_obj(services, parsed.allowed_values),
         "resolver_kind": parsed.resolver_kind,
@@ -204,10 +203,13 @@ async def upsert_predicate(
         .on_conflict_do_update(
             constraint="uq_ontology_predicates_org_slug",
             set_={k: v for k, v in values.items() if k not in ("organisation_id", "slug")},
+            where=ontology_predicates.c.status.not_in(_protected_statuses(preserve_certified)),
         )
         .returning(ontology_predicates)
     )
-    row = await tx.one(stmt)
+    row = await tx.first(stmt)
+    if row is None:
+        return await tx.one(tx.select(ontology_predicates, ontology_predicates.c.slug == slug))
     _invalidate(tx)
     return row
 
@@ -222,17 +224,6 @@ async def upsert_system(
 ) -> Row:
     parsed = data if isinstance(data, SystemIn) else SystemIn.model_validate(data)
     now = _now(services)
-    existing = await tx.first(
-        tx.select(
-            ontology_systems,
-            ontology_systems.c.scope_type == parsed.scope_type,
-            ontology_systems.c.scope_id == parsed.scope_id,
-            ontology_systems.c.system_kind == parsed.system_kind,
-        )
-    )
-    if existing and preserve_certified and existing["status"] == "certified":
-        return existing
-
     vendor_id = parsed.preferred_vendor_id
     if vendor_id is None and parsed.preferred_vendor_name:
         vrow = await tx.first(tx.select(vendors, vendors.c.name == parsed.preferred_vendor_name))
@@ -266,10 +257,20 @@ async def upsert_system(
                 for k, v in values.items()
                 if k not in ("organisation_id", "scope_type", "scope_id", "system_kind")
             },
+            where=ontology_systems.c.status.not_in(_protected_statuses(preserve_certified)),
         )
         .returning(ontology_systems)
     )
-    row = await tx.one(stmt)
+    row = await tx.first(stmt)
+    if row is None:
+        return await tx.one(
+            tx.select(
+                ontology_systems,
+                ontology_systems.c.scope_type == parsed.scope_type,
+                ontology_systems.c.scope_id == parsed.scope_id,
+                ontology_systems.c.system_kind == parsed.system_kind,
+            )
+        )
     _invalidate(tx)
     return row
 
@@ -293,8 +294,8 @@ async def upsert_edge(
         where.append(ontology_edges.c.scope_id.is_(None))
     else:
         where.append(ontology_edges.c.scope_id == parsed.scope_id)
-    existing = await tx.first(tx.select(ontology_edges, *where))
-    if existing and preserve_certified and existing["status"] == "certified":
+    existing = await tx.first(tx.select(ontology_edges, *where).with_for_update())
+    if existing and existing["status"] in _protected_statuses(preserve_certified):
         return existing
 
     values = {

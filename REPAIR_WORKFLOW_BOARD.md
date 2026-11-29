@@ -568,3 +568,13 @@ All 14 parallel non-overlapping UI & QA lanes (9 disjoint write lanes + 5 read-o
 Stopping here as requested.
 
 Codex/Sol closed the backend findings in Gemini's final review. Retrying a correction after a decline creates a fresh assignment. Reasons use scoped redaction. Invalid replay IDs are rejected. All-blocked proposals stay blocked, including legacy rows. Confirmation checks external permission before taking the calendar writer lock, then checks the authorization context and actual slots again before saving. Five targeted planning/permission cases and all seven operating-lesson tests passed after these changes. The review servers were restarted with paid model calls disabled and their saved results preserved.
+
+### 040 · Independent browser check of assignment learning
+
+The earlier lock demonstration established one routing example. It did not establish learning for previously unseen work. On a fresh database, a dishwasher fault originally created a vendor estimate without a team handover that a lead could correct.
+
+In the later live browser run, three independent guest stays at Lindenhof produced proven human assignments for a bedroom-window fault. The sources were tickets #125, #127 and #129. Repeating the first complaint kept the count at one. Approval remained unavailable at one and two stays. One paraphrase initially missed the team card. The lead classified the original report, assigned it and recorded proof. A lead then approved lesson #3. Hannah’s first report in case #19 created ticket #136 directly in Property Management DE. The stored decision cited all three supporting tickets and checked current staff coverage. The same wording at Kanalblick created ticket #135 with the same work type and held it for Central Ops.
+
+The isolated test used live guest intake, browser-operated staff roles, manual execution of the nightly review, and a simulated clock jump to the next stay. The normal three-stay threshold was active. These results establish a change in team routing. They do not measure guest satisfaction or model answer quality. The operating lesson guide documents the approval gates and the separate one-stay demo setting.
+
+In a separate same-version dishwasher run, fresh booking Julia received handover #127 in Property Management DE based on Sarah’s proven handover #125 and approved lesson #1. Sarah’s vendor estimate #126 remained a separate ticket. This recording used the explicit one-stay simulation setting. The [blind three-stay recording](e2e-recordings/learning-review/blind-production-learning.mp4) uses the standard threshold.

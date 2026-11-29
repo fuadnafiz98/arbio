@@ -6,7 +6,9 @@ from datetime import date, datetime
 
 from app.api.ui import schema
 from app.db.session import Row
+from app.feedback.reply import flaggable
 from app.planning.demand import work_notes
+from app.tickets.decisions import repair_authorized
 from app.timeutil import DEFAULT_ZONE as BERLIN
 
 
@@ -62,6 +64,7 @@ def unit(row: Row, layers: dict[str, Row]) -> schema.ArbioUnit:
         sku=raw.get("sku") or "",
         city=city,
         property_name=prop["name"] or "" if prop else "",
+        building_id=row["building_id"],
         building_name=building["name"] or "" if building else "",
         address=city,
         bedrooms=raw.get("bedrooms") or 0,
@@ -256,6 +259,7 @@ def job(row: Row, updates: Iterable[Row] = ()) -> schema.FieldJob:
             logs.append(log)
     brief = row["brief"]
     pack = brief.get("pack") or {}
+    quote = brief.get("quote") or {}
     planned = row["planned_at"].astimezone(BERLIN) if row["planned_at"] else None
     result = row["result"] or {}
     status = {"proven": "finished", "closed": "finished", "accepted": "in_progress"}.get(
@@ -279,6 +283,9 @@ def job(row: Row, updates: Iterable[Row] = ()) -> schema.FieldJob:
         raw_status=row["status"],
         proof_type=row["proof_type"],
         quote_required=bool(brief.get("quote_required")),
+        approved_quote_decision_id=quote.get("decision_ticket_id")
+        if quote.get("status") == "approved" and repair_authorized(row)
+        else None,
         cost_estimate_eur=row["cost_estimate_eur"],
         budget_ceiling_eur=row["budget_ceiling_eur"],
         proof_logs=logs,
@@ -346,8 +353,12 @@ def message(row: Row, conv: Row) -> schema.ChatMessage:
     if modality == "call_summary":
         modality = "audio_call_transcript"
     status = row["delivery_status"]
-    if status in (None, "received", "sent"):
+    if status == "received":
         status = "delivered"
+    elif status == "sent":
+        status = "submitted"
+    elif status == "read":
+        status = "guest_acknowledged"
     if status not in schema.DeliveryStatus.__args__:
         status = "delivery_unknown"
     return schema.ChatMessage(
@@ -359,6 +370,7 @@ def message(row: Row, conv: Row) -> schema.ChatMessage:
         direction="incoming" if incoming else "outgoing",
         modality=modality,
         author_kind=sender,
+        reply_feedback_id=str(row["id"]) if flaggable(row) else None,
         sent_by=row["sender_name"],
         language=row["language"] or "en",
         attachments=files,
@@ -373,9 +385,10 @@ def conversation(
     pack = row["pack_metadata"]
     read_at = row["staff_read_at"]
     read_id = row["staff_read_message_id"] or 0
-    new_inbound = any(
-        m["direction"] == "in" and (m["source"] != "pack" or read_at) and m["id"] > read_id
+    unread_message_count = sum(
+        1
         for m in thread
+        if m["direction"] == "in" and (m["source"] != "pack" or read_at) and m["id"] > read_id
     )
     latest = thread[-1] if thread else None
     latest_at = pack.get("latestActivityAt") if latest and latest["source"] == "pack" else None
@@ -386,7 +399,9 @@ def conversation(
         recipient_name=pack.get("recipientName")
         or (stay["guest_name"] if stay else None)
         or row["counterpart_ref"],
-        has_unread_messages=new_inbound or (not read_at and bool(pack.get("hasUnreadMessages"))),
+        has_unread_messages=bool(unread_message_count)
+        or (not read_at and bool(pack.get("hasUnreadMessages"))),
+        unread_message_count=unread_message_count,
         speaker="human_staff" if case and case["mode"] == "person" else "ai",
         speaker_pinned=bool(case and case["mode"] == "person"),
         latest_interaction_id=external_id(latest) if latest else None,

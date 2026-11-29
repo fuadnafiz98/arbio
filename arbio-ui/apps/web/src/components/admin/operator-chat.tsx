@@ -2,19 +2,19 @@ import * as React from "react"
 import { Badge } from "@workspace/ui/components/badge"
 import { Button } from "@workspace/ui/components/button"
 import {
-  BotIcon,
+  ArrowUpIcon,
   CalendarIcon,
   CheckIcon,
+  ChevronDownIcon,
   CircleCheckIcon,
   ClockIcon,
+  LayersIcon,
   RefreshIcon,
-  SendIcon,
+  SparklesIcon,
   TriangleAlertIcon,
-  UserIcon,
   XIcon,
 } from "@workspace/ui/components/icons"
 import { Spinner } from "@workspace/ui/components/spinner"
-import { Textarea } from "@workspace/ui/components/textarea"
 import { cn } from "@workspace/ui/lib/utils"
 
 import type { DevActorClaims } from "@/data/types"
@@ -55,6 +55,12 @@ interface PendingRetry {
   assignmentMode: AssignmentMode
 }
 
+const QUICK_PROMPTS = [
+  "What did we promise this guest, and when does the next guest arrive?",
+  "Draft a calm private reply to the latest guest message.",
+  "Assign the selected tickets before the next guest arrives.",
+] as const
+
 const dateDayFormatter = new Intl.DateTimeFormat("en-GB", {
   day: "numeric",
   month: "short",
@@ -92,7 +98,7 @@ function parseDate(value?: string | null): Date | null {
 function formatLocalTimestamp(value?: string | null): string | null {
   const date = parseDate(value)
   if (!date) return null
-  return `${dateDayFormatter.format(date)}, ${timeWithTzFormatter.format(date)}`
+  return `${dateDayFormatter.format(date)}, ${timeFormatter.format(date)}`
 }
 
 function formatLocalWindow(start?: string | null, end?: string | null): string | null {
@@ -207,24 +213,42 @@ function isBlockedTicket(ticket: ProposalTicket): boolean {
   return normalized === "open" || normalized === "blocked" || normalized === "unassigned"
 }
 
+const TEAM_LABELS: Record<string, string> = {
+  central_ops: "Central Operations",
+  property_management_de: "Property Management DE",
+  property_management_at: "Property Management AT",
+  guest_comm: "Guest Communication",
+  maintenance_de: "Maintenance DE",
+  housekeeping_de: "Housekeeping DE",
+}
+
 function formatAssignee(
   workerName?: string | null,
   vendorName?: string | null,
-  ownerRef?: string | null
+  ownerRef?: string | null,
+  vendorNames?: ReadonlyMap<string, string>
 ): string {
   if (workerName && vendorName && workerName !== vendorName) {
     return `${workerName} (${vendorName})`
   }
   if (workerName) return workerName
   if (vendorName) return vendorName
-  if (ownerRef) return ownerRef.replaceAll("_", " ")
+  if (ownerRef) {
+    const trimmed = ownerRef.trim()
+    if (TEAM_LABELS[trimmed]) return TEAM_LABELS[trimmed]
+    const resolvedVendor = vendorNames?.get(trimmed)
+    if (resolvedVendor) return resolvedVendor
+    if (/^\d+$/.test(trimmed)) return `Vendor #${trimmed}`
+    return trimmed.replaceAll("_", " ")
+  }
   return "Unassigned"
 }
 
 function buildTicketDiff(
   ticket: ProposalTicket,
   currentAvailable?: AvailableTicket,
-  proposalStatus?: string
+  proposalStatus?: string,
+  vendorNames?: ReadonlyMap<string, string>
 ): { before: string; after: string } | null {
   const hasExplicitPrevious = Boolean(
     ticket.previous_worker_name ||
@@ -234,7 +258,7 @@ function buildTicketDiff(
       ticket.previous_start
   )
 
-  const proposedAssignee = formatAssignee(ticket.worker_name, ticket.vendor_name, null)
+  const proposedAssignee = formatAssignee(ticket.worker_name, ticket.vendor_name, null, vendorNames)
   const proposedWindow = formatLocalWindow(ticket.start, ticket.end)
   const proposedSummary = [
     proposedAssignee !== "Unassigned" ? proposedAssignee : null,
@@ -247,7 +271,8 @@ function buildTicketDiff(
     const prevAssignee = formatAssignee(
       ticket.previous_worker_name,
       ticket.previous_vendor_name,
-      ticket.previous_owner_ref
+      ticket.previous_owner_ref,
+      vendorNames
     )
     const prevWindow = formatLocalWindow(ticket.previous_start, ticket.previous_end)
     const before = [
@@ -259,7 +284,7 @@ function buildTicketDiff(
       .join(" · ")
     const after =
       proposedSummary ||
-      `${formatAssignee(ticket.worker_name, ticket.vendor_name, ticket.owner_ref)} (${formatStatusLabel(ticket.status)})`
+      `${formatAssignee(ticket.worker_name, ticket.vendor_name, ticket.owner_ref, vendorNames)} (${formatStatusLabel(ticket.status)})`
     if (before && after && before !== after) return { before, after }
   }
 
@@ -268,7 +293,7 @@ function buildTicketDiff(
     const currentWorker = currentAvailable?.worker_name ?? null
     const currentVendor = currentAvailable?.vendor_name ?? null
     const currentStatus = currentAvailable?.status ?? ticket.ticket_status ?? "open"
-    const beforeAssignee = formatAssignee(currentWorker, currentVendor, currentOwner)
+    const beforeAssignee = formatAssignee(currentWorker, currentVendor, currentOwner, vendorNames)
     const before = `${beforeAssignee} (${formatStatusLabel(currentStatus)})`
     return { before, after: proposedSummary }
   }
@@ -284,7 +309,7 @@ function buildTicketDiff(
     const statusDiffers = currentAvailable.status !== (ticket.ticket_status ?? ticket.status)
     const ownerDiffers = currentOwner !== ticketVendor
     if (statusDiffers || ownerDiffers) {
-      const before = `${formatAssignee(currentAvailable.worker_name, currentAvailable.vendor_name, currentAvailable.owner_ref)} (${formatStatusLabel(currentAvailable.status)})`
+      const before = `${formatAssignee(currentAvailable.worker_name, currentAvailable.vendor_name, currentAvailable.owner_ref, vendorNames)} (${formatStatusLabel(currentAvailable.status)})`
       return { before, after: proposedSummary }
     }
   }
@@ -294,21 +319,22 @@ function buildTicketDiff(
 
 function formatSourceReceipt(source: ChatSource): string {
   const kind = (source.kind || "record").replaceAll("_", " ")
-  const idText = source.id !== undefined && source.id !== null && String(source.id).trim() !== ""
-    ? String(source.id).trim()
-    : ""
+  const idText =
+    source.id !== undefined && source.id !== null && String(source.id).trim() !== ""
+      ? String(source.id).trim()
+      : ""
   const label = (source.label || "").trim()
 
   if (kind === "ticket" && idText) {
-    if (!label) return `ticket #${idText}`
-    return label.includes(`#${idText}`) ? label : `ticket #${idText} · ${label}`
+    if (!label) return `Ticket #${idText}`
+    return label.includes(`#${idText}`) ? label : `Ticket #${idText} · ${label}`
   }
   if (kind === "case" && idText) {
-    if (!label) return `case #${idText}`
-    return label.includes(`#${idText}`) ? label : `case #${idText} · ${label}`
+    if (!label) return `Case #${idText}`
+    return label.includes(`#${idText}`) ? label : `Case #${idText} · ${label}`
   }
   if (label) {
-    return label.toLowerCase().startsWith(kind.toLowerCase()) ? label : `${kind} · ${label}`
+    return label
   }
   return idText ? `${kind} #${idText}` : kind
 }
@@ -327,7 +353,7 @@ function formatAppliedReceipt(tickets: ProposalTicket[]): string {
   ].filter(Boolean)
 
   if (offeredCount > 0 && exceptions.length > 0) {
-    return `Confirmed ${offeredCount} assignment ${offeredCount === 1 ? "offer" : "offers"} (${exceptions.join(", ")}). Operations plan updated.`
+    return `Confirmed ${offeredCount} assignment ${offeredCount === 1 ? "offer" : "offers"} (${exceptions.join(", ")}).`
   }
   if (offeredCount > 0) {
     return `Confirmed ${offeredCount} assignment ${offeredCount === 1 ? "offer" : "offers"}. Operations plan updated.`
@@ -351,7 +377,7 @@ function renderInlineMarkdown(text: string): React.ReactNode[] {
       nodes.push(
         <code
           key={key++}
-          className="rounded bg-muted px-1 py-0.5 font-mono text-[0.75rem] break-all text-title"
+          className="rounded bg-muted/80 px-1 py-0.5 font-mono text-[12px] break-all text-title"
         >
           {token.slice(1, -1)}
         </code>
@@ -467,24 +493,18 @@ function MarkdownContent({ text }: { text: string }) {
   if (!blocks.length) return null
 
   return (
-    <div className="min-w-0 space-y-2 break-words text-foreground">
+    <div className="min-w-0 space-y-2 break-words text-sm leading-relaxed text-pretty text-foreground">
       {blocks.map((block, index) => {
         if (block.type === "heading") {
           return (
-            <p
-              key={index}
-              className={cn(
-                "font-semibold text-title break-words",
-                block.level <= 2 ? "text-sm" : "text-[0.8125rem]"
-              )}
-            >
+            <p key={index} className="font-semibold text-title break-words">
               {renderInlineMarkdown(block.text)}
             </p>
           )
         }
         if (block.type === "ul") {
           return (
-            <ul key={index} className="list-disc space-y-1 pl-4 leading-relaxed">
+            <ul key={index} className="list-disc space-y-1 pl-4">
               {block.items.map((item, itemIndex) => (
                 <li key={itemIndex} className="break-words">
                   {renderInlineMarkdown(item)}
@@ -495,7 +515,7 @@ function MarkdownContent({ text }: { text: string }) {
         }
         if (block.type === "ol") {
           return (
-            <ol key={index} className="list-decimal space-y-1 pl-4 leading-relaxed">
+            <ol key={index} className="list-decimal space-y-1 pl-4">
               {block.items.map((item, itemIndex) => (
                 <li key={itemIndex} className="break-words">
                   {renderInlineMarkdown(item)}
@@ -505,7 +525,7 @@ function MarkdownContent({ text }: { text: string }) {
           )
         }
         return (
-          <p key={index} className="leading-relaxed break-words">
+          <p key={index} className="break-words">
             {block.lines.map((line, lineIndex) => (
               <React.Fragment key={lineIndex}>
                 {lineIndex > 0 ? <br /> : null}
@@ -525,11 +545,11 @@ function proposalStatusMeta(status: string): {
 } {
   switch (status) {
     case "pending":
-      return { label: "Pending confirmation", variant: "warning" }
+      return { label: "Ready to confirm", variant: "warning" }
     case "applied":
-      return { label: "Applied", variant: "success" }
+      return { label: "Confirmed", variant: "success" }
     case "stale":
-      return { label: "Superseded / Stale", variant: "destructive" }
+      return { label: "Superseded", variant: "destructive" }
     default:
       return { label: formatStatusLabel(status), variant: "outline" }
   }
@@ -557,21 +577,179 @@ function ticketStatusBadge(ticket: ProposalTicket): {
   return { label: formatStatusLabel(ticket.ticket_status ?? ticket.status), variant: "outline" }
 }
 
+function ProposalBlock({
+  proposal,
+  availableById,
+  vendorNames,
+  isBusy,
+  isConfirming,
+  onApply,
+}: {
+  proposal: ChatProposal
+  availableById: ReadonlyMap<number, AvailableTicket>
+  vendorNames?: ReadonlyMap<string, string>
+  isBusy: boolean
+  isConfirming: boolean
+  onApply: (proposalId: number) => void
+}) {
+  const statusMeta = proposalStatusMeta(proposal.status)
+  const proposalTimestamp = formatLocalTimestamp(proposal.applied_at ?? proposal.created_at)
+  const canConfirm =
+    proposal.status === "pending" && proposal.tickets.some((t) => t.status === "proposed")
+
+  return (
+    <div
+      className={cn(
+        "min-w-0 overflow-hidden rounded-xl border bg-panel/60 dark:bg-white/[0.03]",
+        proposal.status === "stale"
+          ? "border-border/50 opacity-75"
+          : proposal.status === "applied"
+            ? "border-success/35"
+            : "border-border/80"
+      )}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 px-3 py-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <CalendarIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <span className="text-xs font-medium text-title">Plan #{proposal.id}</span>
+          <Badge variant={statusMeta.variant} className="text-[11px]">
+            {statusMeta.label}
+          </Badge>
+        </div>
+        {proposalTimestamp && (
+          <span className="font-mono text-[11px] tabular-nums text-faint">{proposalTimestamp}</span>
+        )}
+      </div>
+
+      <div className="divide-y divide-border/50">
+        {proposal.tickets.map((ticket) => {
+          const held = isHeldForReview(ticket)
+          const blocked = isBlockedTicket(ticket)
+          const badgeMeta = ticketStatusBadge(ticket)
+          const assignee = formatAssignee(ticket.worker_name, ticket.vendor_name, null, vendorNames)
+          const windowLabel = formatLocalWindow(ticket.start, ticket.end)
+          const diff = buildTicketDiff(
+            ticket,
+            availableById.get(ticket.id),
+            proposal.status,
+            vendorNames
+          )
+
+          return (
+            <div key={ticket.id} className="min-w-0 space-y-1 px-3 py-2.5 text-xs">
+              <div className="flex min-w-0 items-start justify-between gap-2">
+                <p className="min-w-0 flex-1 break-words font-medium text-title">
+                  <span className="font-mono text-muted-foreground">#{ticket.id}</span>{" "}
+                  {ticket.title}
+                </p>
+                <Badge variant={badgeMeta.variant} className="shrink-0 text-[10px]">
+                  {badgeMeta.label}
+                </Badge>
+              </div>
+
+              {!blocked && !held && (assignee !== "Unassigned" || windowLabel) && (
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-muted-foreground">
+                  {assignee !== "Unassigned" && (
+                    <span className="font-medium text-foreground">{assignee}</span>
+                  )}
+                  {windowLabel && (
+                    <span className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums">
+                      <ClockIcon className="size-3 shrink-0" aria-hidden="true" />
+                      <span>{windowLabel}</span>
+                    </span>
+                  )}
+                  {typeof ticket.travel_minutes === "number" && (
+                    <span className="text-faint">· {ticket.travel_minutes} min travel</span>
+                  )}
+                </div>
+              )}
+
+              {diff && (
+                <p className="text-[11px] leading-snug break-words text-muted-foreground">
+                  <span>{diff.before}</span>
+                  <span className="mx-1 text-faint" aria-hidden="true">
+                    →
+                  </span>
+                  <span className="font-medium text-title">{diff.after}</span>
+                </p>
+              )}
+
+              {ticket.reason && (
+                <p
+                  className={cn(
+                    "flex items-start gap-1.5 break-words text-[11px] leading-snug",
+                    held
+                      ? "text-warning"
+                      : blocked
+                        ? "text-destructive"
+                        : "text-muted-foreground"
+                  )}
+                >
+                  {(blocked || held) && (
+                    <TriangleAlertIcon className="mt-0.5 size-3 shrink-0" aria-hidden="true" />
+                  )}
+                  <span className="min-w-0 break-words">{ticket.reason}</span>
+                </p>
+              )}
+            </div>
+          )
+        })}
+      </div>
+
+      {canConfirm && (
+        <div className="flex items-center justify-end gap-2 border-t border-border/60 bg-background/60 px-3 py-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="tactile"
+            disabled={isBusy}
+            onClick={() => onApply(proposal.id)}
+          >
+            {isConfirming ? (
+              <>
+                <Spinner role="presentation" aria-hidden="true" className="size-3.5" />
+                <span>Confirming…</span>
+              </>
+            ) : (
+              <>
+                <CircleCheckIcon className="size-3.5" aria-hidden="true" />
+                <span>Confirm assignments</span>
+              </>
+            )}
+          </Button>
+        </div>
+      )}
+
+      {proposal.status === "pending" && !canConfirm && (
+        <div className="border-t border-border/60 px-3 py-2 text-[11px] text-muted-foreground">
+          No schedulable offers yet — resolve held or blocked items first.
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function OperatorChatPanel({
   caseId,
   actor,
+  vendorNames,
   onPlanUpdated,
+  composerContentRef,
 }: {
   caseId: number
   actor: DevActorClaims
+  vendorNames?: ReadonlyMap<string, string>
   onPlanUpdated?: () => void
+  composerContentRef?: React.Ref<HTMLDivElement>
 }) {
   return (
     <OperatorChatPanelInner
       key={`${actor.sub}:${actor.team ?? ""}:${caseId}`}
       caseId={caseId}
       actor={actor}
+      vendorNames={vendorNames}
       onPlanUpdated={onPlanUpdated}
+      composerContentRef={composerContentRef}
     />
   )
 }
@@ -579,21 +757,25 @@ export function OperatorChatPanel({
 function OperatorChatPanelInner({
   caseId,
   actor,
+  vendorNames,
   onPlanUpdated,
+  composerContentRef,
 }: {
   caseId: number
   actor: DevActorClaims
+  vendorNames?: ReadonlyMap<string, string>
   onPlanUpdated?: () => void
+  composerContentRef?: React.Ref<HTMLDivElement>
 }) {
   const [chat, setChat] = React.useState<OperatorChat | null>(null)
   const [text, setText] = React.useState("")
   const [selected, setSelected] = React.useState<number[]>([])
   const [progress, setProgress] = React.useState<Progress[]>([])
+  const [pendingUserText, setPendingUserText] = React.useState<string | null>(null)
   const [error, setError] = React.useState("")
   const [staleWarning, setStaleWarning] = React.useState("")
   const [statusNotice, setStatusNotice] = React.useState("")
   const [isLoading, setIsLoading] = React.useState(true)
-  const [isStarting, setIsStarting] = React.useState(false)
   const [isStreaming, setIsStreaming] = React.useState(false)
   const [applyingProposalId, setApplyingProposalId] = React.useState<number | null>(null)
   const [failedTurn, setFailedTurn] = React.useState<{
@@ -607,9 +789,10 @@ function OperatorChatPanelInner({
   const retryRef = React.useRef<PendingRetry | null>(null)
   const streamControllerRef = React.useRef<AbortController | null>(null)
   const applyingRef = React.useRef(false)
-  const pickerInitializedForChatRef = React.useRef<number | null>(null)
+  const scrollRef = React.useRef<HTMLDivElement>(null)
+  const pickerRef = React.useRef<HTMLDivElement>(null)
 
-  const isBusy = isLoading || isStarting || isStreaming || applyingProposalId !== null
+  const isBusy = isLoading || isStreaming || applyingProposalId !== null
 
   const applyChatUpdate = React.useCallback((nextChat: OperatorChat | null) => {
     setChat(nextChat)
@@ -619,22 +802,33 @@ function OperatorChatPanelInner({
       const pruned = prev.filter((id) => validIds.has(id))
       return pruned.length === prev.length ? prev : pruned
     })
-    if (nextChat && pickerInitializedForChatRef.current !== nextChat.id) {
-      pickerInitializedForChatRef.current = nextChat.id
-      setPickerOpen(available.length > 0 && available.length <= 5)
-    } else if (!nextChat) {
-      pickerInitializedForChatRef.current = null
-      setPickerOpen(false)
-    }
   }, [])
 
-  // Abort any in-flight stream cleanly on unmount (or caseId/actor remount).
   React.useEffect(() => {
     return () => {
       streamControllerRef.current?.abort()
       streamControllerRef.current = null
     }
   }, [])
+
+  // Close ticket picker on outside click or Escape.
+  React.useEffect(() => {
+    if (!pickerOpen) return
+    const handlePointerDown = (event: MouseEvent) => {
+      if (pickerRef.current && !pickerRef.current.contains(event.target as Node)) {
+        setPickerOpen(false)
+      }
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setPickerOpen(false)
+    }
+    document.addEventListener("mousedown", handlePointerDown)
+    document.addEventListener("keydown", handleKeyDown)
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown)
+      document.removeEventListener("keydown", handleKeyDown)
+    }
+  }, [pickerOpen])
 
   React.useEffect(() => {
     const controller = new AbortController()
@@ -658,10 +852,21 @@ function OperatorChatPanelInner({
     return () => controller.abort()
   }, [actor, caseId, attempt, applyChatUpdate])
 
+  const messageCount = chat?.messages?.length ?? 0
+  const progressCount = progress.length
+
+  // Keep the chat stream scrolled to the latest event/message.
+  React.useEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    el.scrollTop = el.scrollHeight
+  }, [messageCount, progressCount, pendingUserText, isStreaming])
+
   const handleReload = React.useCallback(() => {
     streamControllerRef.current?.abort()
     streamControllerRef.current = null
     setIsStreaming(false)
+    setPendingUserText(null)
     setIsLoading(true)
     setProgress([])
     setError("")
@@ -669,68 +874,68 @@ function OperatorChatPanelInner({
     reload()
   }, [])
 
-  const handleStartChat = React.useCallback(async () => {
-    if (isBusy) return
-    setIsStarting(true)
-    setError("")
-    setStaleWarning("")
-    setStatusNotice("")
-    try {
-      const created = await createChat(actor, caseId)
-      applyChatUpdate(created)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not start private chat.")
-    } finally {
-      setIsStarting(false)
-    }
-  }, [actor, applyChatUpdate, caseId, isBusy])
+  const ensureChat = React.useCallback(async (): Promise<OperatorChat> => {
+    if (chat) return chat
+    const created = await createChat(actor, caseId)
+    applyChatUpdate(created)
+    return created
+  }, [actor, applyChatUpdate, caseId, chat])
 
   const executeTurn = React.useCallback(
     async (rawText: string, ticketIds: number[], assignmentMode: AssignmentMode) => {
       const trimmed = rawText.trim()
-      if (isBusy || !chat || !trimmed) return
+      if (isBusy || !trimmed) return
 
-      const validTicketIds = new Set((chat.available_tickets ?? []).map((t) => t.id))
-      const sortedSelected = [...new Set(ticketIds)]
-        .filter((id) => validTicketIds.has(id))
-        .sort((a, b) => a - b)
-
-      if (assignmentMode === "apply" && sortedSelected.length === 0) {
-        setError("Select at least one ticket before assigning.")
-        return
-      }
-
-      const signature = JSON.stringify([chat.id, trimmed, sortedSelected, assignmentMode])
-      if (retryRef.current?.signature !== signature) {
-        retryRef.current = {
-          signature,
-          key: crypto.randomUUID(),
-          text: trimmed,
-          ticketIds: sortedSelected,
-          assignmentMode,
-        }
-      }
-      const requestKey = retryRef.current.key
+      setPickerOpen(false)
+      setIsStreaming(true)
+      setPendingUserText(trimmed)
+      setError("")
+      setStaleWarning("")
+      setStatusNotice("")
+      setFailedTurn(null)
+      setProgress([{ kind: "connect", label: "Starting private copilot turn" }])
 
       streamControllerRef.current?.abort()
       const controller = new AbortController()
       streamControllerRef.current = controller
 
-      const prevAppliedIds = new Set(
-        (chat.proposals ?? []).filter((p) => p.status === "applied").map((p) => p.id)
-      )
-
-      setIsStreaming(true)
-      setError("")
-      setStaleWarning("")
-      setStatusNotice("")
-      setFailedTurn(null)
-      setProgress([])
-
       try {
+        const activeChat = await ensureChat()
+        if (controller.signal.aborted) return
+
+        const validTicketIds = new Set((activeChat.available_tickets ?? []).map((t) => t.id))
+        const sortedSelected = [...new Set(ticketIds)]
+          .filter((id) => validTicketIds.has(id))
+          .sort((a, b) => a - b)
+
+        if (assignmentMode === "apply" && sortedSelected.length === 0) {
+          setError("Select at least one ticket before assigning.")
+          setPendingUserText(null)
+          setProgress([])
+          return
+        }
+
+        const signature = JSON.stringify([activeChat.id, trimmed, sortedSelected, assignmentMode])
+        if (retryRef.current?.signature !== signature) {
+          retryRef.current = {
+            signature,
+            key: crypto.randomUUID(),
+            text: trimmed,
+            ticketIds: sortedSelected,
+            assignmentMode,
+          }
+        }
+        const requestKey = retryRef.current.key
+
+        const prevAppliedIds = new Set(
+          (activeChat.proposals ?? []).filter((p) => p.status === "applied").map((p) => p.id)
+        )
+
+        setProgress([])
+
         const updated = await sendTurn(
           actor,
-          chat.id,
+          activeChat.id,
           trimmed,
           sortedSelected,
           requestKey,
@@ -746,6 +951,7 @@ function OperatorChatPanelInner({
 
         applyChatUpdate(updated)
         setText("")
+        setPendingUserText(null)
         setProgress([])
         retryRef.current = null
         setFailedTurn(null)
@@ -760,14 +966,13 @@ function OperatorChatPanelInner({
           }
         }
       } catch (err) {
+        setPendingUserText(null)
         if (controller.signal.aborted || isAbortError(err)) {
-          setFailedTurn({ text: trimmed, ticketIds: sortedSelected, assignmentMode })
-          setError(
-            "Streaming cancelled. You can retry the last turn safely or reload the conversation."
-          )
+          setFailedTurn({ text: trimmed, ticketIds, assignmentMode })
+          setError("Stopped before completion. Retry safely or reload the session.")
           return
         }
-        setFailedTurn({ text: trimmed, ticketIds: sortedSelected, assignmentMode })
+        setFailedTurn({ text: trimmed, ticketIds, assignmentMode })
         setError(err instanceof Error ? err.message : "Could not complete the request.")
       } finally {
         if (streamControllerRef.current === controller) {
@@ -776,7 +981,7 @@ function OperatorChatPanelInner({
         setIsStreaming(false)
       }
     },
-    [actor, applyChatUpdate, chat, isBusy, onPlanUpdated]
+    [actor, applyChatUpdate, ensureChat, isBusy, onPlanUpdated]
   )
 
   const handleSubmit = React.useCallback(
@@ -852,8 +1057,14 @@ function OperatorChatPanelInner({
     () => (chat?.available_tickets ?? []) as AvailableTicket[],
     [chat]
   )
-  const messages = (chat?.messages ?? []) as ChatMessage[]
-  const proposals = (chat?.proposals ?? []) as ChatProposal[]
+  const messages = React.useMemo(
+    () => (chat?.messages ?? []) as ChatMessage[],
+    [chat]
+  )
+  const proposals = React.useMemo(
+    () => (chat?.proposals ?? []) as ChatProposal[],
+    [chat]
+  )
 
   const availableById = React.useMemo(() => {
     const map = new Map<number, AvailableTicket>()
@@ -862,6 +1073,29 @@ function OperatorChatPanelInner({
     }
     return map
   }, [availableTickets])
+
+  const proposalById = React.useMemo(() => {
+    const map = new Map<number, ChatProposal>()
+    for (const proposal of proposals) {
+      map.set(proposal.id, proposal)
+    }
+    return map
+  }, [proposals])
+
+  const linkedProposalIds = React.useMemo(() => {
+    const ids = new Set<number>()
+    for (const message of messages) {
+      if (message.proposal_id != null && proposalById.has(message.proposal_id)) {
+        ids.add(message.proposal_id)
+      }
+    }
+    return ids
+  }, [messages, proposalById])
+
+  const orphanProposals = React.useMemo(
+    () => proposals.filter((proposal) => !linkedProposalIds.has(proposal.id)),
+    [proposals, linkedProposalIds]
+  )
 
   const allSelected =
     availableTickets.length > 0 && selected.length === availableTickets.length
@@ -876,603 +1110,523 @@ function OperatorChatPanelInner({
     )
   }, [])
 
+  const handleOpenPicker = React.useCallback(async () => {
+    if (pickerOpen) {
+      setPickerOpen(false)
+      return
+    }
+    if (!chat && !isBusy) {
+      try {
+        await ensureChat()
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Could not load tickets in scope.")
+        return
+      }
+    }
+    setPickerOpen(true)
+  }, [chat, ensureChat, isBusy, pickerOpen])
+
   return (
     <section
       aria-label="Private operator chat"
-      className="min-w-0 space-y-3 rounded-xl border border-border bg-panel p-3.5 text-sm"
+      className="flex min-h-0 flex-1 flex-col bg-background text-sm"
     >
-      {/* Private scope header */}
-      <header className="flex min-w-0 items-start justify-between gap-2">
-        <div className="min-w-0 space-y-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <BotIcon className="size-4 shrink-0 text-title" aria-hidden="true" />
-            <h3 className="font-semibold text-title">Private copilot</h3>
-          </div>
-          <Badge
-            variant="secondary"
-            className="h-auto max-w-full whitespace-normal py-0.5 text-[11px] font-medium text-muted-foreground"
-          >
-            Internal only · Not sent to guest
-          </Badge>
+      {/* Slim privacy status strip */}
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-4 py-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="size-1.5 shrink-0 rounded-full bg-emerald-500/80" aria-hidden="true" />
+          <span className="truncate text-xs font-medium text-muted-foreground">
+            Private session · Not visible to guest
+          </span>
         </div>
-
-        <Button
+        <button
           type="button"
-          variant="ghost"
-          size="icon"
-          className="size-9 shrink-0"
           aria-label="Reload private conversation"
           title="Reload private conversation"
-          disabled={isLoading || isStarting || applyingProposalId !== null}
+          disabled={isLoading || applyingProposalId !== null}
           onClick={handleReload}
+          className="relative inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/30 motion-safe:active:scale-[0.97] disabled:opacity-40"
         >
-          <RefreshIcon
-            className={cn("size-4", isLoading && "animate-spin")}
+          <span
+            className="absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
             aria-hidden="true"
           />
-        </Button>
-      </header>
+          <RefreshIcon
+            className={cn("size-3.5", isLoading && "animate-spin")}
+            aria-hidden="true"
+          />
+        </button>
+      </div>
 
-      {/* Initial loading / Empty state */}
-      {!chat && isLoading && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="flex items-center gap-2 rounded-lg border border-border/70 bg-background/70 p-3 text-xs text-muted-foreground"
-        >
-          <Spinner role="presentation" aria-hidden="true" className="size-3.5 shrink-0" />
-          <span>Loading private conversation…</span>
-        </div>
-      )}
-
-      {!chat && !isLoading && (
-        <div className="space-y-2.5 rounded-lg border border-dashed border-border bg-background/60 p-3">
-          <p className="text-xs leading-relaxed text-muted-foreground">
-            Check recorded guest promises, verify the next arrival window, and preview or confirm
-            multi-ticket assignments before updating the operations plan. Nothing here is shared
-            with the guest.
-          </p>
-          <Button
-            type="button"
-            size="default"
-            className="min-h-9 w-full sm:w-auto"
-            disabled={isBusy}
-            onClick={() => void handleStartChat()}
+      {/* Scrollable borderless chat stream */}
+      <div
+        ref={scrollRef}
+        aria-label="Conversation messages"
+        className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4"
+      >
+        {isLoading && messages.length === 0 && !pendingUserText && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex items-center gap-2 py-6 text-xs text-muted-foreground"
           >
-            {isStarting ? (
-              <>
-                <Spinner role="presentation" aria-hidden="true" className="size-3.5" />
-                <span>Starting private chat…</span>
-              </>
-            ) : (
-              <span>Start private chat</span>
-            )}
-          </Button>
-        </div>
-      )}
+            <Spinner role="presentation" aria-hidden="true" className="size-3.5 shrink-0" />
+            <span>Loading session…</span>
+          </div>
+        )}
 
-      {/* Messages thread */}
-      {chat && messages.length > 0 && (
-        <div className="space-y-2.5" aria-label="Conversation messages">
-          {messages.map((message) => {
-            const isUser = message.role === "user"
-            const timestamp = formatLocalTimestamp(message.created_at)
-            const stepCount = message.progress?.length ?? 0
-            const sources = message.sources ?? []
+        {/* Quiet empty state with one-click prompt starters */}
+        {!isLoading && messages.length === 0 && !pendingUserText && (
+          <div className="space-y-4 py-4">
+            <div className="space-y-1">
+              <p className="text-sm font-medium text-title">Ask anything about this stay</p>
+              <p className="text-xs leading-relaxed text-pretty text-muted-foreground">
+                Check recorded promises, verify the next arrival, draft a reply, or plan ticket
+                assignments with live tool checks.
+              </p>
+            </div>
+            <div className="space-y-1.5">
+              {QUICK_PROMPTS.map((prompt) => (
+                <button
+                  key={prompt}
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => void executeTurn(prompt, selected, "propose")}
+                  className="flex w-full items-start gap-2 rounded-lg border border-border/70 bg-panel/40 px-3 py-2 text-left text-xs leading-snug text-foreground outline-none hover:bg-panel focus-visible:ring-2 focus-visible:ring-ring/30 motion-safe:active:scale-[0.99] disabled:opacity-50"
+                >
+                  <SparklesIcon
+                    className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <span className="min-w-0 text-pretty">{prompt}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
+        {/* Persisted turns */}
+        {messages.map((message) => {
+          const isUser = message.role === "user"
+          const timestamp = formatLocalTimestamp(message.created_at)
+          const stepCount = message.progress?.length ?? 0
+          const sources = message.sources ?? []
+          const inlineProposal =
+            !isUser && message.proposal_id != null
+              ? proposalById.get(message.proposal_id)
+              : undefined
+
+          if (isUser) {
             return (
-              <article
-                key={String(message.id)}
-                className={cn(
-                  "min-w-0 space-y-2 rounded-lg border p-3",
-                  isUser
-                    ? "border-border/70 bg-muted/45"
-                    : "border-border bg-background"
-                )}
-              >
-                <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
-                  <div className="flex items-center gap-1.5">
-                    {isUser ? (
-                      <UserIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                    ) : (
-                      <BotIcon className="size-3.5 shrink-0 text-title" aria-hidden="true" />
-                    )}
-                    <strong className="text-xs font-semibold text-title">
-                      {isUser ? "You" : "Copilot"}
-                    </strong>
-                  </div>
+              <article key={String(message.id)} className="flex justify-end">
+                <div className="max-w-[88%] space-y-1 rounded-2xl bg-muted/75 px-3.5 py-2.5 text-sm leading-relaxed text-foreground dark:bg-white/[0.08]">
+                  <p className="whitespace-pre-wrap break-words text-pretty">{message.text}</p>
                   {timestamp && (
                     <time
                       dateTime={message.created_at ?? undefined}
-                      className="text-[11px] tabular-nums text-muted-foreground"
+                      className="block text-right font-mono text-[10px] tabular-nums text-faint"
                     >
                       {timestamp}
                     </time>
                   )}
                 </div>
-
-                {isUser ? (
-                  <p className="whitespace-pre-wrap break-words leading-relaxed text-foreground">
-                    {message.text}
-                  </p>
-                ) : (
-                  <MarkdownContent text={message.text} />
-                )}
-
-                {stepCount > 0 && (
-                  <details className="rounded-md border border-border/70 bg-muted/35 px-2.5 py-1.5 text-xs">
-                    <summary className="flex min-h-7 cursor-pointer list-none items-center justify-between gap-2 font-medium text-muted-foreground select-none hover:text-foreground">
-                      <span>
-                        Work checked ({stepCount} {stepCount === 1 ? "step" : "steps"})
-                      </span>
-                    </summary>
-                    <ol className="mt-2 space-y-1 border-t border-border/60 pt-2">
-                      {message.progress?.map((step, index) => (
-                        <li
-                          key={`${step.kind}-${index}`}
-                          className="flex min-w-0 items-start gap-1.5 text-muted-foreground"
-                        >
-                          <CheckIcon
-                            className="mt-0.5 size-3 shrink-0 text-success"
-                            aria-hidden="true"
-                          />
-                          <span className="min-w-0 break-words">{step.label}</span>
-                        </li>
-                      ))}
-                    </ol>
-                  </details>
-                )}
-
-                {sources.length > 0 && (
-                  <div className="space-y-1 border-t border-border/60 pt-2">
-                    <span className="block text-[11px] font-medium text-muted-foreground">
-                      Sources
-                    </span>
-                    <div className="flex flex-wrap gap-1.5">
-                      {sources.map((source, index) => {
-                        const chipLabel = formatSourceReceipt(source)
-                        return (
-                          <Badge
-                            key={`${source.kind}-${String(source.id)}-${index}`}
-                            variant="outline"
-                            title={chipLabel}
-                            className="h-auto max-w-full whitespace-normal break-words py-0.5 text-[11px] font-normal text-muted-foreground"
-                          >
-                            {chipLabel}
-                          </Badge>
-                        )
-                      })}
-                    </div>
-                  </div>
-                )}
               </article>
             )
-          })}
-        </div>
-      )}
+          }
 
-      {/* Stale-409 warning banner */}
-      {staleWarning && (
-        <div
-          role="alert"
-          className="min-w-0 space-y-1.5 rounded-lg border border-warning/40 bg-warning-muted p-3 text-xs text-warning"
-        >
-          <div className="flex items-start gap-2">
-            <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-            <div className="min-w-0 space-y-1">
-              <p className="font-semibold">Schedule updated — review before confirming</p>
-              <p className="break-words leading-relaxed">{staleWarning}</p>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Assignment proposals */}
-      {chat && proposals.length > 0 && (
-        <div className="space-y-2.5" aria-label="Assignment proposals">
-          {proposals.map((proposal) => {
-            const statusMeta = proposalStatusMeta(proposal.status)
-            const proposalTimestamp = formatLocalTimestamp(
-              proposal.applied_at ?? proposal.created_at
-            )
-            const isConfirming = applyingProposalId === proposal.id
-            const offeredOrProposedCount = proposal.tickets.filter(
-              (t) => t.status === "offered" || t.status === "proposed"
-            ).length
-            const heldCount = proposal.tickets.filter(isHeldForReview).length
-            const blockedCount = proposal.tickets.filter(isBlockedTicket).length
-
-            return (
-              <div
-                key={proposal.id}
-                className={cn(
-                  "min-w-0 space-y-2.5 rounded-lg border p-3",
-                  proposal.status === "stale"
-                    ? "border-border/70 bg-muted/35 opacity-85"
-                    : proposal.status === "applied"
-                      ? "border-success/35 bg-background"
-                      : "border-border bg-background"
-                )}
-              >
-                <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
-                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                    <CalendarIcon className="size-3.5 shrink-0 text-title" aria-hidden="true" />
-                    <strong className="text-xs font-semibold text-title">
-                      Assignment proposal #{proposal.id}
-                    </strong>
-                    <Badge variant={statusMeta.variant} className="text-[11px]">
-                      {statusMeta.label}
-                    </Badge>
-                  </div>
-                  {proposalTimestamp && (
-                    <span className="text-[11px] tabular-nums text-muted-foreground">
-                      {proposalTimestamp}
+          return (
+            <article key={String(message.id)} className="min-w-0 space-y-2.5">
+              {/* Claude Code–style collapsible tool trace */}
+              {stepCount > 0 && (
+                <details className="group text-xs">
+                  <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 text-muted-foreground select-none hover:text-foreground [&::-webkit-details-marker]:hidden">
+                    <span className="size-1.5 rounded-full bg-emerald-500/80" aria-hidden="true" />
+                    <span className="font-mono text-[11px] tabular-nums">
+                      Checked {stepCount} {stepCount === 1 ? "tool" : "tools"}
                     </span>
-                  )}
-                </div>
-
-                {(offeredOrProposedCount > 0 || heldCount > 0 || blockedCount > 0) && (
-                  <p className="text-xs text-muted-foreground">
-                    {[
-                      offeredOrProposedCount > 0
-                        ? `${offeredOrProposedCount} ${proposal.status === "applied" ? "offered" : "feasible"}`
-                        : null,
-                      heldCount > 0 ? `${heldCount} on hold` : null,
-                      blockedCount > 0 ? `${blockedCount} blocked` : null,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </p>
-                )}
-
-                <div className="space-y-2">
-                  {proposal.tickets.map((ticket) => {
-                    const held = isHeldForReview(ticket)
-                    const blocked = isBlockedTicket(ticket)
-                    const badgeMeta = ticketStatusBadge(ticket)
-                    const assignee = formatAssignee(
-                      ticket.worker_name,
-                      ticket.vendor_name,
-                      null
-                    )
-                    const windowLabel = formatLocalWindow(ticket.start, ticket.end)
-                    const diff = buildTicketDiff(
-                      ticket,
-                      availableById.get(ticket.id),
-                      proposal.status
-                    )
-
-                    return (
-                      <div
-                        key={ticket.id}
-                        className={cn(
-                          "min-w-0 space-y-1.5 rounded-md border p-2.5 text-xs",
-                          held
-                            ? "border-warning/40 bg-warning-muted/35"
-                            : blocked
-                              ? "border-destructive/35 bg-destructive-muted/35"
-                              : ticket.status === "offered"
-                                ? "border-success/30 bg-success-muted/25"
-                                : "border-border/80 bg-muted/25"
-                        )}
-                      >
-                        <div className="flex min-w-0 flex-wrap items-start justify-between gap-1.5">
-                          <p className="min-w-0 flex-1 break-words font-medium text-title">
-                            #{ticket.id} {ticket.title}
-                          </p>
-                          <Badge variant={badgeMeta.variant} className="shrink-0 text-[11px]">
-                            {badgeMeta.label}
-                          </Badge>
-                        </div>
-
-                        {!blocked && !held && (assignee !== "Unassigned" || windowLabel) && (
-                          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-muted-foreground">
-                            {assignee !== "Unassigned" && (
-                              <span className="font-medium text-foreground break-words">
-                                {assignee}
-                              </span>
-                            )}
-                            {windowLabel && (
-                              <span className="inline-flex items-center gap-1 tabular-nums">
-                                <ClockIcon className="size-3 shrink-0" aria-hidden="true" />
-                                <span>{windowLabel}</span>
-                              </span>
-                            )}
-                            {typeof ticket.travel_minutes === "number" && (
-                              <span>· {ticket.travel_minutes} min travel</span>
-                            )}
-                          </div>
-                        )}
-
-                        {diff && (
-                          <p className="rounded bg-background/80 px-2 py-1 text-[11px] leading-snug break-words text-muted-foreground">
-                            <span className="font-medium text-foreground">Current → Proposed:</span>{" "}
-                            <span>{diff.before}</span> →{" "}
-                            <span className="font-medium text-title">{diff.after}</span>
-                          </p>
-                        )}
-
-                        {ticket.reason && (
-                          <p
-                            className={cn(
-                              "flex min-w-0 items-start gap-1.5 break-words leading-snug",
-                              held
-                                ? "font-medium text-warning"
-                                : blocked
-                                  ? "font-medium text-destructive"
-                                  : "text-muted-foreground"
-                            )}
-                          >
-                            {(blocked || held) && (
-                              <TriangleAlertIcon
-                                className="mt-0.5 size-3.5 shrink-0"
-                                aria-hidden="true"
-                              />
-                            )}
-                            <span className="min-w-0 break-words">{ticket.reason}</span>
-                          </p>
-                        )}
-                      </div>
-                    )
-                  })}
-                </div>
-
-                {proposal.status === "pending" &&
-                  proposal.tickets.some((t) => t.status === "proposed") && (
-                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                      <Button
-                        type="button"
-                        size="default"
-                        className="min-h-9"
-                        disabled={isBusy}
-                        onClick={() => void handleApplyProposal(proposal.id)}
-                      >
-                        {isConfirming ? (
-                          <>
-                            <Spinner role="presentation" aria-hidden="true" className="size-3.5" />
-                            <span>Confirming…</span>
-                          </>
-                        ) : (
-                          <>
-                            <CircleCheckIcon className="size-3.5" aria-hidden="true" />
-                            <span>Confirm assignments</span>
-                          </>
-                        )}
-                      </Button>
-                    </div>
-                  )}
-                {proposal.status === "pending" &&
-                  !proposal.tickets.some((t) => t.status === "proposed") && (
-                    <p className="text-xs text-muted-foreground">
-                      No schedulable offers in this proposal — resolve held or blocked items first.
-                    </p>
-                  )}
-              </div>
-            )
-          })}
-        </div>
-      )}
-
-      {/* Live streaming progress & confirmation receipt status region */}
-      <div role="status" aria-live="polite" className="space-y-2">
-        {isStreaming && (
-          <div className="min-w-0 space-y-2 rounded-lg border border-border bg-background p-3 text-xs">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex min-w-0 items-center gap-2 font-medium text-title">
-                <Spinner role="presentation" aria-hidden="true" className="size-3.5 shrink-0" />
-                <span className="min-w-0 break-words">
-                  {progress.length > 0
-                    ? progress[progress.length - 1]?.label
-                    : "Checking scoped records…"}
-                </span>
-              </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="min-h-9 shrink-0"
-                onClick={handleCancelStream}
-              >
-                <XIcon className="size-3.5" aria-hidden="true" />
-                <span>Cancel</span>
-              </Button>
-            </div>
-            {progress.length > 1 && (
-              <ul className="space-y-1 border-t border-border/60 pt-2 text-muted-foreground">
-                {progress.slice(0, -1).map((item, index) => (
-                  <li key={`${item.kind}-${index}`} className="flex min-w-0 items-start gap-1.5">
-                    <CheckIcon
-                      className="mt-0.5 size-3 shrink-0 text-success"
+                    <ChevronDownIcon
+                      className="size-3 transition-transform duration-150 ease-out group-open:rotate-180"
                       aria-hidden="true"
                     />
-                    <span className="min-w-0 break-words">{item.label}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
+                  </summary>
+                  <ol className="mt-2 ml-0.5 space-y-1 border-l border-border/70 pl-3 text-[11px] text-muted-foreground">
+                    {message.progress?.map((step, index) => (
+                      <li key={`${step.kind}-${index}`} className="flex items-start gap-1.5">
+                        <CheckIcon
+                          className="mt-0.5 size-3 shrink-0 text-emerald-500"
+                          aria-hidden="true"
+                        />
+                        <span className="min-w-0 break-words">{step.label}</span>
+                      </li>
+                    ))}
+                  </ol>
+                </details>
+              )}
+
+              {/* Assistant prose */}
+              <MarkdownContent text={message.text} />
+
+              {/* Inline assignment proposal for this turn */}
+              {inlineProposal && (
+                <ProposalBlock
+                  proposal={inlineProposal}
+                  availableById={availableById}
+                  vendorNames={vendorNames}
+                  isBusy={isBusy}
+                  isConfirming={applyingProposalId === inlineProposal.id}
+                  onApply={(id) => void handleApplyProposal(id)}
+                />
+              )}
+
+              {/* Subtle inline source receipts */}
+              {sources.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                  {sources.map((source, index) => {
+                    const chipLabel = formatSourceReceipt(source)
+                    return (
+                      <span
+                        key={`${source.kind}-${String(source.id)}-${index}`}
+                        title={chipLabel}
+                        className="inline-flex max-w-full items-center truncate rounded-md bg-muted/60 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground dark:bg-white/[0.06]"
+                      >
+                        {chipLabel}
+                      </span>
+                    )
+                  })}
+                  {timestamp && (
+                    <time
+                      dateTime={message.created_at ?? undefined}
+                      className="ml-auto font-mono text-[10px] tabular-nums text-faint"
+                    >
+                      {timestamp}
+                    </time>
+                  )}
+                </div>
+              )}
+            </article>
+          )
+        })}
+
+        {/* Unlinked fallback proposals if any */}
+        {orphanProposals.map((proposal) => (
+          <ProposalBlock
+            key={proposal.id}
+            proposal={proposal}
+            availableById={availableById}
+            vendorNames={vendorNames}
+            isBusy={isBusy}
+            isConfirming={applyingProposalId === proposal.id}
+            onApply={(id) => void handleApplyProposal(id)}
+          />
+        ))}
+
+        {/* Optimistic user turn + live streaming tool trace */}
+        {pendingUserText && (
+          <div className="space-y-4">
+            <div className="flex justify-end">
+              <div className="max-w-[88%] rounded-2xl bg-muted/75 px-3.5 py-2.5 text-sm leading-relaxed text-foreground dark:bg-white/[0.08]">
+                <p className="whitespace-pre-wrap break-words text-pretty">{pendingUserText}</p>
+              </div>
+            </div>
+
+            <div role="status" aria-live="polite" className="space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2 text-title">
+                  <Spinner role="presentation" aria-hidden="true" className="size-3.5 shrink-0" />
+                  <span className="truncate font-medium">
+                    {progress.length > 0
+                      ? progress[progress.length - 1]?.label
+                      : "Checking live records…"}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCancelStream}
+                  className="shrink-0 rounded-md px-2 py-1 text-[11px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground motion-safe:active:scale-[0.97]"
+                >
+                  Stop
+                </button>
+              </div>
+
+              {progress.length > 1 && (
+                <ol className="ml-1.5 space-y-1 border-l border-border/70 pl-3 text-[11px] text-muted-foreground">
+                  {progress.slice(0, -1).map((item, index) => (
+                    <li key={`${item.kind}-${index}`} className="flex items-start gap-1.5">
+                      <CheckIcon
+                        className="mt-0.5 size-3 shrink-0 text-emerald-500"
+                        aria-hidden="true"
+                      />
+                      <span className="min-w-0 break-words">{item.label}</span>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Inline stale warning / confirmation receipt / error */}
+        {staleWarning && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-lg border border-warning/35 bg-warning-muted/60 px-3 py-2 text-xs text-warning"
+          >
+            <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+            <p className="min-w-0 break-words leading-relaxed">{staleWarning}</p>
           </div>
         )}
 
         {statusNotice && !isStreaming && (
-          <div className="flex min-w-0 items-start gap-2 rounded-lg border border-success/35 bg-success-muted/45 p-2.5 text-xs text-success">
-            <CircleCheckIcon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-            <p className="min-w-0 break-words font-medium leading-relaxed">{statusNotice}</p>
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex items-start gap-2 rounded-lg border border-success/30 bg-success-muted/45 px-3 py-2 text-xs text-success"
+          >
+            <CircleCheckIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+            <p className="min-w-0 break-words leading-relaxed">{statusNotice}</p>
+          </div>
+        )}
+
+        {error && (
+          <div
+            role="alert"
+            className="space-y-2 rounded-lg border border-destructive/30 bg-destructive-muted/45 px-3 py-2.5 text-xs text-destructive"
+          >
+            <div className="flex items-start gap-2">
+              <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+              <p className="min-w-0 break-words leading-relaxed">{error}</p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {failedTurn && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={isBusy}
+                  onClick={handleRetryLastTurn}
+                >
+                  Retry
+                </Button>
+              )}
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={isLoading || applyingProposalId !== null}
+                onClick={handleReload}
+              >
+                Reload session
+              </Button>
+            </div>
           </div>
         )}
       </div>
 
-      {/* Error alert with Retry last turn + Reload conversation */}
-      {error && (
-        <div
-          role="alert"
-          className="min-w-0 space-y-2 rounded-lg border border-destructive/35 bg-destructive-muted/45 p-3 text-xs text-destructive"
-        >
-          <div className="flex items-start gap-2">
-            <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-            <p className="min-w-0 break-words leading-relaxed">{error}</p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {failedTurn && chat && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="min-h-9 border-destructive/35 bg-background text-foreground hover:bg-muted"
-                disabled={isBusy}
-                onClick={handleRetryLastTurn}
+      {/* Pinned bottom composer */}
+      <div className="flex shrink-0 items-end border-t border-border/60 bg-background lg:min-h-[var(--inbox-composer-height,0px)]">
+        <div ref={composerContentRef} className="w-full px-3 py-3">
+          <form
+            onSubmit={(e) => handleSubmit(e, "propose")}
+            className="relative rounded-xl border border-border/80 bg-panel/40 focus-within:border-foreground/30 dark:bg-white/[0.03]"
+          >
+            {/* Origin-aware ticket scope popover */}
+            {pickerOpen && (
+              <div
+                ref={pickerRef}
+                role="dialog"
+                aria-label="Tickets in scope"
+                className="absolute right-0 bottom-full left-0 z-30 mb-2 origin-bottom-left overflow-hidden rounded-xl border border-border bg-background shadow-lg dark:border-white/10 dark:shadow-none"
               >
-                Retry last turn
-              </Button>
+                <div className="flex items-center justify-between gap-2 border-b border-border/60 px-3 py-2">
+                  <span className="text-xs font-medium text-title">
+                    Tickets in scope ({selected.length}/{availableTickets.length})
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={isBusy || allSelected || availableTickets.length === 0}
+                      onClick={() => setSelected(availableTickets.slice(0, 20).map((t) => t.id))}
+                      className="rounded px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
+                    >
+                      All
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy || selected.length === 0}
+                      onClick={() => setSelected([])}
+                      className="rounded px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
+                    >
+                      Clear
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Close ticket picker"
+                      onClick={() => setPickerOpen(false)}
+                      className="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+                    >
+                      <XIcon className="size-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+
+                {availableTickets.length > 0 ? (
+                  <div className="max-h-56 divide-y divide-border/50 overflow-y-auto">
+                    {availableTickets.map((ticket) => {
+                      const checked = selected.includes(ticket.id)
+                      const currentOwner = formatAssignee(
+                        ticket.worker_name,
+                        ticket.vendor_name,
+                        ticket.owner_ref,
+                        vendorNames
+                      )
+                      return (
+                        <label
+                          key={ticket.id}
+                          className={cn(
+                            "flex cursor-pointer items-start gap-2.5 px-3 py-2 text-xs",
+                            checked ? "bg-muted/50" : "hover:bg-muted/30"
+                          )}
+                        >
+                          <input
+                            type="checkbox"
+                            className="mt-0.5 size-3.5 shrink-0 accent-primary"
+                            checked={checked}
+                            onChange={(e) => toggleTicket(ticket.id, e.target.checked)}
+                          />
+                          <span className="min-w-0 flex-1 space-y-0.5">
+                            <span className="block break-words font-medium text-title">
+                              <span className="font-mono text-muted-foreground">#{ticket.id}</span>{" "}
+                              {ticket.title}
+                            </span>
+                            <span className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                              <span>
+                                {isHeldForReview(ticket)
+                                  ? "On hold · Lead review"
+                                  : formatStatusLabel(ticket.ticket_status ?? ticket.status)}
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span className="truncate">{currentOwner}</span>
+                            </span>
+                          </span>
+                        </label>
+                      )
+                    })}
+                  </div>
+                ) : (
+                  <p className="px-3 py-4 text-xs text-muted-foreground">
+                    No open work tickets linked to this case.
+                  </p>
+                )}
+              </div>
             )}
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className="min-h-9 border-destructive/35 bg-background text-foreground hover:bg-muted"
-              disabled={isLoading || isStarting || applyingProposalId !== null}
-              onClick={handleReload}
-            >
-              Reload conversation
-            </Button>
-          </div>
-        </div>
-      )}
 
-      {/* Multi-ticket selector + Dual-mode composer */}
-      {chat && (
-        <form onSubmit={(e) => handleSubmit(e, "propose")} className="min-w-0 space-y-2.5">
-          {availableTickets.length > 0 && (
-            <details
-              open={pickerOpen}
-              onToggle={(e) => setPickerOpen(e.currentTarget.open)}
-              className="min-w-0 rounded-lg border border-border bg-background p-2.5"
-            >
-              <summary className="flex min-h-9 cursor-pointer items-center justify-between gap-2 text-xs font-medium text-title select-none">
-                <span className="min-w-0 break-words">
-                  Tickets in scope ({selected.length}/{availableTickets.length} selected)
+            {/* Compact selected ticket chips */}
+            {selected.length > 0 && (
+              <div className="flex flex-wrap gap-1 px-2.5 pt-2">
+                {selected.map((id) => {
+                  const ticket = availableById.get(id)
+                  return (
+                    <span
+                      key={id}
+                      className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted px-2 py-0.5 text-[11px] text-title dark:bg-white/[0.08]"
+                    >
+                      <span className="font-mono">#{id}</span>
+                      {ticket && <span className="max-w-[140px] truncate">{ticket.title}</span>}
+                      <button
+                        type="button"
+                        aria-label={`Remove ticket #${id}`}
+                        onClick={() => toggleTicket(id, false)}
+                        className="inline-flex size-3.5 items-center justify-center rounded text-muted-foreground hover:text-foreground"
+                      >
+                        <XIcon className="size-2.5" aria-hidden="true" />
+                      </button>
+                    </span>
+                  )
+                })}
+              </div>
+            )}
+
+            <textarea
+              aria-label="Ask the private copilot"
+              rows={2}
+              value={text}
+              disabled={isBusy}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault()
+                  void executeTurn(text, selected, "propose")
+                }
+              }}
+              placeholder={
+                selected.length > 0
+                  ? `Plan or ask about ${selected.length} selected ${selected.length === 1 ? "ticket" : "tickets"}…`
+                  : "Message private copilot…"
+              }
+              className="block max-h-36 min-h-[56px] w-full resize-none bg-transparent px-3 pt-2.5 pb-1.5 text-sm leading-relaxed text-foreground placeholder:text-faint focus:outline-none disabled:opacity-50"
+            />
+
+            {/* Composer footer toolbar */}
+            <div className="flex items-center justify-between gap-2 px-2 pb-2">
+              <button
+                type="button"
+                aria-expanded={pickerOpen}
+                aria-haspopup="dialog"
+                disabled={isBusy}
+                onClick={() => void handleOpenPicker()}
+                className={cn(
+                  "inline-flex h-7 items-center gap-1.5 rounded-lg pr-2.5 pl-2 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring/30 motion-safe:active:scale-[0.97] disabled:opacity-40",
+                  selected.length > 0
+                    ? "bg-muted text-title dark:bg-white/10"
+                    : "text-muted-foreground hover:bg-muted/70 hover:text-foreground"
+                )}
+              >
+                <LayersIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  {selected.length > 0 ? `Tickets (${selected.length})` : "Scope tickets"}
                 </span>
-              </summary>
+              </button>
 
-              <div className="mt-2 space-y-2 border-t border-border/70 pt-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="min-h-9"
-                    disabled={isBusy || allSelected || selected.length >= 20}
-                    onClick={() => setSelected(availableTickets.slice(0, 20).map((t) => t.id))}
-                  >
-                    {availableTickets.length > 20 ? "Select first 20" : "Select all"}
-                  </Button>
+              <div className="flex items-center gap-1.5">
+                {selected.length > 0 && !isStreaming && (
                   <Button
                     type="button"
                     size="sm"
                     variant="ghost"
-                    className="min-h-9"
-                    disabled={isBusy || selected.length === 0}
-                    onClick={() => setSelected([])}
+                    disabled={isBusy || !text.trim()}
+                    onClick={(e) => handleSubmit(e, "apply")}
                   >
-                    Clear
+                    Assign selected
                   </Button>
-                </div>
+                )}
 
-                <fieldset className="m-0 min-w-0 space-y-1.5 border-0 p-0" disabled={isBusy}>
-                  <legend className="sr-only">Select tickets in scope</legend>
-                  {availableTickets.map((ticket) => {
-                    const checked = selected.includes(ticket.id)
-                    const currentOwner = formatAssignee(
-                      ticket.worker_name,
-                      ticket.vendor_name,
-                      ticket.owner_ref
-                    )
-                    return (
-                      <label
-                        key={ticket.id}
-                        className={cn(
-                          "flex min-h-9 min-w-0 cursor-pointer items-start gap-2.5 rounded-md border p-2 text-xs transition-colors",
-                          checked
-                            ? "border-primary/45 bg-muted/55"
-                            : "border-border/70 bg-panel/40 hover:bg-muted/35"
-                        )}
-                      >
-                        <input
-                          type="checkbox"
-                          className="mt-0.5 size-4 shrink-0 accent-primary"
-                          checked={checked}
-                          onChange={(e) => toggleTicket(ticket.id, e.target.checked)}
-                        />
-                        <span className="min-w-0 flex-1 space-y-1">
-                          <span className="block break-words font-medium text-title">
-                            #{ticket.id} {ticket.title}
-                          </span>
-                          <span className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                            {isHeldForReview(ticket) ? (
-                              <Badge variant="warning" className="h-4 px-1.5 text-[10px]">
-                                On hold · Lead review
-                              </Badge>
-                            ) : (
-                              <Badge variant="outline" className="h-4 px-1.5 text-[10px]">
-                                {formatStatusLabel(ticket.ticket_status ?? ticket.status)}
-                              </Badge>
-                            )}
-                            <span className="break-words">Owner: {currentOwner}</span>
-                          </span>
-                        </span>
-                      </label>
-                    )
-                  })}
-                </fieldset>
+                {isStreaming ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={handleCancelStream}
+                  >
+                    <XIcon className="size-3.5" aria-hidden="true" />
+                    <span>Stop</span>
+                  </Button>
+                ) : (
+                  <Button
+                    type="submit"
+                    size="icon-sm"
+                    variant="tactile"
+                    aria-label="Send privately"
+                    title="Send privately (Enter)"
+                    disabled={isBusy || !text.trim()}
+                  >
+                    <ArrowUpIcon className="size-3.5" aria-hidden="true" />
+                  </Button>
+                )}
               </div>
-            </details>
-          )}
-
-          <Textarea
-            aria-label="Ask the private copilot"
-            value={text}
-            disabled={isBusy}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                e.preventDefault()
-                void executeTurn(text, selected, "propose")
-              }
-            }}
-            placeholder={
-              selected.length > 0
-                ? `Ask about or assign ${selected.length} selected ${selected.length === 1 ? "ticket" : "tickets"}…`
-                : "Ask about this stay, guest promises, or select tickets to plan…"
-            }
-            className="min-h-20 min-w-0 w-full resize-y bg-background"
-          />
-
-          <div className="flex flex-wrap gap-2">
-            <Button
-              size="default"
-              type="submit"
-              className="min-h-9"
-              disabled={isBusy || !text.trim()}
-            >
-              <SendIcon className="size-3.5" aria-hidden="true" />
-              <span>Send privately</span>
-            </Button>
-
-            {selected.length > 0 && (
-              <Button
-                size="default"
-                type="button"
-                variant="outline"
-                className="min-h-9"
-                disabled={isBusy || !text.trim()}
-                onClick={(e) => handleSubmit(e, "apply")}
-              >
-                <CircleCheckIcon className="size-3.5" aria-hidden="true" />
-                <span>Assign selected tickets</span>
-              </Button>
-            )}
-          </div>
-        </form>
-      )}
+            </div>
+          </form>
+        </div>
+      </div>
     </section>
   )
 }

@@ -98,6 +98,7 @@ async def test_guest_message_stream_and_staff_inbox(app_client, tmp_path, monkey
         message = data["guestMessage"]
         assert message["isIncoming"] and data["case"]["id"]
         assert message["reservationResourceId"] == rid
+        assert message["deliveryStatus"] == "delivered"
         async with asyncio.timeout(10):
             while True:
                 item = await queue.get()
@@ -116,7 +117,13 @@ async def test_guest_message_stream_and_staff_inbox(app_client, tmp_path, monkey
             json={"body": "Thank you for letting us know.", "senderName": "Lena Hartmann"},
         )
         assert reply.status_code == 200, reply.text
-        assert reply.json()["message"]["authorKind"] == "human_staff"
+        staff_message = reply.json()["message"]
+        assert staff_message["authorKind"] == "human_staff"
+        async with asyncio.timeout(10):
+            while True:
+                item = await queue.get()
+                if item.type == "message.updated" and item.body["id"] == int(staff_message["id"]):
+                    break
         stream = await client.get("/api/v1/stream?once=true&heartbeatSec=1")
         events = [
             (lines[-2].removeprefix("event: "), json.loads(lines[-1].removeprefix("data: ")))
@@ -124,6 +131,12 @@ async def test_guest_message_stream_and_staff_inbox(app_client, tmp_path, monkey
             if (lines := frame.splitlines())
         ]
         assert events[0][0] == "connected"
+        assert any(
+            kind == "message.updated"
+            and payload["id"] == staff_message["id"]
+            and payload["deliveryStatus"] == "delivered"
+            for kind, payload in events
+        )
         first = next(
             i
             for i, (kind, payload) in enumerate(events)
@@ -171,14 +184,16 @@ async def test_lock_gate_and_dev_identity(app_client):
     assert (await client.get("/api/v1/stream?once=true")).status_code == 404
 
 
-async def test_voice_note_stores_transcript_and_serves_checked_audio(
-    app_client, monkeypatch, tmp_path
+@pytest.mark.parametrize("want_audio_reply", [False, True])
+async def test_voice_note_stores_transcript_and_replies_in_requested_format(
+    app_client, monkeypatch, tmp_path, want_audio_reply
 ):
     import asyncio
 
     from app.events.worker import run_forever
 
     async def synthesize(services, text):
+        assert want_audio_reply
         assert text
         return b"\0\0" * 48
 
@@ -187,9 +202,12 @@ async def test_voice_note_stores_transcript_and_serves_checked_audio(
     monkeypatch.setattr("app.voice.models.synthesize", synthesize)
     worker = asyncio.create_task(run_forever(services, interval=0.01))
     try:
+        form = {"transcriptHint": "What time is checkout?"}
+        if want_audio_reply:
+            form["wantAudioReply"] = "true"
         response = await client.post(
             "/api/v1/conversations/rsv-7d4f21c4d58c/voice-notes",
-            data={"transcriptHint": "What time is checkout?", "wantAudioReply": "true"},
+            data=form,
             files={"audio": ("note.wav", b"RIFF clip", "audio/wav")},
         )
         assert response.status_code == 200, response.text
@@ -197,8 +215,11 @@ async def test_voice_note_stores_transcript_and_serves_checked_audio(
         assert result["transcript"] == "What time is checkout?"
         assert result["guestMessage"]["modality"] == "voice_note"
         assert result["aiReply"]
-        media = await client.get(result["aiAudioUrl"])
-        assert media.status_code == 200 and media.content.startswith(b"RIFF")
+        if want_audio_reply:
+            media = await client.get(result["aiAudioUrl"])
+            assert media.status_code == 200 and media.content.startswith(b"RIFF")
+        else:
+            assert result["aiAudioUrl"] is None
     finally:
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)

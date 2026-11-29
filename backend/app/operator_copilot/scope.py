@@ -16,7 +16,7 @@ from app.db.models import (
 )
 from app.db.session import Row, Tx
 from app.ingest.redact import HANDLE_RE, Scope
-from app.operating_lessons.routing import LOCK_REVIEW
+from app.operating_lessons.routing import REVIEW_KINDS
 from app.planning import demand
 from app.services import Services
 from app.timeutil import to_local
@@ -72,7 +72,7 @@ async def work_in_scope(
         return []
     stmt = tx.select(
         tickets,
-        sa.or_(tickets.c.type == "job", tickets.c.kind == LOCK_REVIEW),
+        sa.or_(tickets.c.type == "job", tickets.c.kind.in_(REVIEW_KINDS)),
         sa.or_(*predicates),
     )
     if ticket_ids is not None:

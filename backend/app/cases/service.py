@@ -7,6 +7,7 @@ from typing import Any
 from app.db.models import cases, needs, promises, reservations
 from app.db.session import Row, Tx
 from app.events.stream import Audience
+from app.operating_lessons.identity import CLASSIFICATION_REQUIRED
 from app.timeutil import DEFAULT_ZONE as BERLIN
 
 PRIORITY_RANK = {
@@ -177,7 +178,9 @@ async def can_close(tx: Tx, case_id: int) -> tuple[bool, list[str]]:
     from app.tickets.service import open_tickets_for
 
     reasons = []
-    open_needs = await tx.count(needs, needs.c.case_id == case_id, needs.c.status == "open")
+    open_needs = await tx.count(
+        needs, needs.c.case_id == case_id, needs.c.status.in_(("open", CLASSIFICATION_REQUIRED))
+    )
     if open_needs:
         reasons.append(f"{open_needs} open needs")
     open_promises = await tx.count(

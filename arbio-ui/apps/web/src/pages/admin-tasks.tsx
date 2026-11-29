@@ -257,6 +257,14 @@ export function AdminTasksPage() {
         title="Task Board"
         actions={
           <div className="flex items-center gap-1.5">
+            {backendConnected && (
+              <Link
+                href="/admin/planner?tab=work"
+                className={buttonVariants({ variant: "outline", size: "sm", className: "rounded-lg" })}
+              >
+                Team assignments
+              </Link>
+            )}
             <Link
               href="/admin/planner"
               className={buttonVariants({

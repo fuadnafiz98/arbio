@@ -17,7 +17,8 @@ from app.db.models import (
 )
 from app.db.session import Row
 from app.identity.claims import ADMIN, Claims
-from app.operating_lessons.routing import LOCK_REVIEW
+from app.operating_lessons import corrections
+from app.operating_lessons.routing import LOCK_REVIEW, REVIEW_KINDS
 from app.planning.service import lock_calendar
 from app.services import Services
 from app.tickets import decisions as decision_tickets
@@ -221,10 +222,8 @@ def _require_completion_authority(ticket: Any, claims: Claims) -> None:
     ):
         raise ApiError(403, "wrong_team", "Only the owning team can complete this handover")
     _require_repair_authorization(ticket)
-    if ticket["kind"] == LOCK_REVIEW and ticket["status"] not in ("accepted", "done_claimed"):
-        raise ApiError(
-            409, "assignment_not_accepted", "Accept the lock handover before recording proof"
-        )
+    if ticket["kind"] in REVIEW_KINDS and ticket["status"] not in ("accepted", "done_claimed"):
+        raise ApiError(409, "assignment_not_accepted", "Accept the handover before recording proof")
 
 
 class AcceptBody(BaseModel):
@@ -269,7 +268,7 @@ async def decline(ticket_id: int, body: ReasonBody, services: Svc, claims: Admin
             raise ApiError(409, "bad_state", f"Ticket is {t['status']}")
         fields: dict[str, Any] = {}
         status = "open"
-        if t["kind"] == LOCK_REVIEW:
+        if t["kind"] in REVIEW_KINDS:
             if t["owner_ref"] != claims.team:
                 raise ApiError(403, "wrong_team", "Only the owning team may decline this handover")
             status = "on_hold"
@@ -290,10 +289,10 @@ async def decline(ticket_id: int, body: ReasonBody, services: Svc, claims: Admin
 
 
 def _completion_note(ticket: Row, services: Services, note: str | None) -> str | None:
-    if ticket["kind"] != LOCK_REVIEW:
+    if ticket["kind"] not in REVIEW_KINDS:
         return note
     if not (note or "").strip():
-        raise ApiError(422, "proof_required", "Describe the completed lock work")
+        raise ApiError(422, "proof_required", "Describe the completed work")
     return services.redactor.scrub(note)[0]
 
 
@@ -371,6 +370,7 @@ class ReassignBody(BaseModel):
     owner_type: Literal["team", "vendor", "property_manager"]
     owner_ref: str
     reason: str
+    scope: Literal["once", "property"] | None = None
 
 
 @router.post("/tickets/{ticket_id}/reassign")
@@ -380,10 +380,39 @@ async def reassign(
     await require_permission(services, claims, "ticket:reassign")
     async with services.db.tx() as tx:
         t = await _unmanaged_ticket(tx, ticket_id)
-        if t["kind"] == LOCK_REVIEW:
-            raise ApiError(
-                409, "assignment_correction_required", "Use the lock assignment correction"
+        if t["kind"] in REVIEW_KINDS:
+            if t["kind"] == LOCK_REVIEW and body.scope is None:
+                raise ApiError(
+                    409, "assignment_correction_required", "Choose the assignment correction scope"
+                )
+            owner_ref, reason = body.owner_ref.strip(), body.reason.strip()
+            if body.owner_type != "team" or not 1 <= len(owner_ref) <= 100:
+                raise ApiError(422, "team_required", "Choose an eligible team")
+            if not 1 <= len(reason) <= 1000:
+                raise ApiError(422, "reason_required", "Enter a reason of up to 1,000 characters")
+            t, unit = await corrections.work_ticket(tx, ticket_id)
+            t, correction = await corrections.correct(
+                tx,
+                services,
+                claims,
+                t,
+                unit,
+                owner_ref=owner_ref,
+                reason=reason,
+                scope=body.scope or "once",
             )
+            return jsonable(
+                {
+                    "id": ticket_id,
+                    "status": t["status"],
+                    "feedback": "wrong_team",
+                    "assignment": await corrections.assignment_view(
+                        tx, services, t, unit, correction
+                    ),
+                }
+            )
+        if body.scope == "property":
+            raise ApiError(422, "scope_not_supported", "This ticket cannot teach a property lesson")
         reason = (
             "wrong_vendor"
             if t["owner_type"] == "vendor" and body.owner_type == "vendor"
